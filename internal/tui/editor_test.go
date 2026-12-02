@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func key(code rune, text string) tea.KeyPressMsg { return tea.KeyPressMsg{Code: code, Text: text} }
@@ -231,5 +233,59 @@ func TestVimRepeatVisualEdits(t *testing.T) {
 	e.handleNormal(".")
 	if e.Value() != "c f ghi" {
 		t.Fatalf("visual delete repeat: %q", e.Value())
+	}
+}
+func scrollTestEditor(lines, width int, wrap bool) Editor {
+	var b strings.Builder
+	for i := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "L%02d", i)
+		if wrap {
+			b.WriteString(strings.Repeat(" word", i%3*8) + " ")
+		}
+	}
+	e := NewEditor("vim", b.String())
+	e.SetSize(width, 10)
+	return e
+}
+func TestEditorScrollsOneRowPastMidpoint(t *testing.T) {
+	// Regression: render reset the viewport and repositioned from the end once
+	// the cursor passed the middle of the note, jumping a full screen.
+	e := scrollTestEditor(60, 40, false)
+	for range 9 {
+		e.Handle(key('j', "j"))
+	}
+	for row := 10; row < 60; row++ {
+		before := e.Area.ScrollYOffset()
+		e.Handle(key('j', "j"))
+		if got := e.Area.ScrollYOffset(); got != before+1 {
+			t.Fatalf("j to row %d scrolled %d -> %d", row, before, got)
+		}
+	}
+	for row := 58; row >= 0; row-- {
+		before := e.Area.ScrollYOffset()
+		e.Handle(key('k', "k"))
+		if want := min(before, row); e.Area.ScrollYOffset() != want {
+			t.Fatalf("k to row %d scrolled %d -> %d, want %d", row, before, e.Area.ScrollYOffset(), want)
+		}
+	}
+}
+func TestEditorKeepsScrollAfterEditAndWraps(t *testing.T) {
+	e := scrollTestEditor(60, 30, true)
+	for range 40 {
+		e.Handle(key('j', "j"))
+	}
+	before := e.Area.ScrollYOffset()
+	e.Handle(key('x', "x"))
+	if after := e.Area.ScrollYOffset(); after < before || after > before+4 {
+		t.Fatalf("edit scrolled %d -> %d", before, after)
+	}
+	for range 40 {
+		e.Handle(key('k', "k"))
+		if row := e.Area.Line(); !strings.Contains(ansi.Strip(e.Area.View()), fmt.Sprintf("L%02d", row)) {
+			t.Fatalf("cursor row %d is off screen", row)
+		}
 	}
 }

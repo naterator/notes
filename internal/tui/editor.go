@@ -150,25 +150,32 @@ func (e *Editor) render() {
 	if e.Pos == len(e.Text) {
 		targetRow, targetCol = displayRow, displayCol
 	}
-	e.Area.SetValue(b.String())
-	// CursorUp/Down traverse screen rows, which can include soft wraps.
-	// Find the logical row before applying its rune column.
-	if targetRow > e.Area.LineCount()/2 {
-		e.Area.MoveToEnd()
-		for e.Area.Line() > targetRow {
-			e.Area.CursorStart()
-			e.Area.CursorUp()
-		}
-	} else {
+	// SetValue resets the widget's viewport to the top, so skip it when only the
+	// cursor moved. Otherwise restore the previous top row before moving to the
+	// cursor. Either way the view scrolls only as far as the cursor requires.
+	if display := b.String(); e.Area.Value() != display {
+		top := e.Area.ScrollYOffset()
+		e.Area.SetValue(display)
+		// The widget refreshes viewport content lazily in View. Refresh it before
+		// moving so large pastes and resized soft wraps keep the cursor visible.
+		e.Area.View()
 		e.Area.MoveToBegin()
-		for e.Area.Line() < targetRow {
+		for e.Area.ScrollYOffset() < top && e.Area.Line() < e.Area.LineCount()-1 {
 			e.Area.CursorEnd()
 			e.Area.CursorDown()
 		}
 	}
+	// CursorUp/Down traverse screen rows, which can include soft wraps, and can
+	// stall inside a wrapped line. Step whole logical rows from a line edge.
+	for e.Area.Line() > targetRow {
+		e.Area.CursorStart()
+		e.Area.CursorUp()
+	}
+	for e.Area.Line() < targetRow {
+		e.Area.CursorEnd()
+		e.Area.CursorDown()
+	}
 	e.Area.SetCursorColumn(targetCol)
-	// The widget refreshes viewport content lazily in View. Refresh it before
-	// repositioning so large pastes and resized soft wraps keep the cursor visible.
 	e.Area.View()
 	e.Area.SetHeight(e.Area.Height())
 }
