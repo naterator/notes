@@ -10,6 +10,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/naterator/notes/internal/syncgit"
 	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/pkg/notebook"
@@ -17,18 +19,34 @@ import (
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case tea.ColorProfileMsg:
+		if v.Profile >= colorprofile.ANSI256 {
+			return m, m.probeLogo()
+		}
+		return m, nil
+	case tea.TerminalVersionMsg:
+		if supportsLegacyPlaceholders(v.Name) {
+			return m, m.uploadLogo()
+		}
+		return m, nil
+	case uv.KittyGraphicsEvent:
+		return m, m.logoResponse(v)
+	case uv.CellSizeEvent:
+		return m, m.cellSize(v)
 	case settingsLoadedMsg:
 		return m, m.settingsLoaded(v)
 	case settingsSavedMsg:
 		return m, m.settingsSaved(v)
 	case tea.WindowSizeMsg:
 		m.Width, m.Height = v.Width, v.Height
-		m.Query.SetWidth(layoutFor(v.Width, v.Height).width - 7)
 		m.Prompt.SetWidth(max(20, v.Width-12))
 		m.sizeEditor()
 		if m.Settings != nil {
 			m.Settings.Input.SetWidth(max(10, min(v.Width-12, 84)))
 			m.Settings.Filter.SetWidth(max(10, min(v.Width-26, 70)))
+		}
+		if m.logoPhase == logoUploading || m.logoPhase == logoVisible {
+			return m, tea.Raw(requestCellSize) // A font size change resizes cells.
 		}
 		return m, nil
 	case tickMsg:
@@ -874,7 +892,7 @@ func (m *Model) applyTags() bool {
 	}
 	m.Active = &n
 	m.upsertNoteSnapshot(n)
-	w, h := layoutFor(m.Width, m.Height).editorSize()
+	w, h := m.layout().editorSize()
 	m.Editor = editorAfterTagEdit(m.Editor, string(n.Content), w, h)
 	m.Saved = n.Revision()
 	m.Dirty = false

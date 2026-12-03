@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -135,5 +136,25 @@ func TestNestedWidgetRestoresCanvasBackground(t *testing.T) {
 	parent := ansi.Style{}.ForegroundColor(lipgloss.Color(m.palette().Text)).BackgroundColor(lipgloss.Color(canvas)).String()
 	if !strings.Contains(v, "Child"+ansi.ResetStyle+parent+" after") {
 		t.Fatal("nested style reset leaves subsequent cells on the terminal background")
+	}
+}
+
+func TestColoredFrameProtectsTrailingBackgroundCells(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Color = "always"
+	m.Update(tea.WindowSizeMsg{Width: 113, Height: 44})
+	for _, overlay := range []string{"", "help"} {
+		m.setOverlay(overlay)
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) != 44 {
+			t.Fatalf("overlay %q: got %d frame rows", overlay, len(lines))
+		}
+		for row, line := range lines {
+			plain := ansi.Strip(line)
+			last, _ := utf8.DecodeLastRuneInString(plain)
+			if last != '\u00a0' || lipgloss.Width(plain) != 113 {
+				t.Fatalf("overlay %q row %d: expected a protected blank at column 113", overlay, row)
+			}
+		}
 	}
 }

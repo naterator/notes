@@ -177,6 +177,10 @@ type Model struct {
 	SyncFailed                 bool
 	SyncBlocked                bool
 	SyncPending                bool
+	searchHeight               int
+	cellPixels, logoPixels     [2]int // terminal cell size, and the size the logo was drawn for
+	logoCols                   int
+	logoPhase                  logoPhase
 	WriteGeneration            uint64
 	SyncGeneration             uint64
 	IgnoredChecks              []ignoredCheck

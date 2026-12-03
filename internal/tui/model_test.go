@@ -851,7 +851,7 @@ func TestReloadReconcilesActiveNoteAndPreservesUnavailableState(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.focus("editor")
-	width, height := layoutFor(m.Width, m.Height).editorSize()
+	width, height := m.layout().editorSize()
 	external := []byte("# External\n\nchanged\n")
 	if err := os.WriteFile(m.Active.Path, external, 0600); err != nil {
 		t.Fatal(err)

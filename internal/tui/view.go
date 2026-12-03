@@ -61,6 +61,27 @@ func (m *Model) block(content string, width, height int, background string) stri
 	return m.textStyle(m.palette().Text, background).Width(width).Height(height).Render(strings.Join(lines, "\n"))
 }
 
+// protectTrailingBackground keeps the final cell of each colored frame
+// non-blank. Some terminals (notably Apple Terminal) ignore the current
+// background while processing EL (Erase Line), so the renderer's normal
+// trailing-space optimization can leave the terminal's default background in
+// place. A non-breaking space has the same visual width as a space but makes
+// the cell ineligible for that optimization; the renderer then writes the
+// styled blank cells explicitly. The outer frame always reserves a trailing
+// space, so replacing that literal byte preserves every existing SGR span.
+func (m *Model) protectTrailingBackground(content string) string {
+	if !m.fixedColor() {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		if last := strings.LastIndexByte(line, ' '); last >= 0 {
+			lines[i] = line[:last] + "\u00a0" + line[last+1:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m *Model) paddedBlock(content string, width, height int, background string) string {
 	lines := strings.Split(content, "\n")
 	for i := range lines {
@@ -259,6 +280,23 @@ func scanWarningLines(issues []notebook.ScanIssue) []string {
 	}
 	return lines
 }
+func (m *Model) searchBar(width int, field string) string {
+	// The native image includes its margins; the text badge needs them added.
+	logo, rightPadding := m.nativeLogo(), 0
+	if logo == "" {
+		logo, rightPadding = "\n"+m.textLogo(), logoRightPadding
+	}
+	height := m.searchBarHeight()
+	leftWidth := width - lipgloss.Width(logo) - rightPadding
+	textWidth := leftWidth - 4 // paddedBlock leaves two columns on each side.
+	title := m.paneTitle("Search all notes", textWidth, m.Focus == "search", field)
+	// Like the other panes, a taller card leaves a blank row under the title.
+	gap := strings.Repeat("\n", height-3)
+	left := m.paddedBlock("\n"+title+gap+inputView(&m.Query, textWidth), leftWidth, height, field)
+	row := lipgloss.JoinHorizontal(lipgloss.Top, left, logo)
+	return m.block(row, width, height, field)
+}
+
 func (m *Model) View() tea.View {
 	m.refreshStyles()
 	if m.Width < 80 || m.Height < 16 {
@@ -271,12 +309,14 @@ func (m *Model) View() tea.View {
 		v.AltScreen = true
 		return v
 	}
-	l := layoutFor(m.Width, m.Height)
+	if m.searchHeight != m.searchBarHeight() {
+		m.sizeEditor() // The native logo arrived or color was toggled.
+	}
+	l := m.layout()
 	p := m.palette()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
 	field := m.fieldBackground()
-	searchContent := "\n" + m.paneTitle("Search all notes", l.width-4, m.Focus == "search", field) + "\n" + safeInputView(m.Query)
-	search := m.paddedBlock(searchContent, l.width, 4, field)
+	search := m.searchBar(l.width, field)
 	sidebarContent := "\n" + m.paneTitle("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel) + "\n\n" + m.treeView(l.bodyHeight-4, l.sidebarWidth-4)
 	sidebar := m.paddedBlock(sidebarContent, l.sidebarWidth, l.bodyHeight, panel)
 	content := m.textStyle(p.Muted, canvas).Render("Open a note from the sidebar\nCtrl+G n creates a new note")
@@ -317,7 +357,8 @@ func (m *Model) View() tea.View {
 	footer := m.paddedBlock(clipText(status, l.width-4)+"\n"+m.textStyle(p.Key, canvas).Inherit(m.textStyle(p.Muted, canvas)).Render(clipText(footerHint, l.width-4)), l.width, 2, canvas)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, editor, m.block("", 2, l.bodyHeight, canvas), sidebar)
 	content = lipgloss.JoinVertical(lipgloss.Left, search, m.block("", l.width, 1, canvas), body, footer)
-	v := tea.NewView(m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas))
+	frame := m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas)
+	v := tea.NewView(m.protectTrailingBackground(frame))
 	v.AltScreen = true
 	return v
 }

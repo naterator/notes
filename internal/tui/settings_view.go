@@ -161,7 +161,8 @@ func (m *Model) themeSample() string {
 
 func (m *Model) finishView(content string) string {
 	if m.fixedColor() {
-		return m.block(content, m.Width, m.Height, m.canvasBackground())
+		background := m.canvasBackground()
+		return m.protectTrailingBackground(m.block(content, m.Width, m.Height, background))
 	}
 	return content
 }

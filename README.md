@@ -109,6 +109,7 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 
 - On first launch, Vim is preselected; choose Vim or Traditional (nano-like). The choice is saved as `tui.editor_mode`.
 - The sidebar lists All notes and Untagged separately from real tags named `#all` and `#untagged`. The search box and sidebar have their own background shades. You can still see where focus and selection are with color off.
+- The search bar shows NOTES in a box. Terminals that confirm support for Kitty graphics with Unicode placeholders show the project logo in its place.
 - Open the TUI without a note and focus starts in the search box. `notes tui NOTE` and TUI-backed `notes edit NOTE` start with the editor focused. `[FOCUS]`, a pane marker, and the footer show the current area and mode, including without color.
 - `Ctrl+G` shows action keys: `n` new, `j` journal, `t` tags, `f` find in note, `a` all-notes search, `b` tree, `e` editor, `s` save, `y` sync, `r` refresh, `c` settings, `q` quit, `h` help. `Ctrl+S` and `Ctrl+Q` also work where the terminal passes them through.
 - `Tab` cycles search → tree → editor. While you’re typing in the editor, Tab inserts a tab character. Press `Esc` before using Tab to change focus. Shift+Tab cycles backward outside entry mode.
