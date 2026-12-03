@@ -1,11 +1,44 @@
-package notes
+package notebook
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/naterator/notes/internal/category"
 )
+
+// MatchingLine is one content line matched by a Query.Matcher. Number is
+// one-based. A CR that belongs to a CRLF line ending is omitted from Text;
+// other source bytes are preserved.
+type MatchingLine struct {
+	Number int
+	Text   []byte
+}
+
+// MatchingLines returns every source line matched by matcher. Title matching
+// is intentionally separate: FilterNotes can select a note by its title, but
+// matching-line output reports only matching Markdown source lines.
+func MatchingLines(content []byte, matcher *regexp.Regexp) []MatchingLine {
+	if matcher == nil {
+		return nil
+	}
+	parts := bytes.Split(content, []byte("\n"))
+	lines := make([]MatchingLine, 0)
+	for i, line := range parts {
+		if i+1 < len(parts) {
+			line = bytes.TrimSuffix(line, []byte("\r"))
+		}
+		if !matcher.Match(line) {
+			continue
+		}
+		lines = append(lines, MatchingLine{Number: i + 1, Text: line})
+	}
+	return lines
+}
 
 // Query selects notes by category, exact tags, a hierarchical tag, and
 // a pattern matched against Markdown and title. Combine filters with AND.
@@ -23,15 +56,30 @@ type Query struct {
 // Query reads the current notebook and filters the resulting snapshot.
 func (s *Store) Query(ctx context.Context, q Query) ([]Note, error) {
 	records, err := s.List(ctx)
-	if err != nil {
+	var scanErr *ScanError
+	if err != nil && !errors.As(err, &scanErr) {
 		return nil, err
 	}
-	return FilterNotes(ctx, records, q)
+	filtered, filterErr := FilterNotes(ctx, records, q)
+	if filterErr != nil {
+		return nil, filterErr
+	}
+	if scanErr != nil {
+		return filtered, scanErr
+	}
+	return filtered, nil
 }
 
 // FilterNotes matches a snapshot without reading from disk. It leaves the
 // input order and records intact. With no sort, results are ordered by ID.
 func FilterNotes(ctx context.Context, notes []Note, f Query) ([]Note, error) {
+	if f.Category != "" {
+		canonical, err := category.Normalize(f.Category)
+		if err != nil {
+			return nil, err
+		}
+		f.Category = canonical
+	}
 	out := make([]Note, 0, len(notes))
 	for _, n := range notes {
 		if err := ctx.Err(); err != nil {

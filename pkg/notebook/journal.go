@@ -1,4 +1,4 @@
-package notes
+package notebook
 
 import (
 	"bytes"
@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/naterator/notes/internal/newline"
 	"github.com/yuin/goldmark/ast"
@@ -90,31 +92,36 @@ func (s *Store) EnsureJournal(ctx context.Context, date, tz string, now time.Tim
 		return Note{}, err
 	}
 	defer release()
-	path, _, err := s.Resolve(id)
+	_, rel, err := s.Resolve(id)
 	if err != nil {
 		return Note{}, err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err = os.MkdirAll(s.Repo, 0700); err != nil {
 		return Note{}, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if errors.Is(err, os.ErrExist) {
-		return s.Read(ctx, id)
+	parent, name, err := s.openParentFDCreate(rel, "journal")
+	if err != nil {
+		return Note{}, err
+	}
+	defer parent.Close()
+	f, err := openAt(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if errors.Is(err, unix.EEXIST) {
+		return s.Read(ctx, rel)
 	}
 	if err != nil {
 		return Note{}, err
 	}
 	body := "# " + date + "\n\nTags: #journal\n\n## Activities\n\n## Actions\n\n## Notes\n\n"
 	if _, err = f.WriteString(body); err != nil {
-		f.Close()
-		_ = os.Remove(path)
+		_ = f.Close()
+		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
 		return Note{}, err
 	}
 	if err = f.Close(); err != nil {
-		_ = os.Remove(path)
+		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
 		return Note{}, err
 	}
-	return s.Read(context.WithoutCancel(ctx), id)
+	return s.Read(context.WithoutCancel(ctx), rel)
 }
 func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, tags []string, now time.Time) (Note, error) {
 	if !utf8.ValidString(body) || strings.TrimSpace(body) == "" {
@@ -138,9 +145,9 @@ func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, 
 	if err != nil {
 		return Note{}, err
 	}
-	lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+	lines := strings.Split(strings.TrimRight(body, "\r\n"), "\n")
 	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], "\r")
+		lines[i] = strings.TrimSuffix(lines[i], "\r")
 	}
 	heading := "## " + strings.ToUpper(section[:1]) + section[1:]
 	err = s.Mutate(ctx, note.ID, func(b []byte) ([]byte, error) {
@@ -168,11 +175,18 @@ func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, 
 		start, end, found := journalSection(b, heading[3:])
 		if !found {
 			out := append([]byte{}, b...)
-			if len(out) > 0 && !bytes.HasSuffix(out, []byte(newline)) {
-				out = append(out, []byte(newline)...)
-			}
-			if len(out) > 0 && !bytes.HasSuffix(out, []byte(newline+newline)) {
-				out = append(out, []byte(newline)...)
+			if len(out) > 0 {
+				trailingBreaks := 0
+				for i := len(out) - 1; i >= 0 && out[i] == '\n'; i-- {
+					trailingBreaks++
+				}
+				switch trailingBreaks {
+				case 0:
+					out = append(out, []byte(newline)...)
+					fallthrough
+				case 1:
+					out = append(out, []byte(newline)...)
+				}
 			}
 			out = append(out, []byte(heading+newline+newline+entry.String())...)
 			return out, nil
@@ -181,12 +195,15 @@ func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, 
 		for insert > start && (b[insert-1] == '\n' || b[insert-1] == '\r') {
 			insert--
 		}
-		separator := newline + newline
-		if insert == start && start > 0 && b[start-1] == '\n' {
-			separator = newline
+		separator := newline
+		entryText := entry.String()
+		if insert > start && insert < end && (b[insert] == '\n' || b[insert] == '\r') {
+			// The existing section boundary already supplies the line ending;
+			// keep its exact blank-line run instead of adding one per append.
+			entryText = strings.TrimSuffix(entryText, newline)
 		}
 		out := append([]byte{}, b[:insert]...)
-		out = append(out, []byte(separator+entry.String())...)
+		out = append(out, []byte(separator+entryText)...)
 		out = append(out, b[insert:]...)
 		return out, nil
 	})

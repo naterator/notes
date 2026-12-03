@@ -1,4 +1,4 @@
-package cli
+package main
 
 import (
 	"bufio"
@@ -12,11 +12,14 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/x/term"
-	store "github.com/naterator/notes"
+	categorypath "github.com/naterator/notes/internal/category"
 	"github.com/naterator/notes/internal/config"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/tui"
+	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
 )
 
@@ -37,25 +40,31 @@ func (a *App) newCommand() {
 	var tags []string
 	var fromStdin bool
 	cmd := &cobra.Command{Use: "new TITLE", Short: "Create one Markdown note", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, s, e := a.gitStore(cmd.Context())
+		c, s, e := a.store()
 		if e != nil {
 			return e
 		}
 		if category == "" {
 			category = c.DefaultCategory
 		}
-		var body []byte
+		opts := notebook.NewOptions{Title: args[0], Category: category, Path: path, Template: template, Tags: tags}
+		if err := s.ValidateNewOptions(opts); err != nil {
+			return err
+		}
+		if err := a.checkGitStore(cmd.Context(), c, s); err != nil {
+			return err
+		}
 		if fromStdin {
-			body, e = io.ReadAll(a.In)
+			opts.Stdin, e = io.ReadAll(a.In)
 			if e != nil {
 				return e
 			}
 		}
-		n, e := s.Create(cmd.Context(), store.NewOptions{Title: args[0], Category: category, Path: path, Template: template, Tags: tags, Stdin: body})
+		n, e := s.Create(cmd.Context(), opts)
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintln(a.Out, n.Path); e != nil {
+		if e = a.printValue(n.Path); e != nil {
 			return e
 		}
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
@@ -83,7 +92,7 @@ func (a *App) showCommand() {
 }
 
 type queryFlags struct {
-	store.Query
+	notebook.Query
 	Relative, Print0, JSON, Long, Matches, CaseSensitive, Regex bool
 }
 
@@ -100,12 +109,25 @@ func addQueryFlags(cmd *cobra.Command, f *queryFlags, find bool) {
 	cmd.Flags().BoolVar(&f.JSON, "json", false, "print JSON")
 	cmd.Flags().BoolVar(&f.Long, "long", false, "print human-readable summaries")
 	if find {
-		cmd.Flags().BoolVar(&f.Matches, "matches", false, "print matching source lines")
+		cmd.Flags().BoolVar(&f.Matches, "matches", false, "print every matching source line; title-only matches print no lines")
 		cmd.Flags().BoolVar(&f.CaseSensitive, "case-sensitive", false, "case-sensitive search")
 		cmd.Flags().BoolVar(&f.Regex, "regex", false, "treat query as Go regexp")
 	}
 }
 func (f *queryFlags) validate() error {
+	if f.Category != "" {
+		if _, err := categorypath.Normalize(f.Category); err != nil {
+			return UsageError{err}
+		}
+	}
+	if err := notebook.ValidateTags(f.Tags); err != nil {
+		return UsageError{err}
+	}
+	if f.TagPrefix != "" {
+		if err := notebook.ValidateTags([]string{f.TagPrefix}); err != nil {
+			return UsageError{err}
+		}
+	}
 	if f.Untagged && (len(f.Tags) != 0 || f.TagPrefix != "") {
 		return usage("--untagged conflicts with --tag and --tag-prefix")
 	}
@@ -135,7 +157,18 @@ func findMatcher(query string, regex, caseSensitive bool) (*regexp.Regexp, error
 	}
 	return regexp.Compile(query)
 }
-func (a *App) outputNotes(c config.Config, notes []store.Note, f queryFlags, matcher *regexp.Regexp, compactList bool) error {
+
+func reportScanWarning(err error, out io.Writer) bool {
+	var scanErr *notebook.ScanError
+	if !errors.As(err, &scanErr) {
+		return false
+	}
+	for _, issue := range scanErr.Issues {
+		_, _ = fmt.Fprintf(out, "warning: %s\n", termtext.Line(issue.Error()))
+	}
+	return true
+}
+func (a *App) outputNotes(c config.Config, notes []notebook.Note, f queryFlags, matcher *regexp.Regexp, compactList bool) error {
 	if f.JSON {
 		records := make([]map[string]any, 0, len(notes))
 		for _, n := range notes {
@@ -148,16 +181,16 @@ func (a *App) outputNotes(c config.Config, notes []store.Note, f queryFlags, mat
 		return json.NewEncoder(a.Out).Encode(records)
 	}
 	if !f.Print0 {
-		if compactList && strings.ContainsAny(c.Repo, "\n\r\t") {
-			return usage("repository path contains newline/tab; use --print0 or --json")
+		if compactList && termtext.Line(c.Repo) != c.Repo {
+			return usage("repository path contains control characters; use --print0 or --json")
 		}
 		for _, n := range notes {
 			p := n.Path
 			if f.Relative || compactList {
 				p = n.ID
 			}
-			if strings.ContainsAny(p, "\n\r\t") {
-				return usage("path contains newline/tab; use --print0 or --json")
+			if termtext.Line(p) != p {
+				return usage("path contains control characters; use --print0 or --json")
 			}
 		}
 	}
@@ -172,22 +205,15 @@ func (a *App) outputNotes(c config.Config, notes []store.Note, f queryFlags, mat
 			p = n.ID
 		}
 		if f.Matches {
-			count := 0
-			for i, line := range bytes.Split(n.Content, []byte("\n")) {
-				if matcher.Match(line) {
-					if _, e := fmt.Fprintf(a.Out, "%s:%d:%s\n", p, i+1, line); e != nil {
-						return e
-					}
-					count++
-					if count >= 3 {
-						break
-					}
+			for _, line := range notebook.MatchingLines(n.Content, matcher) {
+				if _, e := fmt.Fprintf(a.Out, "%s:%d:%s\n", p, line.Number, termtext.Line(string(line.Text))); e != nil {
+					return e
 				}
 			}
 			continue
 		}
 		if f.Long {
-			if _, e := fmt.Fprintf(a.Out, "%s\t%s\t%s\t%s\n", p, humanColor(a.Out, c, "accent", n.Title), humanColor(a.Out, c, "muted", strings.Join(n.Tags, ",")), n.ModifiedAt.Format(time.RFC3339)); e != nil {
+			if _, e := fmt.Fprintf(a.Out, "%s\t%s\t%s\t%s\n", p, humanColor(a.Out, c, "accent", termtext.Line(n.Title)), humanColor(a.Out, c, "muted", strings.Join(n.Tags, ",")), n.ModifiedAt.Format(time.RFC3339)); e != nil {
 				return e
 			}
 			continue
@@ -237,7 +263,7 @@ func (a *App) listCommand(find bool) {
 			return e
 		}
 		f.Matcher = matcher
-		var notes []store.Note
+		var notes []notebook.Note
 		if note == "" {
 			notes, e = s.Query(cmd.Context(), f.Query)
 		} else {
@@ -245,10 +271,12 @@ func (a *App) listCommand(find bool) {
 			if err != nil {
 				return err
 			}
-			notes, e = store.FilterNotes(cmd.Context(), []store.Note{n}, f.Query)
+			notes, e = notebook.FilterNotes(cmd.Context(), []notebook.Note{n}, f.Query)
 		}
 		if e != nil {
-			return e
+			if !reportScanWarning(e, a.Err) {
+				return e
+			}
 		}
 		out, fileOutput := a.Out.(*os.File)
 		compactList := !find && fileOutput && term.IsTerminal(out.Fd()) && !f.Relative && !f.Print0 && !f.JSON && !f.Long
@@ -269,32 +297,39 @@ func (a *App) tagsCommand() {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
 		}
+		if category != "" {
+			if _, err := categorypath.Normalize(category); err != nil {
+				return UsageError{err}
+			}
+		}
 		_, s, e := a.store()
 		if e != nil {
 			return e
 		}
-		var notes []store.Note
+		var notes []notebook.Note
 		if note != "" {
 			n, e := s.Read(cmd.Context(), note)
 			if e != nil {
 				return e
 			}
-			notes = []store.Note{n}
+			notes = []notebook.Note{n}
 		} else {
 			notes, e = s.List(cmd.Context())
 			if e != nil {
-				return e
+				if !reportScanWarning(e, a.Err) {
+					return e
+				}
 			}
 		}
 		if category != "" {
-			notes, e = store.FilterNotes(cmd.Context(), notes, store.Query{Category: category})
+			notes, e = notebook.FilterNotes(cmd.Context(), notes, notebook.Query{Category: category})
 			if e != nil {
 				return e
 			}
 		}
-		m := store.TagCounts(notes)
+		m := notebook.TagCounts(notes)
 		if tree {
-			m, _ = store.TagTree(notes)
+			m, _ = notebook.TagTree(notes)
 		}
 		keys := make([]string, 0, len(m))
 		for k := range m {
@@ -327,6 +362,9 @@ func (a *App) tagsCommand() {
 			name = "remove"
 		}
 		child := &cobra.Command{Use: name + " NOTE TAG...", Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+			if err := notebook.ValidateTags(args[1:]); err != nil {
+				return UsageError{err}
+			}
 			c, s, e := a.gitStore(cmd.Context())
 			if e != nil {
 				return e
@@ -344,6 +382,9 @@ func (a *App) tagsCommand() {
 	}
 	var yes bool
 	set := &cobra.Command{Use: "set NOTE [TAG...]", Short: "Replace all tags on one note", Args: cobra.MinimumNArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if err := notebook.ValidateTags(args[1:]); err != nil {
+			return UsageError{err}
+		}
 		c, s, err := a.gitStore(cmd.Context())
 		if err != nil {
 			return err
@@ -352,7 +393,7 @@ func (a *App) tagsCommand() {
 		if err != nil {
 			return err
 		}
-		body, removed, err := store.ReplaceTags(n.Content, args[1:])
+		body, removed, err := notebook.ReplaceTags(n.Content, args[1:])
 		if err != nil {
 			return err
 		}
@@ -403,11 +444,11 @@ func (a *App) editCommand() {
 		if e = a.launchEditor(cmd.Context(), c, n.Path); e != nil {
 			return e
 		}
-		after, e := os.ReadFile(n.Path)
+		after, e := s.Read(cmd.Context(), n.ID)
 		if e != nil {
 			return e
 		}
-		if !bytes.Equal(after, n.Content) {
+		if !bytes.Equal(after.Content, n.Content) {
 			return a.maybeSync(cmd.Context(), c, s, n.ID)
 		}
 		return nil
@@ -435,7 +476,7 @@ func (a *App) deleteCommand() {
 			if !outputOK || !term.IsTerminal(input.Fd()) || !term.IsTerminal(output.Fd()) {
 				return usage("delete in a pipeline requires --yes")
 			}
-			fmt.Fprintf(a.Err, "Delete %s? [y/N] ", n.ID)
+			fmt.Fprintf(a.Err, "Delete %s? [y/N] ", termtext.Line(n.ID))
 			line, _ := bufio.NewReader(a.In).ReadString('\n')
 			if strings.TrimSpace(strings.ToLower(line)) != "y" {
 				return nil
@@ -459,21 +500,23 @@ func (a *App) moveCommand() {
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintln(a.Out, n.Path); e != nil {
+		if e = a.printValue(n.Path); e != nil {
 			return e
 		}
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
 	}})
 }
 func (a *App) categoriesCommand() {
-	a.Root.AddCommand(&cobra.Command{Use: "categories", Aliases: []string{"cats"}, Short: "List note-containing categories", RunE: func(cmd *cobra.Command, args []string) error {
+	a.Root.AddCommand(&cobra.Command{Use: "categories", Aliases: []string{"cats"}, Args: cobra.NoArgs, Short: "List note-containing categories", RunE: func(cmd *cobra.Command, args []string) error {
 		_, s, e := a.store()
 		if e != nil {
 			return e
 		}
 		notes, e := s.List(cmd.Context())
 		if e != nil {
-			return e
+			if !reportScanWarning(e, a.Err) {
+				return e
+			}
 		}
 		seen := map[string]bool{}
 		for _, n := range notes {
@@ -485,8 +528,8 @@ func (a *App) categoriesCommand() {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if strings.ContainsAny(k, "\n\r\t") {
-				return usage("category contains newline/tab; use notes list --json to inspect it")
+			if termtext.Line(k) != k {
+				return usage("category contains control characters; use notes list --json to inspect it")
 			}
 		}
 		for _, k := range keys {
@@ -505,21 +548,24 @@ func (a *App) journalCommand() {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
 		}
+		if date != "" && notebook.JournalID(date) == "" {
+			return usage("invalid date %q", date)
+		}
 		c, s, e := a.gitStore(cmd.Context())
 		if e != nil {
 			return e
 		}
-		day, _, e := store.JournalDate(date, c.Journal.Timezone, time.Now())
+		day, _, e := notebook.JournalDate(date, c.Journal.Timezone, time.Now())
 		if e != nil {
 			return usage("%v", e)
 		}
-		id := store.JournalID(day)
+		id := notebook.JournalID(day)
 		_, oldErr := s.Read(cmd.Context(), id)
 		n, e := s.EnsureJournal(cmd.Context(), date, c.Journal.Timezone, time.Now())
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintln(a.Out, n.Path); e != nil {
+		if e = a.printValue(n.Path); e != nil {
 			return e
 		}
 		if oldErr == nil {
@@ -532,8 +578,17 @@ func (a *App) journalCommand() {
 		if len(args) > 1 || fromStdin && len(args) > 0 {
 			return usage("journal add accepts TEXT or --stdin")
 		}
+		if section != "" && section != "activities" && section != "actions" && section != "notes" {
+			return usage("invalid journal section %q", section)
+		}
+		if err := notebook.ValidateTags(tags); err != nil {
+			return UsageError{err}
+		}
 		if !fromStdin && len(args) == 0 {
 			return usage("journal add requires TEXT or --stdin")
+		}
+		if date != "" && notebook.JournalID(date) == "" {
+			return usage("invalid date %q", date)
 		}
 		c, s, e := a.gitStore(cmd.Context())
 		if e != nil {
@@ -549,11 +604,14 @@ func (a *App) journalCommand() {
 		} else {
 			body = args[0]
 		}
+		if !utf8.ValidString(body) || strings.TrimSpace(body) == "" {
+			return usage("journal entry is empty or invalid UTF-8")
+		}
 		n, e := s.AddJournal(cmd.Context(), date, c.Journal.Timezone, section, body, tags, time.Now())
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintln(a.Out, n.Path); e != nil {
+		if e = a.printValue(n.Path); e != nil {
 			return e
 		}
 		return a.maybeSync(cmd.Context(), c, s, n.ID)

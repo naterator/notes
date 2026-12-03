@@ -1,4 +1,4 @@
-package cli
+package main
 
 import (
 	"context"
@@ -12,10 +12,11 @@ import (
 	"time"
 
 	"github.com/google/shlex"
-	store "github.com/naterator/notes"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
+	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
 )
 
@@ -29,12 +30,8 @@ type UsageError struct{ Err error }
 func (e UsageError) Error() string { return e.Err.Error() }
 func (e UsageError) Unwrap() error { return e.Err }
 
-type SavedSyncError struct{ Err error }
+type SavedSyncError = syncgit.SavedSyncError
 
-func (e SavedSyncError) Error() string {
-	return "note saved locally, but sync failed; run `notes sync` to retry: " + e.Err.Error()
-}
-func (e SavedSyncError) Unwrap() error { return e.Err }
 func ExitCode(err error) int {
 	if err == nil {
 		return 0
@@ -47,11 +44,7 @@ func ExitCode(err error) int {
 	if errors.As(err, &ue) {
 		return 2
 	}
-	if errors.Is(err, syncgit.ErrNoRepo) {
-		return 1
-	}
-	s := err.Error()
-	if strings.Contains(s, "unknown flag") || strings.Contains(s, "requires ") || strings.Contains(s, "unknown command") {
+	if errors.Is(err, notebook.ErrInvalidInput) {
 		return 2
 	}
 	return 1
@@ -68,9 +61,10 @@ type App struct {
 func New(in io.Reader, out, errOut io.Writer) *App {
 	a := &App{In: in, Out: out, Err: errOut}
 	r := &cobra.Command{
-		Use: "notes", Short: "Manage Markdown notes", SilenceUsage: true, SilenceErrors: true,
+		Use: "notes", Args: cobra.NoArgs, Short: "Manage Markdown notes", SilenceUsage: true, SilenceErrors: true,
 		Example: "  notes init\n  notes new \"Release checklist\" --tag planning\n  notes list --tag planning\n  notes find release --print0 | xargs -0 -n 1 cat\n  notes tui",
 	}
+	r.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return UsageError{err} })
 	r.SetIn(in)
 	r.SetOut(out)
 	r.SetErr(errOut)
@@ -105,7 +99,24 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 	versionCmd.Flags().Bool("json", false, "print JSON")
 	r.AddCommand(versionCmd)
 	addCommandShortcuts(r)
+	classifyArgumentErrors(r)
 	return a
+}
+
+// Cobra positional validators return ordinary errors. Classify them at the
+// validation boundary so runtime failures never depend on error wording.
+func classifyArgumentErrors(cmd *cobra.Command) {
+	if validate := cmd.Args; validate != nil {
+		cmd.Args = func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd, args); err != nil {
+				return UsageError{err}
+			}
+			return nil
+		}
+	}
+	for _, child := range cmd.Commands() {
+		classifyArgumentErrors(child)
+	}
 }
 
 func addCommandShortcuts(root *cobra.Command) {
@@ -175,7 +186,7 @@ func (a *App) Execute(ctx context.Context, args []string) error {
 func (a *App) config() (config.Config, error) {
 	c, e := config.Load(config.SelectedPath(a.ConfigFile))
 	if e != nil {
-		return c, UsageError{e}
+		return c, e
 	}
 	for _, item := range []struct{ flag, key, value string }{{"repo", "repo", a.Repo}, {"theme", "theme", a.Theme}, {"color", "color", a.Color}} {
 		if a.Root.PersistentFlags().Changed(item.flag) {
@@ -195,20 +206,23 @@ func (a *App) config() (config.Config, error) {
 	}
 	return c, nil
 }
-func (a *App) store() (config.Config, *store.Store, error) {
+func (a *App) store() (config.Config, *notebook.Store, error) {
 	c, e := a.config()
 	if e != nil {
 		return c, nil, e
 	}
-	return c, store.New(c.Repo, c.StateDir), nil
+	return c, notebook.New(c.Repo, c.StateDir), nil
 }
 
-func (a *App) gitStore(ctx context.Context) (config.Config, *store.Store, error) {
+func (a *App) gitStore(ctx context.Context) (config.Config, *notebook.Store, error) {
 	c, s, err := a.store()
 	if err != nil {
 		return c, nil, err
 	}
-	err = (syncgit.Client{Store: s}).CheckRepo(ctx)
+	return c, s, a.checkGitStore(ctx, c, s)
+}
+func (a *App) checkGitStore(ctx context.Context, c config.Config, s *notebook.Store) error {
+	err := (syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}).CheckRepo(ctx)
 	if errors.Is(err, syncgit.ErrNoRepo) {
 		command := "notes"
 		if a.ConfigFile != "" || os.Getenv("NOTES_CONFIG") != "" {
@@ -217,12 +231,9 @@ func (a *App) gitStore(ctx context.Context) (config.Config, *store.Store, error)
 		if a.Repo != "" || os.Getenv("NOTES_REPO") != "" {
 			command += " --repo " + shellWord(c.Repo)
 		}
-		return c, nil, fmt.Errorf("%w; run %s init first", err, command)
+		return fmt.Errorf("%w; run %s init first", err, command)
 	}
-	if err != nil {
-		return c, nil, err
-	}
-	return c, s, nil
+	return err
 }
 
 // shellWord quotes paths for the example command printed to stderr.
@@ -230,34 +241,33 @@ func shellWord(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func (a *App) maybeSync(ctx context.Context, c config.Config, s *store.Store, ids ...string) error {
+func (a *App) maybeSync(ctx context.Context, c config.Config, s *notebook.Store, ids ...string) error {
 	if !c.Git.AutoSync {
 		return nil
 	}
 	max, _ := time.ParseDuration(c.Git.MaxInterval)
-	timeout, _ := time.ParseDuration(c.Git.Timeout)
-	g := syncgit.Client{Store: s, Timeout: timeout}
+	g := syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}
 	hasOrigin, e := g.HasOrigin(ctx)
 	if e != nil {
-		return SavedSyncError{e}
+		return SavedSyncError{Err: e}
 	}
 	if !hasOrigin {
 		return nil
 	}
 	for _, id := range ids {
 		if ignored, e := g.Ignored(ctx, id); e == nil && ignored {
-			_, _ = fmt.Fprintf(a.Err, "warning: %s is ignored by Git and will not sync\n", id)
+			_, _ = fmt.Fprintf(a.Err, "warning: %s is ignored by Git and will not sync\n", termtext.Line(id))
 		}
 	}
 	due, e := g.Due(ctx, max)
 	if e != nil {
-		return SavedSyncError{e}
+		return SavedSyncError{Err: e}
 	}
 	if !due {
 		return nil
 	}
 	if e = g.Sync(ctx, "", true); e != nil {
-		return SavedSyncError{e}
+		return SavedSyncError{Err: e}
 	}
 	return nil
 }

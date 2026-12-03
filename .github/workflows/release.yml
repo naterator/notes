@@ -42,10 +42,15 @@ jobs:
           go test -race ./...
         shell: bash
       - name: Build and smoke release binary
+        env:
+          CGO_ENABLED: ${{ matrix.goos == 'linux' && '0' || '1' }}
         run: |
           asset="notes-${{ matrix.goos }}-${{ matrix.goarch }}"
-          go build -trimpath -ldflags "-X github.com/naterator/notes/internal/cli.Version=$RELEASE_TAG -X github.com/naterator/notes/internal/cli.Commit=$GITHUB_SHA -X github.com/naterator/notes/internal/cli.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o "$asset" ./cmd/notes
+          go build -trimpath -ldflags "-X main.Version=$RELEASE_TAG -X main.Commit=$GITHUB_SHA -X main.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o "$asset" ./cmd/notes
           python3 scripts/smoke_native.py "./$asset"
+          if [[ "${{ matrix.goos }}" == "linux" ]]; then
+            python3 scripts/verify_linux_binary.py "./$asset" --arch "${{ matrix.goarch }}"
+          fi
         shell: bash
       - uses: actions/upload-artifact@v6
         with:
@@ -53,8 +58,36 @@ jobs:
           path: notes-${{ matrix.goos }}-${{ matrix.goarch }}
           if-no-files-found: error
 
-  upload:
+  linux-minimal:
     needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: notes-linux-${{ matrix.goarch }}
+          path: dist
+      - name: Restore executable bit
+        run: chmod +x "dist/notes-linux-${{ matrix.goarch }}"
+      - name: Install minimal runtime smoke dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes ca-certificates git python3
+      - name: Verify static binary and Git sync
+        run: python3 scripts/verify_linux_binary.py "dist/notes-linux-${{ matrix.goarch }}" --arch "${{ matrix.goarch }}" --update-check
+
+  upload:
+    needs: [package, linux-minimal]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

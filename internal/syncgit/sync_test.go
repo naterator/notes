@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	store "github.com/naterator/notes"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func git(t *testing.T, args ...string) string {
@@ -35,7 +35,7 @@ func clone(t *testing.T, base, remote, name string) Client {
 	git(t, "clone", remote, dir)
 	git(t, "-C", dir, "config", "user.name", "Notes Test")
 	git(t, "-C", dir, "config", "user.email", "notes@example.invalid")
-	return Client{Store: store.New(dir, filepath.Join(base, name+"-state")), Timeout: 5 * time.Second}
+	return Client{Store: notebook.New(dir, filepath.Join(base, name+"-state")), Timeout: 5 * time.Second}
 }
 func TestSyncTwoClonesAndOfflineCheckpoint(t *testing.T) {
 	gitIsolation(t)
@@ -44,7 +44,7 @@ func TestSyncTwoClonesAndOfflineCheckpoint(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	a := clone(t, base, remote, "a")
 	ctx := context.Background()
-	if _, e := a.Store.Create(t.Context(), store.NewOptions{Title: "one", Path: "one.md"}); e != nil {
+	if _, e := a.Store.Create(t.Context(), notebook.NewOptions{Title: "one", Path: "one.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := a.Sync(ctx, "", false); e != nil {
@@ -54,7 +54,7 @@ func TestSyncTwoClonesAndOfflineCheckpoint(t *testing.T) {
 		t.Fatalf("successful sync state: %+v, %v", status, e)
 	}
 	b := clone(t, base, remote, "b")
-	if _, e := b.Store.Create(t.Context(), store.NewOptions{Title: "two", Path: "two.md"}); e != nil {
+	if _, e := b.Store.Create(t.Context(), notebook.NewOptions{Title: "two", Path: "two.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := b.Sync(ctx, "", false); e != nil {
@@ -72,7 +72,7 @@ func TestSyncTwoClonesAndOfflineCheckpoint(t *testing.T) {
 	if _, e := os.Stat(filepath.Join(a.Store.Repo, "two.md")); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := a.Store.Create(t.Context(), store.NewOptions{Title: "offline", Path: "offline.md"}); e != nil {
+	if _, e := a.Store.Create(t.Context(), notebook.NewOptions{Title: "offline", Path: "offline.md"}); e != nil {
 		t.Fatal(e)
 	}
 	git(t, "-C", a.Store.Repo, "remote", "set-url", "origin", filepath.Join(base, "missing.git"))
@@ -114,7 +114,7 @@ func TestInitialOfflineCheckpointRemainsDue(t *testing.T) {
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); e != nil {
 		t.Fatal(e)
 	}
 	git(t, "-C", c.Store.Repo, "remote", "set-url", "origin", filepath.Join(base, "missing.git"))
@@ -139,8 +139,8 @@ func TestSyncRequiresDedicatedRepoOriginAndIdentity(t *testing.T) {
 	parent := filepath.Join(base, "parent")
 	git(t, "init", "-b", "main", parent)
 	repo := filepath.Join(parent, "notes")
-	c := Client{Store: store.New(repo, filepath.Join(base, "state")), Timeout: 5 * time.Second}
-	if _, err := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); err != nil {
+	c := Client{Store: notebook.New(repo, filepath.Join(base, "state")), Timeout: 5 * time.Second}
+	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Sync(t.Context(), "", false); !errors.Is(err, ErrNoRepo) {
@@ -171,7 +171,7 @@ func TestEditDuringPushRemainsPending(t *testing.T) {
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); e != nil {
 		t.Fatal(e)
 	}
 	hook := filepath.Join(c.Store.Repo, ".git", "hooks", "pre-push")
@@ -196,7 +196,7 @@ func TestConflictingPullPreservesLocalCommit(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	a := clone(t, base, remote, "a")
 	ctx := context.Background()
-	if _, e := a.Store.Create(t.Context(), store.NewOptions{Title: "original", Path: "shared.md"}); e != nil {
+	if _, e := a.Store.Create(t.Context(), notebook.NewOptions{Title: "original", Path: "shared.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := a.Sync(ctx, "", false); e != nil {
@@ -229,17 +229,17 @@ func TestDivergentNonconflictingNotesMergeAndPush(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	a := clone(t, base, remote, "a")
 	ctx := context.Background()
-	if _, err := a.Store.Create(t.Context(), store.NewOptions{Title: "base", Path: "base.md"}); err != nil {
+	if _, err := a.Store.Create(t.Context(), notebook.NewOptions{Title: "base", Path: "base.md"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Sync(ctx, "", false); err != nil {
 		t.Fatal(err)
 	}
 	b := clone(t, base, remote, "b")
-	if _, err := a.Store.Create(t.Context(), store.NewOptions{Title: "local", Path: "local.md"}); err != nil {
+	if _, err := a.Store.Create(t.Context(), notebook.NewOptions{Title: "local", Path: "local.md"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.Store.Create(t.Context(), store.NewOptions{Title: "remote", Path: "remote.md"}); err != nil {
+	if _, err := b.Store.Create(t.Context(), notebook.NewOptions{Title: "remote", Path: "remote.md"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.Sync(ctx, "", false); err != nil {
@@ -263,7 +263,7 @@ func TestSyncRefusesStagedAndNonNoteChanges(t *testing.T) {
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); e != nil {
 		t.Fatal(e)
 	}
 	git(t, "-C", c.Store.Repo, "add", "first.md")
@@ -293,7 +293,7 @@ func TestSyncRefusesStagedAndNonNoteChanges(t *testing.T) {
 }
 func TestSnapshotDetectsOutsideEdit(t *testing.T) {
 	base := t.TempDir()
-	c := Client{Store: store.New(base, filepath.Join(base, "state"))}
+	c := Client{Store: notebook.New(base, filepath.Join(base, "state"))}
 	path := filepath.Join(base, "note.md")
 	if e := os.WriteFile(path, []byte("first"), 0600); e != nil {
 		t.Fatal(e)
@@ -319,17 +319,17 @@ func TestSyncUsesOriginUpstreamBranch(t *testing.T) {
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := c.Sync(context.Background(), "", false); e != nil {
 		t.Fatal(e)
 	}
 	git(t, "-C", c.Store.Repo, "branch", "-m", "local")
-	if got := c.remoteBranch(context.Background(), "local"); got != "main" {
-		t.Fatalf("remote branch: %q", got)
+	if got, err := c.remoteBranch(t.Context(), "local"); err != nil || got != "main" {
+		t.Fatalf("remote branch: %q, %v", got, err)
 	}
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "second", Path: "second.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "second", Path: "second.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := c.Sync(context.Background(), "", false); e != nil {
@@ -346,7 +346,7 @@ func TestSyncStagesLiteralNotePathsAndRejectsHiddenFiles(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
 	name := ":(exclude)literal.md"
-	if _, err := c.Store.Create(t.Context(), store.NewOptions{Title: "literal", Path: name}); err != nil {
+	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "literal", Path: name}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Sync(context.Background(), "", false); err != nil {
@@ -399,7 +399,7 @@ func TestDueUsesCommitAgeAndPendingChanges(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
 	ctx := context.Background()
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "first", Path: "first.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "first", Path: "first.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if e := c.Sync(ctx, "", false); e != nil {
@@ -407,7 +407,7 @@ func TestDueUsesCommitAgeAndPendingChanges(t *testing.T) {
 	}
 	baseNow := time.Now()
 	c.Now = func() time.Time { return baseNow.Add(time.Minute) }
-	if _, e := c.Store.Create(t.Context(), store.NewOptions{Title: "second", Path: "second.md"}); e != nil {
+	if _, e := c.Store.Create(t.Context(), notebook.NewOptions{Title: "second", Path: "second.md"}); e != nil {
 		t.Fatal(e)
 	}
 	if due, e := c.Due(ctx, 5*time.Minute); e != nil || due {

@@ -1,4 +1,4 @@
-package cli
+package main
 
 import (
 	"fmt"
@@ -9,8 +9,18 @@ import (
 
 	"github.com/charmbracelet/x/term"
 	"github.com/naterator/notes/internal/config"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
 )
+
+// Write raw values for scripts and render a single safe line for a terminal.
+func (a *App) printValue(value string) error {
+	if f, ok := a.Out.(*os.File); ok && term.IsTerminal(f.Fd()) {
+		value = termtext.Line(value)
+	}
+	_, err := fmt.Fprintln(a.Out, value)
+	return err
+}
 
 func humanColor(out io.Writer, c config.Config, kind, value string) string {
 	terminal := false

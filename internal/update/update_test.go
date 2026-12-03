@@ -21,7 +21,7 @@ func TestCheckAndVerifiedReplacement(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	bad := false
 	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/naterator/notes/releases/latest", "/repos/naterator/notes/releases/tags/v1.1.0":
 			_ = json.NewEncoder(w).Encode(Release{Tag: "v1.1.0", Assets: []Asset{{Name: name, URL: server.URL + "/binary", Digest: "sha256:" + hex.EncodeToString(sum[:])}}})
@@ -135,6 +135,38 @@ func TestUnprefixedReleaseTag(t *testing.T) {
 	result, release, err := client.Check(context.Background(), "naterator/notes", "v0.9.0", "1.0.0")
 	if err != nil || !result.Available || release.Tag != "1.0.0" {
 		t.Fatalf("unprefixed release was not selected: %+v %+v %v", result, release, err)
+	}
+	result, release, err = client.Check(context.Background(), "naterator/notes", "v0.9.0", "v1.0.0")
+	if err != nil || !result.Available || release.Tag != "1.0.0" {
+		t.Fatalf("prefixed spelling did not fall back to the published tag: %+v %+v %v", result, release, err)
+	}
+}
+
+func TestValidVersion(t *testing.T) {
+	for _, version := range []string{"1.2.3", "v1.2.3"} {
+		if !ValidVersion(version) {
+			t.Fatalf("ValidVersion(%q) = false", version)
+		}
+	}
+	for _, version := range []string{"1.2", "1.2.3-beta.1", "vv1.2.3", "../1.2.3"} {
+		if ValidVersion(version) {
+			t.Fatalf("ValidVersion(%q) = true", version)
+		}
+	}
+}
+
+func TestExplicitReleaseRejectsWrongTag(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/naterator/notes/releases/tags/1.0.0" {
+			_ = json.NewEncoder(w).Encode(Release{Tag: "1.0.1"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	client := Client{HTTP: server.Client(), APIBase: server.URL}
+	if _, _, err := client.Check(context.Background(), "naterator/notes", "1.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "instead of requested") {
+		t.Fatalf("wrong explicit tag was accepted: %v", err)
 	}
 }
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	store "github.com/naterator/notes"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func TestCheckRepoIsReadOnlyAndDoesNotAcceptAnAncestor(t *testing.T) {
@@ -20,7 +20,7 @@ func TestCheckRepoIsReadOnlyAndDoesNotAcceptAnAncestor(t *testing.T) {
 	}
 	git(t, "init", "-b", "main", parent)
 	repo := filepath.Join(parent, "notes")
-	client := Client{Store: store.New(repo, filepath.Join(base, "state"))}
+	client := Client{Store: notebook.New(repo, filepath.Join(base, "state"))}
 	err := client.CheckRepo(context.Background())
 	if !errors.Is(err, ErrNoRepo) {
 		t.Fatalf("ancestor checkout should not satisfy CheckRepo: %v", err)
@@ -46,7 +46,7 @@ func TestEnsureRepoInitializesAndCheckRepoIsIdempotent(t *testing.T) {
 	gitIsolation(t)
 	base := t.TempDir()
 	repo := filepath.Join(base, "notes")
-	client := Client{Store: store.New(repo, filepath.Join(base, "state"))}
+	client := Client{Store: notebook.New(repo, filepath.Join(base, "state"))}
 	if err := client.EnsureRepo(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestCheckRepoRejectsInvalidAndBareRepositories(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(invalid, ".git", "HEAD"), []byte("garbage\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	invalidClient := Client{Store: store.New(invalid, filepath.Join(base, "invalid-state"))}
+	invalidClient := Client{Store: notebook.New(invalid, filepath.Join(base, "invalid-state"))}
 	if err := invalidClient.CheckRepo(context.Background()); err == nil || errors.Is(err, ErrNoRepo) {
 		t.Fatalf("invalid .git metadata was classified as missing: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestCheckRepoRejectsInvalidAndBareRepositories(t *testing.T) {
 
 	bare := filepath.Join(base, "bare")
 	git(t, "init", "--bare", bare)
-	bareClient := Client{Store: store.New(bare, filepath.Join(base, "bare-state"))}
+	bareClient := Client{Store: notebook.New(bare, filepath.Join(base, "bare-state"))}
 	if err := bareClient.CheckRepo(context.Background()); err == nil || errors.Is(err, ErrNoRepo) || !strings.Contains(err.Error(), "bare Git repository") {
 		t.Fatalf("bare repository was not rejected explicitly: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestCheckRepoAcceptsGitWorktreeMarkerAndSymlinkedPath(t *testing.T) {
 	if err := os.Symlink(worktree, alias); err != nil {
 		t.Fatal(err)
 	}
-	client := Client{Store: store.New(alias, filepath.Join(base, "state"))}
+	client := Client{Store: notebook.New(alias, filepath.Join(base, "state"))}
 	if err := client.CheckRepo(t.Context()); err != nil {
 		t.Fatalf("symlink to a linked worktree was rejected: %v", err)
 	}

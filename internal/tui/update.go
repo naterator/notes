@@ -10,8 +10,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	store "github.com/naterator/notes"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -34,44 +35,122 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		now := time.Time(v)
 		m.maybeAutosave(now)
 		var cmd tea.Cmd
+		if m.Overlay == "" && !m.Dirty {
+			if err := m.reconcileActive(); err != nil {
+				m.Message = termtext.Line(err.Error())
+			}
+		}
+		if len(m.IgnoredChecks) > 0 {
+			checks := append([]ignoredCheck(nil), m.IgnoredChecks...)
+			m.IgnoredChecks = nil
+			commands := make([]tea.Cmd, 0, len(checks))
+			for _, id := range checks {
+				commands = append(commands, m.checkIgnored(id))
+			}
+			cmd = tea.Batch(commands...)
+		}
 		if m.Config.Git.AutoSync && m.Overlay == "" && !m.SyncRunning && !m.SyncBlocked && !now.Before(m.NextDue) {
 			interval, _ := time.ParseDuration(m.Config.Git.MaxInterval)
 			if m.SyncFailed {
 				interval = time.Minute
 			}
 			if m.LastSyncAttempt.IsZero() || now.Sub(m.LastSyncAttempt) >= interval || m.SyncPending && !m.SyncFailed {
-				cmd = m.startSync(!m.SyncPending)
+				// Automatic checks always consult Git's receipt. Manual sync is
+				// the only force-immediate path; a clean launch must not fetch
+				// merely because the first tick arrived.
+				cmd = tea.Batch(cmd, m.startSync(false))
 			}
 		}
 		return m, tea.Batch(cmd, tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) }))
+	case ignoredMsg:
+		if v.Err != nil {
+			return m, nil
+		}
+		if v.Ignored && m.PendingWrites[v.ID] == v.Generation {
+			delete(m.PendingWrites, v.ID)
+			m.SyncPending = m.Dirty || m.SyncFailed || len(m.PendingWrites) > 0
+			m.Message = termtext.Line(v.ID + " is ignored by Git and will not sync")
+		}
+		return m, nil
 	case syncMsg:
+		exitAfterSync := m.ExitAfterSync
+		m.ExitAfterSync = false
+		changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration
+		if v.err == nil && !v.skipped && !v.noOrigin {
+			for id, generation := range m.PendingWrites {
+				if generation <= m.SyncGeneration {
+					delete(m.PendingWrites, id)
+				}
+			}
+		}
 		m.SyncRunning = false
+		m.SyncCancel = nil
+		if exitAfterSync && changedDuringSync {
+			// The user can still type while the network worker runs. Do not
+			// quit over bytes written after this sync's snapshot; leave the
+			// editor in place and let the next explicit/idle attempt handle it.
+			m.Message = "Exit canceled; edits made while syncing remain in the editor"
+			return m, nil
+		}
 		if v.skipped {
 			m.NextDue = time.Now().Add(v.dueAfter)
+			if changedDuringSync {
+				m.SyncPending = true
+			}
+			if exitAfterSync {
+				m.ExitMessage = "Saved locally; sync deferred until the next due check"
+				return m, tea.Quit
+			}
 			return m, nil
 		}
 		m.SyncFailed = v.err != nil
 		m.SyncBlocked = errors.Is(v.err, syncgit.ErrConflict)
 		if v.err != nil {
 			m.SyncPending = true
-			m.NextDue = time.Now().Add(time.Minute)
-			m.Message = "Sync pending: " + v.err.Error()
+			m.NextDue = time.Now().Add(m.originRetryDelay())
+			m.Message = termtext.Line("Sync pending: " + v.err.Error())
+			if exitAfterSync {
+				m.ExitFailure = v.err
+				m.ExitMessage = termtext.Line("Saved locally; sync failed: " + v.err.Error())
+				return m, tea.Quit
+			}
+		} else if v.noOrigin {
+			m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
+			m.SyncFailed = false
+			m.SyncBlocked = false
+			m.NextDue = time.Now().Add(m.originRetryDelay())
+			if v.force {
+				m.Message = "Local Git repo ready; add origin to enable sync"
+			}
+			if exitAfterSync {
+				m.ExitMessage = "Saved locally; no Git origin is configured, so sync was deferred"
+				return m, tea.Quit
+			}
 		} else {
-			m.SyncPending = false
+			m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
 			m.NextDue = time.Time{}
 			m.Message = "Synced with origin"
+			if m.SyncPending {
+				m.Message += "; local edits pending"
+			}
 			if e := m.refresh(); e != nil {
 				m.Message = e.Error()
 			}
-			if m.Active != nil && !m.Dirty {
-				if n, e := m.Store.Read(m.Context, m.Active.ID); e == nil && string(n.Content) != m.Editor.Value() {
-					m.Active = &n
-					m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
-					m.sizeEditor()
-					m.focus(m.Focus)
-					m.Saved = n.Revision()
+			if exitAfterSync {
+				if m.SyncPending {
+					m.ExitMessage = "Saved locally; newer edits remain pending sync"
+				} else {
+					m.ExitMessage = "Saved and synced before exit"
 				}
+				return m, tea.Quit
 			}
+		}
+		return m, nil
+	case searchDueMsg:
+		if v.Generation == m.SearchGeneration {
+			rows := buildRowsForSelection(m.Notes, m.Query.Value(), m.selectedTagKey(), m.Expanded)
+			m.applyRows(rows)
+			m.SearchApplied = v.Generation
 		}
 		return m, nil
 	case searchMsg:
@@ -83,10 +162,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		if m.Overlay == "settings" {
 			return m, m.settingsPaste(v)
-		}
-		if m.SyncRunning && m.Overlay == "" && m.Focus == "editor" {
-			m.Message = "Sync in progress; editor is read-only"
-			return m, nil
 		}
 		if m.Overlay != "" {
 			if m.Overlay == "new" && len(m.Fields) > 0 {
@@ -108,7 +183,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if m.Focus == "search" && m.SearchMode == "INPUT" {
 			query, cmd := m.Query.Update(v)
 			m.Query = query
+			m.normalizeQueryInput()
 			return m, tea.Batch(cmd, m.scheduleSearch())
+		} else if m.Focus == "search" && m.QueryVim != nil && (m.QueryVim.Mode == "INSERT" || m.QueryVim.Mode == "ENTRY") {
+			e := m.ensureQueryEditor()
+			if e.Paste(v.Content) {
+				m.syncQueryInput()
+				return m, m.scheduleSearch()
+			}
 		}
 		return m, nil
 	case tea.KeyPressMsg:
@@ -118,15 +200,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := keyName(k)
-	if m.SyncRunning && m.Overlay == "" && m.Focus == "editor" && !m.Leader {
-		entry := m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
-		allowed := key == "esc" || key == "ctrl+c" || key == "ctrl+g" || key == "ctrl+q" || key == "ctrl+s" || !entry && (key == "tab" || key == "shift+tab" || key == "?" || key == ":")
-		if !allowed {
-			m.Quoted = false
-			m.Message = "Sync in progress; editor is read-only"
-			return m, nil
-		}
-	}
 	// A pending literal quote bypasses all ordinary key bindings.
 	if m.Quoted {
 		m.Quoted = false
@@ -136,6 +209,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.Focus == "search" && m.Overlay == "" {
 			q, _ := m.Query.Update(k)
 			m.Query = q
+			m.normalizeQueryInput()
 			return m, m.scheduleSearch()
 		} else if m.Focus == "editor" && m.Editor != nil && m.Overlay == "" {
 			if m.Editor.Paste(k.Text) {
@@ -160,6 +234,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.Overlay != "" {
 			m.Message = "Close the dialog first"
+			m.DialogMessage = termtext.Line(m.Message)
 			if m.Settings != nil && m.hasOverlay("settings") {
 				m.Settings.Error = m.Message
 			}
@@ -181,9 +256,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.Focus == "editor" && m.Editor != nil {
 			m.Editor.Escape()
 		} else if m.Focus == "search" {
-			m.SearchMode = "NORMAL"
-			m.QueryVim = ptrEditor(NewEditor("vim", m.Query.Value()))
-			m.QueryVim.Pos = m.Query.Position()
+			m.leaveSearchInput()
 		}
 		return m, nil
 	}
@@ -203,11 +276,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.Focus == "editor" && m.Editor != nil {
 			m.Editor.Escape()
 		} else if m.Focus == "search" {
-			m.SearchMode = "NORMAL"
-			m.QueryVim = ptrEditor(NewEditor("vim", m.Query.Value()))
-			m.QueryVim.Pos = m.Query.Position()
+			m.leaveSearchInput()
 		} else {
 			m.SelectedTag = "all"
+			m.SelectedTagKey = allGroupKey
 			m.rebuildRows()
 		}
 		return m, nil
@@ -259,6 +331,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			q, cmd := m.Query.Update(k)
 			m.Query = q
+			m.normalizeQueryInput()
 			return m, tea.Batch(cmd, m.scheduleSearch())
 		}
 		if m.listKey(key) {
@@ -270,16 +343,18 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			m.openSelected()
 		} else {
-			if m.QueryVim == nil {
-				m.QueryVim = ptrEditor(NewEditor("vim", m.Query.Value()))
+			m.syncQueryEditor()
+			if m.QueryVim.Flavor == "vim" && (key == "o" || key == "O") {
+				// A global search is intentionally one line.  These Vim commands
+				// would otherwise create a hidden newline in QueryVim.
+				return m, nil
 			}
 			if m.NavCount > 0 {
 				m.QueryVim.Count = m.NavCount
 				m.NavCount = 0
 			}
 			m.QueryVim.Handle(k)
-			m.Query.SetValue(m.QueryVim.Value())
-			m.Query.SetCursor(m.QueryVim.Pos)
+			m.syncQueryInput()
 			if m.QueryVim.Mode == "INSERT" {
 				m.SearchMode = "INPUT"
 			}
@@ -297,10 +372,6 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "editor":
 		if m.Editor == nil {
 			m.Message = "Open a note from the tree"
-			return m, nil
-		}
-		if m.SyncRunning {
-			m.Message = "Sync in progress; editor input resumes shortly"
 			return m, nil
 		}
 		if !replacing && (m.Editor.Mode == "NORMAL" || m.Editor.Mode == "COMMAND") {
@@ -436,7 +507,8 @@ func (m *Model) openSelected() {
 	r := m.Rows[m.Selected]
 	if r.Root {
 		m.SelectedTag = r.Tag
-		m.Expanded[r.Tag] = true
+		m.SelectedTagKey = r.Key
+		m.Expanded[r.Key] = true
 		m.rebuildRows()
 		return
 	}
@@ -453,17 +525,18 @@ func (m *Model) collapseSelected() {
 	r := m.Rows[m.Selected]
 	if !r.Root {
 		for i, row := range m.Rows {
-			if row.Root && row.Tag == r.Tag {
+			if row.Root && row.Key == r.Key {
 				m.Selected = i
 				return
 			}
 		}
 	}
-	if m.Expanded[r.Tag] {
-		m.Expanded[r.Tag] = false
+	if m.Expanded[r.Key] {
+		m.Expanded[r.Key] = false
 		m.rebuildRows()
 	} else {
 		m.SelectedTag = "all"
+		m.SelectedTagKey = allGroupKey
 		m.rebuildRows()
 	}
 }
@@ -511,21 +584,57 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else if key == "g" {
 			m.HelpOffset = 0
 		}
+	case "warnings":
+		window := max(5, m.Height-10)
+		switch key {
+		case "enter":
+			m.closeOverlay()
+		case "j", "down":
+			m.ScanOffset = min(m.ScanOffset+1, max(0, len(m.ScanIssues)-window))
+		case "k", "up":
+			m.ScanOffset = max(0, m.ScanOffset-1)
+		case "ctrl+f":
+			m.ScanOffset = min(m.ScanOffset+window, max(0, len(m.ScanIssues)-window))
+		case "ctrl+b":
+			m.ScanOffset = max(0, m.ScanOffset-window)
+		case "G":
+			m.ScanOffset = max(0, len(m.ScanIssues)-window)
+		case "g":
+			m.ScanOffset = 0
+		}
 	case "conflict":
 		if key == "r" {
 			n, e := m.Store.Read(m.Context, m.Active.ID)
 			if e != nil {
-				m.Message = e.Error()
+				m.DialogMessage = termtext.Line(e.Error())
+			} else if e = m.replaceActive(n); e != nil {
+				m.DialogMessage = termtext.Line(e.Error())
 			} else {
-				m.Active = &n
-				m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
-				m.Saved = n.Revision()
-				m.Dirty = false
 				m.closeOverlay()
 			}
 		} else if key == "c" {
 			if e := m.saveCopy(); e != nil {
-				m.Message = e.Error()
+				return m, nil
+			}
+		} else if key == "x" || key == "q" {
+			if e := m.saveCopyAndQuit(); e != nil {
+				return m, nil
+			} else {
+				return m, tea.Quit
+			}
+		}
+	case "save-error":
+		if key == "x" || key == "q" {
+			if e := m.saveCopyAndQuit(); e != nil {
+				return m, nil
+			} else {
+				return m, tea.Quit
+			}
+		} else if key == "r" {
+			if e := m.save(); e != nil {
+				m.Message = termtext.Line(e.Error())
+			} else {
+				m.closeOverlay()
 			}
 		}
 	case "new":
@@ -549,12 +658,15 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			title := m.Fields[0].Value()
 			cat := m.Fields[1].Value()
 			tags := strings.Fields(m.Fields[2].Value())
-			n, e := m.Store.Create(m.Context, store.NewOptions{Title: title, Category: cat, Tags: tags})
+			ctx, cancel := m.writeContext()
+			n, e := m.Store.Create(ctx, notebook.NewOptions{Title: title, Category: cat, Tags: tags})
+			cancel()
 			if e != nil {
-				m.Message = e.Error()
+				m.Message = termtext.Line(e.Error())
+				m.DialogMessage = m.Message
 				return m, nil
 			}
-			warning := m.markChanged(n.ID)
+			m.markChanged(n.ID)
 			m.closeOverlay()
 			if e = m.refresh(); e != nil {
 				m.Message = e.Error()
@@ -563,9 +675,6 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.Message = e.Error()
 			} else {
 				m.focus("editor")
-				if warning != "" {
-					m.Message = warning
-				}
 			}
 			return m, nil
 		}
@@ -582,15 +691,17 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "enter" {
-			_, removed, err := store.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
+			_, removed, err := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
 			if err != nil {
-				m.Message = err.Error()
+				m.Message = termtext.Line(err.Error())
+				m.DialogMessage = m.Message
 				return m, nil
 			}
-			m.PendingRemove = removed
-			if len(m.PendingRemove) > 0 {
+			if len(removed) > 0 {
 				m.Overlay = "confirm-tags"
-				m.Message = tagRemovalPreview(m.Active.Content, m.PendingRemove)
+				m.TagPreview = tagRemovalPreview(m.Active.Content, removed)
+				m.Message = ""
+				m.DialogMessage = ""
 				return m, nil
 			}
 			if m.applyTags() {
@@ -629,25 +740,27 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if len(matches) == 1 {
 				m.Prompt.SetValue(matches[0])
 			} else if len(matches) > 1 {
-				m.Message = "Commands: " + strings.Join(matches, ", ")
+				m.DialogMessage = termtext.Line("Commands: " + strings.Join(matches, ", "))
 			}
 			return m, nil
 		}
 		if key == "enter" {
 			name := strings.TrimSpace(strings.TrimPrefix(m.Prompt.Value(), ":"))
-			m.closeOverlay()
 			if name == "$" {
+				m.closeOverlay()
 				m.gotoLine(0)
 				return m, nil
 			}
 			if line, err := strconv.Atoi(name); err == nil {
+				m.closeOverlay()
 				m.gotoLine(max(1, line))
 				return m, nil
 			}
 			if a := actionForCommand(name); a != "" {
+				m.closeOverlay()
 				return m, m.action(a)
 			}
-			m.Message = "Unknown command: " + name
+			m.DialogMessage = termtext.Line("Unknown command: " + name)
 			return m, nil
 		}
 		p, cmd := m.Prompt.Update(k)
@@ -663,7 +776,8 @@ func tagRemovalPreview(content []byte, removed []string) string {
 	}
 	lines := []string{fmt.Sprintf("Remove %s?", strings.Join(removed, ", "))}
 	occurrences := 0
-	for _, span := range store.TagSpans(content) {
+	managedStart, managedEnd, hasManaged := notebook.ManagedTagRange(content)
+	for _, span := range notebook.TagSpans(content) {
 		if !want[span.Tag] {
 			continue
 		}
@@ -677,9 +791,9 @@ func tagRemovalPreview(content []byte, removed []string) string {
 		if next := bytes.IndexByte(content[span.End:], '\n'); next >= 0 {
 			end = span.End + next
 		}
-		preview := strings.TrimSpace(string(content[start:end]))
+		preview := termtext.Line(strings.TrimSpace(string(content[start:end])))
 		kind := "prose: remove #"
-		if strings.HasPrefix(preview, "Tags:") {
+		if hasManaged && span.Start >= managedStart && span.End <= managedEnd {
 			kind = "managed: remove token"
 		}
 		lines = append(lines, fmt.Sprintf("line %d (%s): %s", lineNo, kind, clipText(preview, 55)))
@@ -734,37 +848,35 @@ func (m *Model) applyTags() bool {
 	if m.Active == nil {
 		return false
 	}
-	b, _, e := store.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
+	b, _, e := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
 	if e != nil {
-		m.Message = e.Error()
+		m.Message = termtext.Line(e.Error())
+		m.DialogMessage = m.Message
 		return false
 	}
 	changed := !bytes.Equal(b, m.Active.Content)
-	if e = m.Store.Save(m.Context, m.Active.ID, m.Saved, b); e != nil {
-		m.Message = e.Error()
+	ctx, cancel := m.writeContext()
+	defer cancel()
+	if e = m.Store.Save(ctx, m.Active.ID, m.Saved, b); e != nil {
+		m.Message = termtext.Line(e.Error())
+		m.DialogMessage = m.Message
 		return false
 	}
 	if !changed {
 		return true
 	}
-	warning := ""
-	warning = m.markChanged(m.Active.ID)
+	m.markChanged(m.Active.ID)
 	n, e := m.Store.Read(m.Context, m.Active.ID)
 	if e != nil {
-		m.Message = e.Error()
+		m.Message = termtext.Line(e.Error())
+		m.DialogMessage = m.Message
 		return false
 	}
 	m.Active = &n
+	m.upsertNoteSnapshot(n)
 	w, h := layoutFor(m.Width, m.Height).editorSize()
 	m.Editor = editorAfterTagEdit(m.Editor, string(n.Content), w, h)
 	m.Saved = n.Revision()
 	m.Dirty = false
-	if e = m.refresh(); e != nil {
-		m.Message = e.Error()
-		return false
-	}
-	if warning != "" {
-		m.Message = warning
-	}
 	return true
 }

@@ -6,6 +6,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/naterator/notes/internal/config"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
 )
 
@@ -15,22 +16,24 @@ func (m *Model) settingsView() string {
 	inner := width - 4
 	budget := m.Height - 8 // Heading and padding leave space around the centered dialog.
 	title := "Settings"
-	lines := []string{"Config: " + m.Config.Path}
+	lines := []string{"Config: " + termtext.Line(m.Config.Path)}
 	footer := "↑/↓ Select · Enter Edit · Tab Focus · Ctrl+R Reset · Ctrl+G h Help"
 	if s.Loading {
 		lines = append(lines, "Loading settings…", "Esc close")
 	} else if s.View == "error" || s.View == "stale" {
 		if s.View == "stale" {
 			title = "Setting changed outside Notes"
-			lines = append(lines, "Attempted: "+s.Attempted)
+			lines = append(lines, "Attempted: "+termtext.Line(s.Attempted))
 		}
-		lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" "+s.Error, "r/Enter Reload · Esc Cancel · Ctrl+G h Help")
+		lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" "+termtext.Line(s.Error), "r/Enter Reload · Esc Cancel · Ctrl+G h Help")
 	} else if s.View == "render" {
 		title = "Effective configuration"
 		content := m.effectiveLines()
 		window := max(1, budget-2)
 		s.Offset = min(max(0, s.Offset), max(0, len(content)-window))
-		lines = append(lines, content[s.Offset:min(len(content), s.Offset+window)]...)
+		for _, line := range content[s.Offset:min(len(content), s.Offset+window)] {
+			lines = append(lines, termtext.Line(line))
+		}
 		lines = append(lines, "j/k or arrows Scroll · Ctrl+F/B Page · Esc Back · Ctrl+G h Help")
 	} else if s.View == "value" || s.View == "reset" {
 		d := settingFor(s.Key)
@@ -38,12 +41,12 @@ func (m *Model) settingsView() string {
 		lines = append(lines, m.settingDetail(s.Key)...)
 		if s.View == "reset" {
 			title = "Reset " + d.Label
-			lines = append(lines, "Remove the saved value of "+s.Key+"?", m.resetDetail())
+			lines = append(lines, "Remove the saved value of "+s.Key+"?", termtext.Line(m.resetDetail()))
 		} else {
 			lines = append(lines, "Value [FOCUS]: "+inputView(&s.Input, inner-lipgloss.Width("Value [FOCUS]: ")))
 		}
 		if s.Error != "" {
-			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+s.Error)
+			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+termtext.Line(s.Error))
 		}
 		if s.Saving {
 			lines = append(lines, "Saving…")
@@ -62,14 +65,14 @@ func (m *Model) settingsView() string {
 		row, selected := s.selected()
 		details := []string{"No matching settings", "Change or clear the filter"}
 		if s.View == "picker" {
-			details = []string{"Current saved preference: " + s.Initial, settingFor(s.Key).Timing}
+			details = []string{"Current saved preference: " + termtext.Line(s.Initial), settingFor(s.Key).Timing}
 			if s.Key == "theme" {
 				name := m.Config.Theme
 				if s.Preview != "" {
 					name = s.Preview
 				}
 				scheme, _ := theme.Lookup(name)
-				details = []string{"Preview: " + scheme.Name + " · " + scheme.Kind + " · temporary", "Preference: " + s.Initial + " · Active: " + m.Config.Theme, m.themeSample()}
+				details = []string{"Preview: " + scheme.Name + " · " + scheme.Kind + " · temporary", "Preference: " + termtext.Line(s.Initial) + " · Active: " + termtext.Line(m.Config.Theme), m.themeSample()}
 				if source := s.Snapshot.Sources[s.Key]; source != "default" && source != "file" {
 					details[0] += " · overridden by " + source
 				}
@@ -113,7 +116,7 @@ func (m *Model) settingsView() string {
 				if r.Key == "editor" && value == "[]" {
 					value = "Use environment/TUI"
 				}
-				label = lipgloss.NewStyle().Width(min(29, inner/3)).Render(label) + " " + value
+				label = lipgloss.NewStyle().Width(min(29, inner/3)).Render(label) + " " + termtext.Line(value)
 			}
 			line := clipText(mark+label, inner)
 			if i == s.Selected {
@@ -130,7 +133,7 @@ func (m *Model) settingsView() string {
 		if s.Saving {
 			lines = append(lines, "Saving…")
 		} else if s.Error != "" {
-			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+s.Error)
+			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+termtext.Line(s.Error))
 		}
 		lines = append(lines, footer)
 	}

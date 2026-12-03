@@ -11,9 +11,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	store "github.com/naterator/notes"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func modelFixture(t *testing.T, mode string) *Model {
@@ -24,8 +24,8 @@ func modelFixture(t *testing.T, mode string) *Model {
 	c.StateDir = filepath.Join(base, "state")
 	c.Git.AutoSync = false
 	c.TUI.EditorMode = mode
-	s := store.New(c.Repo, c.StateDir)
-	if _, e := s.Create(context.Background(), store.NewOptions{Title: "Question?", Path: "question.md"}); e != nil {
+	s := notebook.New(c.Repo, c.StateDir)
+	if _, e := s.Create(context.Background(), notebook.NewOptions{Title: "Question?", Path: "question.md"}); e != nil {
 		t.Fatal(e)
 	}
 	m, e := NewModel(context.Background(), c, s, "")
@@ -55,8 +55,13 @@ func TestLocalRepoWithoutOriginShowsSetupHint(t *testing.T) {
 	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if cmd := m.startSync(false); cmd != nil || m.SyncRunning || !strings.Contains(m.Message, "add origin to enable sync") {
-		t.Fatalf("unconfigured sync state: command %v, running %t, message %q", cmd, m.SyncRunning, m.Message)
+	cmd := m.startSync(true)
+	if cmd == nil || !m.SyncRunning {
+		t.Fatalf("unconfigured sync did not start in background: command %v, running %t", cmd, m.SyncRunning)
+	}
+	m.Update(cmd())
+	if m.SyncRunning || !strings.Contains(m.Message, "add origin to enable sync") {
+		t.Fatalf("unconfigured sync state: running %t, message %q", m.SyncRunning, m.Message)
 	}
 	if strings.Contains(m.Message, "Sync pending") || strings.Contains(m.Message, "not a Git working tree") {
 		t.Fatalf("new local repo shown as failed sync: %q", m.Message)
@@ -380,6 +385,134 @@ func TestConflictRecoveryKeepsBothVersions(t *testing.T) {
 		t.Fatalf("recovery draft appeared in note index: %v, %v", items, e)
 	}
 }
+func TestSaveFailureOffersRecoveryExit(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if e := m.open("question.md"); e != nil {
+		t.Fatal(e)
+	}
+	m.Editor.replaceText(strings.Repeat("x", maxEditable+1), maxEditable+1)
+	m.Dirty = true
+	if e := m.save(); e == nil || m.Overlay != "save-error" {
+		t.Fatalf("oversize save did not open recovery overlay: %v %q", e, m.Overlay)
+	}
+	press(m, 'x', "x", 0)
+	if m.ExitMessage == "" {
+		t.Fatal("recovery exit did not report its draft")
+	}
+	files, e := filepath.Glob(filepath.Join(m.Store.StateDir, "recovery", "*.md"))
+	if e != nil || len(files) != 1 {
+		t.Fatalf("recovery files: %q, %v", files, e)
+	}
+	b, e := os.ReadFile(files[0])
+	if e != nil || len(b) != maxEditable+1 {
+		t.Fatalf("recovery content: %d, %v", len(b), e)
+	}
+}
+func TestSaveFailureClassificationAndRecoveryWriteFailure(t *testing.T) {
+	tests := []struct {
+		name        string
+		setup       func(*Model) error
+		wantOverlay string
+	}{
+		{
+			name: "stale revision",
+			setup: func(m *Model) error {
+				return os.WriteFile(m.Active.Path, []byte("# external\n"), 0600)
+			},
+			wantOverlay: "conflict",
+		},
+		{
+			name: "deleted note",
+			setup: func(m *Model) error {
+				return os.Remove(m.Active.Path)
+			},
+			wantOverlay: "save-error",
+		},
+		{
+			name: "nonregular note",
+			setup: func(m *Model) error {
+				if err := os.Remove(m.Active.Path); err != nil {
+					return err
+				}
+				return os.Mkdir(m.Active.Path, 0700)
+			},
+			wantOverlay: "save-error",
+		},
+		{
+			name: "oversize buffer",
+			setup: func(m *Model) error {
+				m.Editor.Text = make([]rune, maxEditable+1)
+				return nil
+			},
+			wantOverlay: "save-error",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := modelFixture(t, "vim")
+			if e := m.open("question.md"); e != nil {
+				t.Fatal(e)
+			}
+			m.Editor.insert("local ")
+			m.Dirty = true
+			if e := tc.setup(m); e != nil {
+				t.Fatal(e)
+			}
+			if e := m.save(); e == nil || m.Overlay != tc.wantOverlay || !m.Dirty {
+				t.Fatalf("save failure = %v overlay=%q dirty=%t, want %q and dirty", e, m.Overlay, m.Dirty, tc.wantOverlay)
+			}
+			if tc.name == "oversize buffer" {
+				before := len(m.OverlayStack)
+				m.maybeAutosave(time.Now().Add(time.Hour))
+				if len(m.OverlayStack) != before {
+					t.Fatalf("autosave reopened save-error overlay: %d -> %d", before, len(m.OverlayStack))
+				}
+			}
+		})
+	}
+
+	m := modelFixture(t, "vim")
+	if e := m.open("question.md"); e != nil {
+		t.Fatal(e)
+	}
+	m.Editor.insert("local ")
+	m.Dirty = true
+	if e := os.WriteFile(m.Active.Path, []byte("# external\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.save(); e == nil || m.Overlay != "conflict" {
+		t.Fatalf("missing conflict overlay: %v %q", e, m.Overlay)
+	}
+	stateFile := filepath.Join(t.TempDir(), "state")
+	if e := os.WriteFile(stateFile, []byte("state"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m.Store.StateDir = stateFile
+	press(m, 'c', "c", 0)
+	if m.Overlay != "save-error" || !m.Dirty || !strings.Contains(m.Message, "recovery") {
+		t.Fatalf("recovery failure lost buffer: overlay=%q dirty=%t message=%q", m.Overlay, m.Dirty, m.Message)
+	}
+
+	oversize := modelFixture(t, "vim")
+	if e := oversize.open("question.md"); e != nil {
+		t.Fatal(e)
+	}
+	oversize.Editor.Text = make([]rune, maxEditable+1)
+	oversize.Dirty = true
+	if cmd := oversize.startSync(true); cmd != nil || oversize.SyncRunning || oversize.Overlay != "save-error" {
+		t.Fatalf("oversize sync bypassed save guard: command=%v running=%t overlay=%q", cmd, oversize.SyncRunning, oversize.Overlay)
+	}
+}
+func TestRecoveryOverlayShowsExitHotkeyAtMinimumSize(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Width, m.Height = 80, 16
+	m.Message = "note or its directory is missing"
+	m.setOverlay("save-error")
+	content := m.View().Content
+	if !strings.Contains(content, "x save a recovery") || !strings.Contains(content, "Esc keep editi") {
+		t.Fatalf("recovery controls clipped at minimum size: %q", content)
+	}
+}
 func TestQuotedSlashStaysInGlobalQuery(t *testing.T) {
 	m := modelFixture(t, "vim")
 	press(m, 'v', "", tea.ModCtrl)
@@ -442,7 +575,7 @@ func TestPastedQueryInsertsAtCursorWithoutShortcuts(t *testing.T) {
 		t.Fatalf("query paste lost position or triggered shortcut: %q, overlay=%q", m.Query.Value(), m.Overlay)
 	}
 }
-func TestSyncShowsReadOnlyEditorState(t *testing.T) {
+func TestSyncKeepsEditorResponsive(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
@@ -451,14 +584,15 @@ func TestSyncShowsReadOnlyEditorState(t *testing.T) {
 	press(m, 'i', "i", 0)
 	before := m.Editor.Value()
 	m.SyncRunning = true
-	if got := m.View().Content; !strings.Contains(got, "READ-ONLY SYNC") {
-		t.Fatal("sync did not visibly mark editor read-only")
+	view := m.View().Content
+	if !strings.Contains(view, "SYNCING") || !strings.Contains(view, "local edits enabled") || strings.Contains(view, "READ-ONLY") {
+		t.Fatalf("sync status did not describe responsive editing: %q", view)
 	}
 	press(m, tea.KeyTab, "", 0)
 	press(m, 'x', "x", 0)
 	m.Update(tea.PasteMsg{Content: "pasted"})
-	if m.Editor.Value() != before {
-		t.Fatalf("editor changed during sync: %q", m.Editor.Value())
+	if m.Editor.Value() == before {
+		t.Fatalf("editor did not remain responsive during sync: %q", m.Editor.Value())
 	}
 	press(m, 'g', "", tea.ModCtrl)
 	press(m, 'h', "h", 0)
@@ -466,20 +600,30 @@ func TestSyncShowsReadOnlyEditorState(t *testing.T) {
 		t.Fatal("help unavailable during read-only sync")
 	}
 }
-func TestQuitWaitsForBackgroundSync(t *testing.T) {
+func TestQuitCancelsBackgroundSyncAndRecovers(t *testing.T) {
 	m := modelFixture(t, "vim")
+	if e := m.open("question.md"); e != nil {
+		t.Fatal(e)
+	}
+	m.Editor.insert("local ")
+	m.Dirty = true
 	m.SyncRunning = true
+	canceled := false
+	m.SyncCancel = func() { canceled = true }
 	for _, action := range []string{"quit", "save-quit"} {
-		if cmd := m.action(action); cmd != nil || !strings.Contains(m.Message, "Sync in progress") {
-			t.Fatalf("%s exited during sync: command=%v message=%q", action, cmd, m.Message)
+		if cmd := m.action(action); cmd == nil {
+			t.Fatalf("%s did not exit during sync: command=%v message=%q", action, cmd, m.Message)
 		}
+		if m.ExitMessage == "" {
+			b, e := os.ReadFile(m.Active.Path)
+			if e != nil || !strings.Contains(string(b), "local ") {
+				t.Fatalf("%s did not persist local buffer: %q, %v", action, b, e)
+			}
+		}
+		m.ExitMessage = ""
 	}
-	if _, cmd := m.handleKey(tea.KeyPressMsg{Code: 'q', Mod: tea.ModCtrl}); cmd != nil {
-		t.Fatal("Ctrl+Q exited during sync")
-	}
-	m.Update(syncMsg{skipped: true, dueAfter: time.Minute})
-	if cmd := m.action("quit"); cmd == nil {
-		t.Fatal("quit stayed blocked after sync finished")
+	if !canceled {
+		t.Fatal("quit did not cancel the background sync")
 	}
 }
 func TestIgnoredSavedNoteWarnsInTUI(t *testing.T) {
@@ -493,9 +637,37 @@ func TestIgnoredSavedNoteWarnsInTUI(t *testing.T) {
 		t.Fatal(e)
 	}
 	m.Config.Git.AutoSync = true
-	warning := m.markChanged("question.md")
-	if !strings.Contains(warning, "ignored by Git") || m.SyncPending {
-		t.Fatalf("ignored note warning or pending state wrong: %q, pending=%t", warning, m.SyncPending)
+	m.markChanged("question.md")
+	if !m.SyncPending {
+		t.Fatal("saved note should be pending until Git checks the path")
+	}
+	m.Update(m.checkIgnored(ignoredCheck{ID: "question.md", Generation: m.WriteGeneration})())
+	if !strings.Contains(m.Message, "ignored by Git") || m.SyncPending {
+		t.Fatalf("ignored note warning or pending state wrong: %q, pending=%t", m.Message, m.SyncPending)
+	}
+}
+func TestIgnoredResultDoesNotClearAnotherPendingWrite(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Git.AutoSync = true
+	m.markChanged("syncable.md")
+	m.markChanged("ignored.md")
+	m.Update(ignoredMsg{ID: "ignored.md", Generation: 2, Ignored: true})
+	if !m.SyncPending {
+		t.Fatal("ignored result cleared the other pending write")
+	}
+	m.Update(ignoredMsg{ID: "syncable.md", Generation: 1, Ignored: true})
+	if m.SyncPending {
+		t.Fatal("all ignored writes remained pending")
+	}
+	m.markChanged("ignored.md")
+	m.markChanged("ignored.md")
+	m.Update(ignoredMsg{ID: "ignored.md", Generation: 3, Ignored: true})
+	if !m.SyncPending || len(m.IgnoredChecks) != 2 {
+		t.Fatalf("stale result or duplicate checks after repeated saves: pending=%t, checks=%+v", m.SyncPending, m.IgnoredChecks)
+	}
+	m.Update(ignoredMsg{ID: "ignored.md", Generation: 4, Ignored: true})
+	if m.SyncPending {
+		t.Fatal("matching ignore check left the note pending")
 	}
 }
 func TestShiftedPrintableTerminalKeys(t *testing.T) {
@@ -568,8 +740,9 @@ func TestTagRemovalPreviewsAffectedLines(t *testing.T) {
 	m.action("tags")
 	m.Prompt.SetValue("")
 	press(m, tea.KeyEnter, "", 0)
-	if m.Overlay != "confirm-tags" || !strings.Contains(m.Message, "line 3 (managed") || !strings.Contains(m.Message, "line 5 (prose") {
-		t.Fatalf("missing removal preview: %q %q", m.Overlay, m.Message)
+	view := m.View().Content
+	if m.Overlay != "confirm-tags" || !strings.Contains(view, "line 3 (managed") || !strings.Contains(view, "line 5 (prose") || !strings.Contains(view, "Enter applies") {
+		t.Fatalf("missing removal preview: %q %q", m.Overlay, view)
 	}
 	press(m, tea.KeyEsc, "", 0)
 	b, e := os.ReadFile(path)
@@ -579,7 +752,7 @@ func TestTagRemovalPreviewsAffectedLines(t *testing.T) {
 }
 func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 	m := modelFixture(t, "vim")
-	if _, e := m.Store.Create(context.Background(), store.NewOptions{Title: "Alpha", Path: "alpha.md", Tags: []string{"work/project"}}); e != nil {
+	if _, e := m.Store.Create(context.Background(), notebook.NewOptions{Title: "Alpha", Path: "alpha.md", Tags: []string{"work/project"}}); e != nil {
 		t.Fatal(e)
 	}
 	if e := m.refresh(); e != nil {
@@ -640,6 +813,183 @@ func TestSearchDebounceDropsStaleResults(t *testing.T) {
 		}
 	}
 }
+
+func TestDialogFeedbackStaysInsideActiveDialog(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.openNew()
+	m.Fields[0].SetValue("")
+	m.Fields[1].SetValue("work")
+	m.Field = 2
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "new" || !strings.Contains(m.DialogMessage, "title") || !strings.Contains(m.View().Content, "title") {
+		t.Fatalf("new-note error was not inline: overlay=%q message=%q", m.Overlay, m.DialogMessage)
+	}
+	m.closeOverlay()
+
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.action("tags")
+	m.Prompt.SetValue("!")
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "tags" || !strings.Contains(m.View().Content, "invalid tag") {
+		t.Fatalf("tag error was not inline: overlay=%q view=%q", m.Overlay, m.View().Content)
+	}
+
+	m.closeOverlay()
+	m.setOverlay("command")
+	m.Prompt.SetValue("does-not-exist")
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "command" || !strings.Contains(m.View().Content, "Unknown command") {
+		t.Fatalf("command error closed or hid dialog: overlay=%q view=%q", m.Overlay, m.View().Content)
+	}
+}
+
+func TestReloadReconcilesActiveNoteAndPreservesUnavailableState(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	width, height := layoutFor(m.Width, m.Height).editorSize()
+	external := []byte("# External\n\nchanged\n")
+	if err := os.WriteFile(m.Active.Path, external, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if m.Editor.Value() != string(external) || m.Dirty || m.Focus != "editor" || m.Editor.Area.Width() != width || m.Editor.Area.Height() != height {
+		t.Fatalf("manual reload lost state: value=%q dirty=%t focus=%q size=%dx%d", m.Editor.Value(), m.Dirty, m.Focus, m.Editor.Area.Width(), m.Editor.Area.Height())
+	}
+
+	if err := os.Remove(m.Active.Path); err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tickMsg(time.Now()))
+	if m.Dirty || m.ActiveReloadError == "" || !strings.Contains(m.Message, "unavailable") {
+		t.Fatalf("deleted clean note became a draft or hid its state: dirty=%t reload=%q message=%q", m.Dirty, m.ActiveReloadError, m.Message)
+	}
+}
+
+func TestSyncRefreshDoesNotClobberTagDialogSnapshot(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.action("tags")
+	m.Prompt.SetValue("keep")
+	priorEditor, priorContent := m.Editor, m.Active.Content
+	if err := os.WriteFile(m.Active.Path, []byte("# Remote\n\nremote change\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncRunning = true
+	m.SyncGeneration = m.WriteGeneration
+	m.Update(syncMsg{})
+	if m.Overlay != "tags" || m.Editor != priorEditor || string(m.Active.Content) != string(priorContent) || m.Prompt.Value() != "keep" {
+		t.Fatalf("sync clobbered tag dialog: overlay=%q editorChanged=%t active=%q prompt=%q", m.Overlay, m.Editor != priorEditor, m.Active.Content, m.Prompt.Value())
+	}
+}
+
+func TestAutosyncDelaysCleanStartupAndProtectsConcurrentExitEdit(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Git.AutoSync = true
+	m.Config.Git.MaxInterval = "5m"
+	m.NextDue = time.Now().Add(time.Minute)
+	m.Update(tickMsg(time.Now()))
+	if m.SyncRunning {
+		t.Fatal("clean startup forced a sync before its due time")
+	}
+
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.SyncRunning = true
+	m.ExitAfterSync = true
+	m.SyncGeneration = m.WriteGeneration
+	m.Editor.insert("late edit")
+	m.Dirty = true
+	_, cmd := m.Update(syncMsg{})
+	if cmd != nil || m.ExitAfterSync || m.SyncRunning || m.SyncCancel != nil || !m.Dirty || !strings.Contains(m.Message, "Exit canceled") {
+		t.Fatalf("exit discarded concurrent edit: cmd=%v exit=%t running=%t cancel=%v dirty=%t message=%q", cmd, m.ExitAfterSync, m.SyncRunning, m.SyncCancel, m.Dirty, m.Message)
+	}
+}
+
+func TestAutosyncExitWaitsForSavedEdit(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.Config.Git.AutoSync = true
+	m.Config.Git.MaxInterval = "5m"
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.Editor.insert("saved before exit")
+	m.Dirty = true
+	cmd := m.action("quit")
+	if cmd == nil || !m.SyncRunning || !m.ExitAfterSync || m.Dirty {
+		t.Fatalf("quit did not schedule a background sync: cmd=%v running=%t exit=%t dirty=%t", cmd, m.SyncRunning, m.ExitAfterSync, m.Dirty)
+	}
+	msg := cmd()
+	_, quit := m.Update(msg)
+	if quit == nil || m.SyncRunning || m.ExitMessage == "" || !strings.Contains(m.ExitMessage, "no Git origin") {
+		t.Fatalf("exit did not finish with an explicit local-only policy: quit=%v running=%t message=%q", quit, m.SyncRunning, m.ExitMessage)
+	}
+}
+
+func TestAutosyncNoOriginProbeIsQuietAndRetainsPendingWrite(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.Config.Git.AutoSync = true
+	m.Config.Git.MaxInterval = "1m"
+	m.markChanged("question.md")
+	m.Message = "keep this status"
+	m.NextDue = time.Time{}
+	cmd := m.startSync(false)
+	if cmd == nil {
+		t.Fatal("missing local-only probe")
+	}
+	_, _ = m.Update(cmd())
+	if m.Message != "keep this status" || len(m.PendingWrites) != 1 || !m.SyncPending {
+		t.Fatalf("automatic no-origin probe changed status or forgot pending write: message=%q pending=%v syncPending=%t", m.Message, m.PendingWrites, m.SyncPending)
+	}
+	// A later probe remains quiet while still allowing origin discovery.
+	m.NextDue = time.Time{}
+	m.LastSyncAttempt = time.Time{}
+	cmd = m.startSync(false)
+	if cmd == nil {
+		t.Fatal("missing repeated local-only probe")
+	}
+	_, _ = m.Update(cmd())
+	if m.Message != "keep this status" || len(m.PendingWrites) != 1 || !m.SyncPending {
+		t.Fatalf("repeated no-origin probe changed state: message=%q pending=%v syncPending=%t", m.Message, m.PendingWrites, m.SyncPending)
+	}
+
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	remote := filepath.Join(t.TempDir(), "origin.git")
+	for _, args := range [][]string{
+		{"init", "--bare", remote},
+		{"-C", m.Store.Repo, "config", "user.name", "Fixture"},
+		{"-C", m.Store.Repo, "config", "user.email", "fixture@example.invalid"},
+		{"-C", m.Store.Repo, "remote", "add", "origin", remote},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	_, _ = m.Update(m.startSync(false)())
+	if m.SyncFailed || m.SyncPending || len(m.PendingWrites) != 0 {
+		t.Fatalf("newly available origin did not absorb pending writes: %s", m.Message)
+	}
+	if out, err := exec.Command("git", "--git-dir", remote, "rev-list", "--all", "--count").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Fatalf("origin did not receive the pending commit: %q, %v", out, err)
+	}
+}
+
 func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if e := m.open("question.md"); e != nil {
@@ -661,6 +1011,67 @@ func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
 		t.Fatalf("saved note absent from search: %+v", m.Rows)
 	}
 }
+
+func benchmarkLargeTUISnapshot() ([]notebook.Note, map[string]bool) {
+	notes := make([]notebook.Note, 4000)
+	for i := range notes {
+		notes[i] = notebook.Note{
+			ID:      fmt.Sprintf("work/note-%04d.md", i),
+			Title:   fmt.Sprintf("Release note %04d", i),
+			Tags:    []string{"work", "release"},
+			Content: []byte("# Release note\n\nA representative search body.\n"),
+		}
+	}
+	return notes, map[string]bool{allGroupKey: true}
+}
+
+func BenchmarkSearchRowsLargeNotebook(b *testing.B) {
+	notes, expanded := benchmarkLargeTUISnapshot()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_ = buildRowsForSelection(notes, "release", allGroupKey, expanded)
+	}
+}
+
+func BenchmarkUpsertNoteSnapshotLargeNotebook(b *testing.B) {
+	notes, expanded := benchmarkLargeTUISnapshot()
+	m := &Model{Notes: notes, Expanded: expanded, SelectedTag: "all", SelectedTagKey: allGroupKey}
+	note := notes[len(notes)/2]
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		m.upsertNoteSnapshot(note)
+	}
+}
+
+func BenchmarkSaveLargeNotebookSnapshot(b *testing.B) {
+	base := b.TempDir()
+	s := notebook.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
+	if _, err := s.Create(context.Background(), notebook.NewOptions{Title: "Question?", Path: "question.md"}); err != nil {
+		b.Fatal(err)
+	}
+	c := config.Defaults(filepath.Join(base, "config.toml"))
+	c.Repo, c.StateDir, c.Git.AutoSync = s.Repo, s.StateDir, false
+	m, err := NewModel(context.Background(), c, s, "question.md")
+	if err != nil {
+		b.Fatal(err)
+	}
+	notes, expanded := benchmarkLargeTUISnapshot()
+	notes[0].ID = "question.md"
+	m.Notes, m.Expanded, m.SelectedTag = notes, expanded, "all"
+	m.SelectedTagKey = allGroupKey
+	m.rebuildRows()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		m.Dirty = true
+		if err := m.save(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func TestConflictStopsAutomaticRetry(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Git.AutoSync = true

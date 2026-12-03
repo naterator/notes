@@ -1,4 +1,4 @@
-package notes_test
+package notebook_test
 
 import (
 	"context"
@@ -7,20 +7,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/naterator/notes"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
-func TestNotebookAPI(t *testing.T) {
+func TestStoreReadWriteLifecycle(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	book := notes.New(filepath.Join(dir, "notebook"), filepath.Join(dir, "state"))
-	note, err := book.Create(ctx, notes.NewOptions{
+	book := notebook.New(filepath.Join(dir, "notebook"), filepath.Join(dir, "state"))
+	note, err := book.Create(ctx, notebook.NewOptions{
 		Title: "Ideas", Path: "work/ideas.md", Tags: []string{"work/ideas"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	found, err := book.Query(ctx, notes.Query{TagPrefix: "work"})
+	found, err := book.Query(ctx, notebook.Query{TagPrefix: "work"})
 	if err != nil || len(found) != 1 || found[0].ID != note.ID {
 		t.Fatalf("query returned %v, %v", found, err)
 	}
@@ -39,7 +39,7 @@ func TestNotebookAPI(t *testing.T) {
 	if err := book.Save(ctx, note.ID, note.Revision(), body); err != nil {
 		t.Fatal(err)
 	}
-	if err := book.Save(ctx, note.ID, note.Revision(), []byte("stale")); !errors.Is(err, notes.ErrChanged) {
+	if err := book.Save(ctx, note.ID, note.Revision(), []byte("stale")); !errors.Is(err, notebook.ErrChanged) {
 		t.Fatalf("stale Save should return ErrChanged: %v", err)
 	}
 	saved, err := book.Read(ctx, note.Path)

@@ -1,4 +1,4 @@
-package notes
+package notebook
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/naterator/notes/internal/newline"
 )
 
 func fixture(t *testing.T) *Store {
@@ -202,11 +204,17 @@ func TestManagedTagsOnHeadingFreeMarkdown(t *testing.T) {
 }
 func TestTitleAndManagedTagsUseMarkdownHeading(t *testing.T) {
 	for _, test := range []struct {
-		name, source, title, suffix string
+		name, source, title, want string
 	}{
-		{"atx after fence", "```md\n# fake\n```\n\n# **Real** title\n\nBody\n", "Real title", "# **Real** title\n\nTags: #work\n\nBody\n"},
+		{"leading atx", "# **Real** title\n\nBody\n", "Real title", "# **Real** title\n\nTags: #work\n\nBody\n"},
 		{"setext", "Title\r\n=====\r\n\r\nBody\r\n", "Title", "Title\r\n=====\r\n\r\nTags: #work\r\n\r\nBody\r\n"},
-		{"blockquote atx", "> # Quoted title\n> Body\n", "Quoted title", "> # Quoted title\n\nTags: #work\n\n> Body\n"},
+		{"front matter", "---\ntitle: Front matter\n---\n\n# Real title\n\nBody\n", "Real title", "---\ntitle: Front matter\n---\n\n# Real title\n\nTags: #work\n\nBody\n"},
+		{"top metadata before heading", "Tags: #old\n\n# Real title\n\nBody\n", "Real title", "Tags: #old #work\n\n# Real title\n\nBody\n"},
+		{"heading after leading prose", "Introductory prose.\n\n# Later title\n\nBody\n", "fallback", "Tags: #work\n\nIntroductory prose.\n\n# Later title\n\nBody\n"},
+		{"heading after fence", "```md\n# fake\n```\n\n# Later title\n\nBody\n", "fallback", "Tags: #work\n\n```md\n# fake\n```\n\n# Later title\n\nBody\n"},
+		{"blockquote heading", "> # Quoted title\n> Body\n", "fallback", "Tags: #work\n\n> # Quoted title\n> Body\n"},
+		{"list heading", "- # Listed title\n\nBody\n", "fallback", "Tags: #work\n\n- # Listed title\n\nBody\n"},
+		{"no heading", "Body only\n", "fallback", "Tags: #work\n\nBody only\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			input := []byte(test.source)
@@ -217,8 +225,8 @@ func TestTitleAndManagedTagsUseMarkdownHeading(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.HasSuffix(output, []byte(test.suffix)) {
-				t.Fatalf("managed tags after wrong heading: %q", output)
+			if string(output) != test.want {
+				t.Fatalf("managed tags anchor = %q, want %q", output, test.want)
 			}
 		})
 	}
@@ -258,6 +266,107 @@ func TestJournalReuseAndSections(t *testing.T) {
 		t.Fatal("invalid date accepted")
 	}
 }
+
+func TestJournalAppendsKeepTightListSpacingAndTrimInputBreaks(t *testing.T) {
+	s := fixture(t)
+	now := time.Date(2026, 9, 28, 10, 30, 0, 0, time.UTC)
+	if _, err := s.AddJournal(context.Background(), "2026-09-28", "UTC", "activities", "First", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddJournal(context.Background(), "2026-09-28", "UTC", "activities", "Second\r\nDetail\r\n\r\n", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.Read(context.Background(), "journal/2026/09/2026-09-28.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "- 10:30 First\n- 10:30 Second\n  Detail\n"
+	if !strings.Contains(string(n.Content), want) {
+		t.Fatalf("journal entries were not tightly appended: %q", n.Content)
+	}
+	if strings.Contains(string(n.Content), "First\n\n- 10:30 Second") || strings.Contains(string(n.Content), "  \n") {
+		t.Fatalf("journal entries accumulated blank or continuation lines: %q", n.Content)
+	}
+}
+
+func TestJournalRepeatedAppendsPreserveSectionBoundary(t *testing.T) {
+	s := fixture(t)
+	now := time.Date(2026, 9, 28, 10, 30, 0, 0, time.UTC)
+	for _, body := range []string{"First", "Second", "Third"} {
+		if _, err := s.AddJournal(context.Background(), "2026-09-28", "UTC", "activities", body, nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := s.Read(context.Background(), "journal/2026/09/2026-09-28.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# 2026-09-28\n\nTags: #journal\n\n## Activities\n\n- 10:30 First\n- 10:30 Second\n- 10:30 Third\n\n## Actions\n\n## Notes\n\n"
+	if string(n.Content) != want {
+		t.Fatalf("repeated journal appends = %q, want %q", n.Content, want)
+	}
+}
+
+func TestJournalMissingSectionPreservesEOFSeparators(t *testing.T) {
+	tests := []struct {
+		name, source, wantPrefix string
+	}{
+		{"no final break", "# 2026-11-01", "# 2026-11-01\n\n"},
+		{"one LF", "# 2026-11-01\n", "# 2026-11-01\n\n"},
+		{"one CRLF", "# 2026-11-01\r\n", "# 2026-11-01\r\n\r\n"},
+		{"mixed CRLF majority ending LF", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\n", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\n\r\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t)
+			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+			n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(n.Path, []byte(tc.source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", "notes", "New note", nil, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(n.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ending := newline.Detect([]byte(tc.source))
+			want := tc.wantPrefix + "## Notes" + ending + ending + "- 12:00 New note" + ending
+			if string(got) != want {
+				t.Fatalf("missing section = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestJournalMissingSectionUsesPreferredBreakAtMixedEOF(t *testing.T) {
+	s := fixture(t)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- 12:00 Existing\r\n\r\n## Actions\r\n\r\n- [ ] Existing\n"
+	if err := os.WriteFile(n.Path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", "notes", "New note", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(n.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := content + "\r\n## Notes\r\n\r\n- 12:00 New note\r\n"
+	if string(got) != want {
+		t.Fatalf("missing section EOF spacing = %q, want %q", got, want)
+	}
+}
+
 func TestJournalSectionDetectionPreservesMarkdownAndCRLF(t *testing.T) {
 	s := fixture(t)
 	now := time.Date(2026, 11, 1, 1, 30, 0, 0, time.UTC)
@@ -277,7 +386,7 @@ func TestJournalSectionDetectionPreservesMarkdownAndCRLF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(string(got), "- [ ] New action") != 1 || !strings.Contains(string(got), "- [ ] Existing\r\n\r\n- [ ] New action\r\n") {
+	if strings.Count(string(got), "- [ ] New action") != 1 || !strings.Contains(string(got), "- [ ] Existing\r\n- [ ] New action\r\n") {
 		t.Fatalf("action landed outside actual section: %q", got)
 	}
 	if !strings.Contains(string(got), "A sentence mentioning ## Actions inline.\r\n\r\n```md\r\n## Actions\r\n```\r\n\r\n<!--\r\n## Actions\r\n-->\r\n\r\n> ## Actions\r\n") || !strings.Contains(string(got), "## Notes\r\n\r\nKeep this ending.\r\n") {

@@ -14,9 +14,10 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
-	store "github.com/naterator/notes"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func (m *Model) panel(title, body string, width, height int, focused bool) string {
@@ -26,6 +27,7 @@ func (m *Model) panel(title, body string, width, height int, focused bool) strin
 }
 
 func (m *Model) paneTitle(title string, width int, focused bool, background string) string {
+	title = termtext.Line(title)
 	style := m.textStyle(m.palette().Text, background)
 	if m.colored() {
 		style = style.Bold(true)
@@ -77,6 +79,17 @@ func inputView(input *textinput.Model, width int) string {
 		input.CursorStart()
 		input.SetCursor(pos)
 	}
+	return safeInputView(*input)
+}
+
+// Render a copy so showing an unusual setting or query preserves its actual value.
+func safeInputView(input textinput.Model) string {
+	value := input.Value()
+	if clean := termtext.Line(value); clean != value {
+		pos := input.Position()
+		input.SetValue(clean)
+		input.SetCursor(pos)
+	}
 	return input.View()
 }
 
@@ -102,7 +115,7 @@ func (m *Model) treeView(height, width int) string {
 		if i == m.Selected {
 			prefix = "› "
 		}
-		line := prefix + r.Label
+		line := prefix + termtext.Line(r.Label)
 		line = clipText(line, width)
 		if i == m.Selected {
 			line = m.selectedStyle().Width(width).Render(line)
@@ -174,6 +187,9 @@ func (m *Model) overlayView() string {
 			markV, markT = "  ", "› "
 		}
 		body = markV + "Vim (default)\n" + markT + "Traditional (nano-like)\n\n↑/↓ or j/k · Enter select · Esc quit"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "help":
 		lines := helpLines(m)
 		window := max(5, m.Height-10)
@@ -181,6 +197,13 @@ func (m *Model) overlayView() string {
 		end := min(len(lines), m.HelpOffset+window)
 		title = fmt.Sprintf("Keyboard shortcuts (%d-%d/%d)", m.HelpOffset+1, end, len(lines))
 		body = strings.Join(lines[m.HelpOffset:end], "\n") + "\n\nEsc close · j/k scroll · Ctrl+F/B page"
+	case "warnings":
+		lines := scanWarningLines(m.ScanIssues)
+		window := max(5, m.Height-10)
+		m.ScanOffset = min(max(0, m.ScanOffset), max(0, len(lines)-window))
+		end := min(len(lines), m.ScanOffset+window)
+		title = fmt.Sprintf("Scan warnings (%d-%d/%d)", m.ScanOffset+1, end, len(lines))
+		body = strings.Join(lines[m.ScanOffset:end], "\n") + "\n\nEsc close · j/k scroll · Ctrl+F/B page"
 	case "new":
 		title = "New note"
 		for i, f := range m.Fields {
@@ -192,23 +215,49 @@ func (m *Model) overlayView() string {
 			body += label + inputView(&m.Fields[i], inner-lipgloss.Width(label)) + "\n"
 		}
 		body += "\nTab next field · Enter advance/create · Esc cancel"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "tags":
 		title = "Edit tags"
 		body = "Tags: " + inputView(&m.Prompt, inner-6) + "\n\nSpace-separated tags · Enter apply · Esc cancel"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "confirm-tags":
 		title = "Confirm tag changes"
-		body = m.Message
+		body = m.TagPreview
+		if m.DialogMessage != "" {
+			body += "\n" + termtext.Line(m.DialogMessage)
+		}
 	case "find":
 		title = "Find in current note"
 		body = inputView(&m.Prompt, inner) + "\n\nEnter search · Esc cancel"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "command":
 		title = "Command"
-		body = ":" + inputView(&m.Prompt, inner-1) + "\n\nnew journal tags find search tree editor w sync refresh q help settings config themes"
+		body = ":" + inputView(&m.Prompt, inner-1) + "\n\nnew journal tags find search tree editor w sync refresh warnings q help settings config themes"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "conflict":
 		title = "Note changed outside Notes"
-		body = m.Message + "\n\nr reload disk · c save a recovery draft outside Git · Esc keep editing"
+		body = termtext.Line(m.Message) + "\n\nr reload disk · c save a recovery draft outside Git · x save draft and exit · Esc keep editing"
+	case "save-error":
+		title = "Could not save note"
+		body = termtext.Line(m.Message) + "\n\nr retry · x save a recovery draft outside Git and exit · Esc keep editing"
 	}
 	return m.panel(title, body, width, min(m.Height-4, strings.Count(body, "\n")+5), true)
+}
+
+func scanWarningLines(issues []notebook.ScanIssue) []string {
+	lines := make([]string, 0, len(issues))
+	for _, issue := range issues {
+		lines = append(lines, termtext.Line(issue.Error()))
+	}
+	return lines
 }
 func (m *Model) View() tea.View {
 	m.refreshStyles()
@@ -226,7 +275,7 @@ func (m *Model) View() tea.View {
 	p := m.palette()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
 	field := m.fieldBackground()
-	searchContent := "\n" + m.paneTitle("Search all notes", l.width-4, m.Focus == "search", field) + "\n" + m.Query.View()
+	searchContent := "\n" + m.paneTitle("Search all notes", l.width-4, m.Focus == "search", field) + "\n" + safeInputView(m.Query)
 	search := m.paddedBlock(searchContent, l.width, 4, field)
 	sidebarContent := "\n" + m.paneTitle("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel) + "\n\n" + m.treeView(l.bodyHeight-4, l.sidebarWidth-4)
 	sidebar := m.paddedBlock(sidebarContent, l.sidebarWidth, l.bodyHeight, panel)
@@ -238,15 +287,21 @@ func (m *Model) View() tea.View {
 			title += " *"
 		}
 		if m.SyncRunning {
-			title += " [READ-ONLY SYNC]"
+			title += " [SYNCING]"
 		}
 		content = m.Editor.Area.View()
 	}
 	editorContent := "\n" + m.paneTitle(title, l.editorWidth-4, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.paddedBlock(editorContent, l.editorWidth, l.bodyHeight, canvas)
-	status := m.modeLabel() + " · " + m.Message
+	status := m.modeLabel()
+	if len(m.ScanIssues) > 0 {
+		status += " · " + scanSummary(len(m.ScanIssues))
+	}
+	if m.Message != "" && m.Message != scanSummary(len(m.ScanIssues)) {
+		status += " · " + termtext.Line(m.Message)
+	}
 	if m.SyncRunning {
-		status += " · Syncing · editor read-only"
+		status += " · Syncing · local edits enabled"
 	}
 	marker := m.palette().Success
 	if m.SyncFailed || m.SyncBlocked {
@@ -271,17 +326,17 @@ func (m *Model) View() tea.View {
 // terminal. A missing repository is an explicit setup choice. Existing
 // repositories, including malformed Git directories, are left to CheckRepo
 // to validate and are never silently replaced.
-func confirmRepository(ctx context.Context, s *store.Store, in io.Reader, out io.Writer) (bool, error) {
+func confirmRepository(ctx context.Context, client syncgit.Client, in io.Reader, out io.Writer) (bool, error) {
+	s := client.Store
 	if s == nil {
 		return false, fmt.Errorf("notes repository is not configured")
 	}
-	client := syncgit.Client{Store: s}
 	if err := client.CheckRepo(ctx); err == nil {
 		return true, nil
 	} else if !errors.Is(err, syncgit.ErrNoRepo) {
 		return false, err
 	}
-	if _, err := fmt.Fprintf(out, "\nNo Git repository exists at %s.\nInitialize a Notes repository here? [y/N] ", s.Repo); err != nil {
+	if _, err := fmt.Fprintf(out, "\nNo Git repository exists at %s.\nInitialize a Notes repository here? [y/N] ", termtext.Line(s.Repo)); err != nil {
 		return false, err
 	}
 	answer, err := bufio.NewReader(in).ReadString('\n')
@@ -303,13 +358,13 @@ func confirmRepository(ctx context.Context, s *store.Store, in io.Reader, out io
 	return true, nil
 }
 
-func Run(ctx context.Context, c config.Config, s *store.Store, start string, in io.Reader, out io.Writer) error {
+func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, in io.Reader, out io.Writer) error {
 	input, inputOK := in.(*os.File)
 	output, outputOK := out.(*os.File)
 	if !inputOK || !outputOK || !term.IsTerminal(input.Fd()) || !term.IsTerminal(output.Fd()) {
 		return fmt.Errorf("notes tui requires an interactive terminal")
 	}
-	ready, err := confirmRepository(ctx, s, in, out)
+	ready, err := confirmRepository(ctx, syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, in, out)
 	if err != nil {
 		return fmt.Errorf("notes repository: %w", err)
 	}
@@ -322,5 +377,11 @@ func Run(ctx context.Context, c config.Config, s *store.Store, start string, in 
 	}
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
 	_, e = p.Run()
+	if m.ExitMessage != "" {
+		_, _ = fmt.Fprintln(out, termtext.Line(m.ExitMessage))
+	}
+	if m.ExitFailure != nil {
+		return SyncExitError{Err: m.ExitFailure}
+	}
 	return e
 }

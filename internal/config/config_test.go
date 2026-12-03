@@ -92,12 +92,19 @@ func TestConfigRoundTripAndReject(t *testing.T) {
 	}
 }
 func TestUnsetMissingKeyDoesNotCreateConfig(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings", "config.toml")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings", "config.toml")
 	if err := Unset(path, "theme"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("unset created a config file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+		t.Fatalf("unset created a parent directory: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("[git\nauto_sync = true\n"), 0600); err != nil {
 		t.Fatal(err)

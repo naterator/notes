@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/naterator/notes/internal/config"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -283,7 +284,7 @@ func (m *Model) saveSetting(unset bool) tea.Cmd {
 	s.Saving, s.Error, s.Attempted = true, "", text
 	key, path, expected, overrides := s.Key, m.Config.Path, s.Expected, s.Overrides
 	return func() tea.Msg {
-		snapshot, err := config.Change(path, key, text, unset, &expected, overrides)
+		snapshot, err := config.ChangeContext(m.Context, path, key, text, unset, &expected, overrides)
 		return settingsSavedMsg{s, snapshot, key, err}
 	}
 }
@@ -324,9 +325,16 @@ func (m *Model) applySetting(resolved config.Config, key string) {
 		if m.Editor != nil {
 			m.Editor.SetFlavor(m.Flavor)
 		}
+		if m.QueryVim != nil {
+			m.QueryVim.SetFlavor(m.Flavor)
+			m.QueryVim.SingleLine = true
+			if m.Flavor == "traditional" {
+				m.QueryVim.Mode = "ENTRY"
+			}
+		}
 	}
 	if key == "git.timeout" {
-		m.Sync.Timeout, _ = time.ParseDuration(m.Config.Git.Timeout)
+		m.Sync.Timeout = m.Config.Git.CommandTimeout()
 	}
 	if key == "git.max_interval" || key == "git.auto_sync" {
 		if !m.SyncFailed && !m.SyncBlocked {
@@ -518,7 +526,7 @@ func (m *Model) settingDetail(key string) []string {
 	if key == "tui.editor_mode" && config.ValueText(value) == "ask" {
 		second = "This session: " + m.Flavor + " · Ask on next launch"
 	}
-	return []string{first, second}
+	return []string{termtext.Line(first), termtext.Line(second)}
 }
 func (m *Model) effectiveLines() []string {
 	b, err := toml.Marshal(m.Settings.Snapshot.Effective)

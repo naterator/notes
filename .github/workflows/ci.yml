@@ -33,7 +33,11 @@ jobs:
           go-version-file: go.mod
       - name: Format, vet, and native tests
         run: |
-          test -z "$(gofmt -l *.go cmd internal)"
+          unformatted=$(gofmt -l cmd internal pkg)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
           go vet ./...
           go test -race ./...
       - name: Native binary and terminal smoke
@@ -42,6 +46,47 @@ jobs:
           test "$(go env GOARCH)" = "${{ matrix.goarch }}"
           go build -trimpath -o notes-smoke ./cmd/notes
           python3 scripts/smoke_native.py ./notes-smoke
+      - name: Verify static Linux binary and Git sync
+        if: matrix.goos == 'linux'
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -o notes-linux-smoke ./cmd/notes
+          python3 scripts/verify_linux_binary.py ./notes-linux-smoke --arch "${{ matrix.goarch }}"
+      - uses: actions/upload-artifact@v6
+        if: matrix.goos == 'linux'
+        with:
+          name: notes-linux-smoke-${{ matrix.goarch }}
+          path: notes-linux-smoke
+          if-no-files-found: error
+
+  linux-minimal:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goarch: arm64
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ubuntu:22.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: notes-linux-smoke-${{ matrix.goarch }}
+          path: dist
+      - name: Restore executable bit
+        run: chmod +x "dist/notes-linux-smoke"
+      - name: Install minimal runtime smoke dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install --yes ca-certificates git python3
+      - name: Verify static binary, Git sync, and updater HTTPS
+        run: python3 scripts/verify_linux_binary.py "dist/notes-linux-smoke" --arch "${{ matrix.goarch }}" --update-check
 
   cross-build:
     runs-on: ubuntu-24.04
@@ -53,5 +98,9 @@ jobs:
       - name: Cross-build every release target
         run: |
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /tmp/notes-cross ./cmd/notes
+            if [[ "$target" == linux/* ]]; then
+              CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /tmp/notes-cross ./cmd/notes
+            else
+              GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /tmp/notes-cross ./cmd/notes
+            fi
           done

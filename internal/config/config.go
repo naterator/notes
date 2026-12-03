@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,10 +10,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unicode"
 
+	"github.com/naterator/notes/internal/category"
+	"github.com/naterator/notes/internal/repolock"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -39,6 +40,13 @@ type Git struct {
 	MaxInterval string `toml:"max_interval" json:"max_interval"`
 	Timeout     string `toml:"timeout" json:"timeout"`
 }
+
+// CommandTimeout returns the validated per-command Git deadline.
+func (g Git) CommandTimeout() time.Duration {
+	timeout, _ := time.ParseDuration(g.Timeout)
+	return timeout
+}
+
 type TUI struct {
 	AutosaveDelay string `toml:"autosave_delay" json:"autosave_delay"`
 	EditorMode    string `toml:"editor_mode" json:"editor_mode"`
@@ -122,22 +130,6 @@ func duration(v string) error {
 	}
 	return nil
 }
-func normalizeCategory(v string) error {
-	if v == "" || filepath.IsAbs(v) || v == "." || v == ".." || strings.Contains(v, "\\") {
-		return fmt.Errorf("invalid category %q", v)
-	}
-	for _, r := range v {
-		if unicode.IsControl(r) {
-			return fmt.Errorf("invalid category %q", v)
-		}
-	}
-	for _, p := range strings.Split(filepath.ToSlash(v), "/") {
-		if p == "" || p == "." || p == ".." || strings.HasPrefix(p, ".") {
-			return fmt.Errorf("invalid category %q", v)
-		}
-	}
-	return nil
-}
 func (c *Config) apply(k string, value any, base string) error {
 	str, _ := value.(string)
 	switch k {
@@ -160,10 +152,11 @@ func (c *Config) apply(k string, value any, base string) error {
 			c.Editor = append(c.Editor, s)
 		}
 	case "default_category":
-		if err := normalizeCategory(str); err != nil {
+		canonical, err := category.Normalize(str)
+		if err != nil {
 			return err
 		}
-		c.DefaultCategory = str
+		c.DefaultCategory = canonical
 	case "theme":
 		if _, ok := theme.Lookup(str); !ok {
 			return fmt.Errorf("unknown theme %q (choose %s)", str, strings.Join(theme.Names(), ", "))
@@ -238,26 +231,70 @@ func ParseValue(key, text string) (any, error) {
 	}
 }
 func Set(path, key, text string) error {
-	_, err := Change(path, key, text, false, nil, nil)
+	return SetContext(context.Background(), path, key, text)
+}
+
+// SetContext updates one saved setting while honoring cancellation and a lock deadline.
+func SetContext(ctx context.Context, path, key, text string) error {
+	_, err := ChangeContext(ctx, path, key, text, false, nil, nil)
 	return err
 }
 func Unset(path, key string) error {
-	_, err := Change(path, key, "", true, nil, nil)
+	return UnsetContext(context.Background(), path, key)
+}
+
+// UnsetContext removes one saved setting while honoring cancellation and a lock deadline.
+func UnsetContext(ctx context.Context, path, key string) error {
+	_, err := ChangeContext(ctx, path, key, "", true, nil, nil)
 	return err
 }
-func withLock(path string, fn func() error) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
+
+const defaultLockTimeout = 30 * time.Second
+
+// configTarget resolves the path used for config locking and replacement. It
+// keeps a file symlink intact by returning its resolved target, and reports a
+// dangling final symlink before a write can replace it.
+func configTarget(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
 	}
-	f, err := os.OpenFile(filepath.Join(filepath.Dir(path), ".config.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	info, err := os.Lstat(abs)
+	if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		target, resolveErr := filepath.EvalSymlinks(abs)
+		if resolveErr != nil {
+			if errors.Is(resolveErr, os.ErrNotExist) {
+				return "", fmt.Errorf("config symlink %s is dangling: %w", abs, resolveErr)
+			}
+			return "", fmt.Errorf("resolve config symlink %s: %w", abs, resolveErr)
+		}
+		return filepath.Clean(target), nil
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	parent, resolveErr := filepath.EvalSymlinks(filepath.Dir(abs))
+	if resolveErr == nil {
+		return filepath.Join(parent, filepath.Base(abs)), nil
+	}
+	if !errors.Is(resolveErr, os.ErrNotExist) {
+		return "", resolveErr
+	}
+	return abs, nil
+}
+
+func withResolvedLock(ctx context.Context, target string, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithTimeout(ctx, defaultLockTimeout)
+	defer cancel()
+	release, err := repolock.Acquire(ctx, filepath.Join(filepath.Dir(target), ".config.lock"))
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return err
-	}
-	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	defer release()
 	return fn()
 }
 func defaultValue(c Config, key string) any {
@@ -330,15 +367,15 @@ func drop(m map[string]any, k string) bool {
 	delete(m, p[len(p)-1])
 	return true
 }
-func writeRaw(path string, m map[string]any) error {
+func writeRawTarget(target string, m map[string]any) error {
 	b, err := toml.Marshal(m)
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".config-*")
+	f, err := os.CreateTemp(filepath.Dir(target), ".config-*")
 	if err != nil {
 		return err
 	}
@@ -356,7 +393,7 @@ func writeRaw(path string, m map[string]any) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), path)
+	return os.Rename(f.Name(), target)
 }
 func Get(c Config, key string) (any, error) {
 	b, err := json.Marshal(c)

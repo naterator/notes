@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -12,26 +13,49 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	store "github.com/naterator/notes"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 const maxEditable = 2 << 20
 
 type tickMsg time.Time
+type ignoredMsg struct {
+	ID         string
+	Generation uint64
+	Ignored    bool
+	Err        error
+}
+type ignoredCheck struct {
+	ID         string
+	Generation uint64
+}
 type syncMsg struct {
 	err      error
 	skipped  bool
+	noOrigin bool
+	force    bool
 	dueAfter time.Duration
 }
+
+// SyncExitError lets the CLI preserve its exit-code-3 contract when the TUI
+// saved locally but the final autosync failed.
+type SyncExitError = syncgit.SavedSyncError
+
 type searchMsg struct {
 	Generation uint64
 	Rows       []treeRow
 }
+
+// searchDueMsg is deliberately smaller than searchMsg.  The debounce timer
+// only wakes the model; rows are built for the newest query in Update, so a
+// superseded timer never scans the notebook snapshot.
+type searchDueMsg struct{ Generation uint64 }
 type treeRow struct {
-	Label, ID, Tag string
-	Root           bool
+	Label, ID, Tag, Key string
+	Root                bool
 }
 type Binding struct {
 	Sequence, Action, Scope, Description string
@@ -60,6 +84,7 @@ var bindings = []Binding{
 	{"ctrl+g s", "save", "all", "Save note", nil, 3},
 	{"ctrl+g y", "sync", "all", "Save and sync", []string{"sync"}, 3},
 	{"ctrl+g r", "refresh", "all", "Refresh notes", []string{"refresh"}, 3},
+	{"ctrl+g w", "warnings", "all", "Show scan warnings", []string{"warnings"}, 3},
 	{"ctrl+q", "quit", "all", "Quit safely", []string{"q", "quit"}, 3},
 	{"ctrl+g q", "quit", "all", "Quit safely", nil, 3},
 	{"/", "find", "search/command", "Find in current note", nil, 3},
@@ -118,7 +143,7 @@ func leaderHints(width int) (string, string) {
 type Model struct {
 	Context                    context.Context
 	Config                     config.Config
-	Store                      *store.Store
+	Store                      *notebook.Store
 	Sync                       syncgit.Client
 	Width, Height              int
 	Focus, SearchMode, Overlay string
@@ -129,38 +154,135 @@ type Model struct {
 	QueryVim                   *Editor
 	Fields                     []textinput.Model
 	Field                      int
-	Notes                      []store.Note
+	Notes                      []notebook.Note
+	ScanIssues                 []notebook.ScanIssue
+	ScanOffset                 int
+	SelectedTagKey             string
 	Rows                       []treeRow
 	Selected                   int
 	SelectedTag                string
 	Expanded                   map[string]bool
 	SearchGeneration           uint64
 	SearchApplied              uint64
-	Active                     *store.Note
+	Active                     *notebook.Note
+	ActiveReloadError          string
+	ActiveReloadStamp          string
 	Editor                     *Editor
 	Saved                      [32]byte
 	Dirty                      bool
 	LastEdit                   time.Time
 	LastSyncAttempt            time.Time
 	SyncRunning                bool
+	SyncCancel                 context.CancelFunc
 	SyncFailed                 bool
 	SyncBlocked                bool
 	SyncPending                bool
+	WriteGeneration            uint64
+	SyncGeneration             uint64
+	IgnoredChecks              []ignoredCheck
+	PendingWrites              map[string]uint64
 	NextDue                    time.Time
+	ExitAfterSync              bool
 	Leader, Quoted             bool
 	NavPrefix                  string
 	NavCount                   int
 	Message                    string
+	DialogMessage              string
+	ExitMessage                string
+	ExitFailure                error
 	NoteSearch                 string
 	NoteSearchWord             bool // set by * and #: match whole words only
 	MatchAt                    int
-	PendingRemove              []string
+	TagPreview                 string
 	HelpOffset                 int
 }
 
-func NewModel(ctx context.Context, c config.Config, s *store.Store, start string) (*Model, error) {
+// singleLineSearch keeps the global query compatible with the one-line
+// textinput widget.  The query editor still supplies motions and undo, but a
+// search command must never smuggle a line break into its backing Editor.
+func singleLineSearch(s string) string {
+	return strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
+}
+
+func (m *Model) ensureQueryEditor() *Editor {
+	if m.QueryVim == nil {
+		e := NewEditor(m.Flavor, singleLineSearch(m.Query.Value()))
+		e.SingleLine = true
+		m.QueryVim = ptrEditor(e)
+	} else if m.QueryVim.Flavor != m.Flavor {
+		m.QueryVim.SetFlavor(m.Flavor)
+		// Search does not need Traditional's command-mode transition. Keeping
+		// it in ENTRY prevents h/l/u/o after Esc from becoming Vim commands.
+		if m.Flavor == "traditional" {
+			m.QueryVim.Mode = "ENTRY"
+		}
+	}
+	m.QueryVim.SingleLine = true
+	return m.QueryVim
+}
+
+// syncQueryEditor records direct textinput edits as one undoable search edit.
+// Vim/Traditional insert mode is handled by Editor.Escape so it can preserve
+// its normal insert transaction and dot-repeat metadata.
+func (m *Model) syncQueryEditor() {
+	e := m.ensureQueryEditor()
+	value := singleLineSearch(m.Query.Value())
+	if value != m.Query.Value() {
+		pos := min(m.Query.Position(), len([]rune(value)))
+		m.Query.SetValue(value)
+		m.Query.SetCursor(pos)
+	}
+	if e.Value() == value {
+		e.Pos = e.clampPos(m.Query.Position())
+		return
+	}
+	before := e.snapshot()
+	pos := min(m.Query.Position(), len([]rune(value)))
+	e.replaceText(value, pos)
+	if e.Mode != "INSERT" && e.Mode != "ENTRY" {
+		e.pushUndo(before)
+	}
+}
+
+func (m *Model) normalizeQueryInput() {
+	value := singleLineSearch(m.Query.Value())
+	if value == m.Query.Value() {
+		return
+	}
+	pos := min(m.Query.Position(), len([]rune(value)))
+	m.Query.SetValue(value)
+	m.Query.SetCursor(pos)
+}
+
+func (m *Model) leaveSearchInput() {
+	e := m.ensureQueryEditor()
+	m.syncQueryEditor()
+	if e.Flavor == "traditional" {
+		// Traditional search remains a single-line entry field after Esc;
+		// unlike note editing, it has no command-mode Vim escape hatch.
+		e.Mode = "ENTRY"
+		e.Selecting = false
+	} else if e.Mode == "INSERT" || e.Mode == "ENTRY" {
+		e.Escape()
+	}
+	m.SearchMode = "NORMAL"
+	e.Pos = e.clampPos(m.Query.Position())
+}
+
+func (m *Model) syncQueryInput() {
+	e := m.ensureQueryEditor()
+	value := singleLineSearch(e.Value())
+	pos := min(e.Pos, len([]rune(value)))
+	if m.Query.Value() != value {
+		m.Query.SetValue(value)
+	}
+	m.Query.SetCursor(pos)
+}
+
+func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start string) (*Model, error) {
 	notes, e := s.List(ctx)
-	if e != nil {
+	var scanErr *notebook.ScanError
+	if e != nil && !errors.As(e, &scanErr) {
 		return nil, e
 	}
 	q := textinput.New()
@@ -169,12 +291,23 @@ func NewModel(ctx context.Context, c config.Config, s *store.Store, start string
 	q.Focus()
 	p := textinput.New()
 	p.SetWidth(60)
-	timeout, _ := time.ParseDuration(c.Git.Timeout)
-	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: timeout}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, Expanded: map[string]bool{"all": true}}
+	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTagKey: allGroupKey, Expanded: map[string]bool{"all": true, allGroupKey: true}}
+	if c.Git.AutoSync {
+		// A clean launch should not turn the first one-second tick into an
+		// unconditional fetch.  The first due check happens after the configured
+		// interval, while a later local save clears NextDue in markChanged.
+		if interval, err := time.ParseDuration(c.Git.MaxInterval); err == nil && interval > 0 {
+			m.NextDue = time.Now().Add(interval)
+		}
+	}
+	m.setScanIssues(scanErr)
 	if c.TUI.EditorMode == "ask" {
 		m.Overlay = "choose"
 		m.Flavor = "vim"
 	}
+	queryEditor := NewEditor(m.Flavor, "")
+	queryEditor.SingleLine = true
+	m.QueryVim = ptrEditor(queryEditor)
 	m.rebuildRows()
 	if start != "" {
 		if e = m.open(start); e != nil {
@@ -187,7 +320,7 @@ func NewModel(ctx context.Context, c config.Config, s *store.Store, start string
 func (m *Model) Init() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
-func noteInTag(n store.Note, tag string) bool {
+func noteInTag(n notebook.Note, tag string) bool {
 	switch tag {
 	case "", "all":
 		return true
@@ -197,17 +330,42 @@ func noteInTag(n store.Note, tag string) bool {
 		return n.HasTagPrefix(tag)
 	}
 }
-func buildRows(notes []store.Note, query, selectedTag string, expanded map[string]bool) []treeRow {
-	counts, untagged := store.TagTree(notes)
+
+const (
+	allGroupKey      = "group:all"
+	untaggedGroupKey = "group:untagged"
+)
+
+func actualTagKey(tag string) string {
+	if tag == "all" || tag == "untagged" {
+		return "tag:" + tag
+	}
+	return tag
+}
+
+func noteInTagKey(n notebook.Note, key string) bool {
+	switch key {
+	case "", allGroupKey:
+		return true
+	case untaggedGroupKey:
+		return len(n.Tags) == 0
+	default:
+		key = strings.TrimPrefix(key, "tag:")
+		return n.HasTagPrefix(key)
+	}
+}
+
+func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, expanded map[string]bool) []treeRow {
+	counts, untagged := notebook.TagTree(notes)
 	keys := make([]string, 0, len(counts))
 	for tag := range counts {
 		keys = append(keys, tag)
 	}
 	sort.Strings(keys)
-	candidates := make([]store.Note, 0, len(notes))
+	candidates := make([]notebook.Note, 0, len(notes))
 	query = strings.ToLower(query)
 	for _, n := range notes {
-		if !noteInTag(n, selectedTag) {
+		if !noteInTagKey(n, selectedKey) {
 			continue
 		}
 		if query != "" && !strings.Contains(strings.ToLower(n.Title+"\n"+string(n.Content)), query) {
@@ -216,29 +374,29 @@ func buildRows(notes []store.Note, query, selectedTag string, expanded map[strin
 		candidates = append(candidates, n)
 	}
 	rows := make([]treeRow, 0, len(notes)+len(keys)+2)
-	addRoot := func(tag, label string) {
-		if expanded[tag] {
+	addRoot := func(tag, key, label string) {
+		if expanded[key] {
 			label = "▾ " + label
 		} else {
 			label = "▸ " + label
 		}
-		rows = append(rows, treeRow{Label: label, Tag: tag, Root: true})
-		if expanded[tag] {
+		rows = append(rows, treeRow{Label: label, Tag: tag, Key: key, Root: true})
+		if expanded[key] {
 			for _, n := range candidates {
-				if noteInTag(n, tag) {
-					rows = append(rows, treeRow{Label: "  " + n.Title, ID: n.ID, Tag: tag})
+				if noteInTagKey(n, key) {
+					rows = append(rows, treeRow{Label: "  " + n.Title, ID: n.ID, Tag: tag, Key: key})
 				}
 			}
 		}
 	}
-	addRoot("all", fmt.Sprintf("All notes (%d)", len(notes)))
-	addRoot("untagged", fmt.Sprintf("Untagged (%d)", untagged))
+	addRoot("all", allGroupKey, fmt.Sprintf("All notes (%d)", len(notes)))
+	addRoot("untagged", untaggedGroupKey, fmt.Sprintf("Untagged (%d)", untagged))
 	for _, tag := range keys {
 		label := fmt.Sprintf("#%s (%d)", tag, counts[tag])
 		if strings.Contains(tag, "/") {
 			label = "  " + label
 		}
-		addRoot(tag, label)
+		addRoot(tag, actualTagKey(tag), label)
 	}
 	return rows
 }
@@ -261,7 +419,7 @@ func (m *Model) applyRows(rows []treeRow) {
 		}
 	}
 	for i, row := range rows {
-		if row.ID == prior.ID && row.Tag == prior.Tag && row.Root == prior.Root {
+		if row.ID == prior.ID && row.Key == prior.Key && row.Root == prior.Root {
 			m.Selected = i
 			return
 		}
@@ -278,30 +436,165 @@ func (m *Model) applyRows(rows []treeRow) {
 }
 func (m *Model) rebuildRows() {
 	m.SearchGeneration++
-	m.applyRows(buildRows(m.Notes, m.Query.Value(), m.SelectedTag, m.Expanded))
+	m.applyRows(buildRowsForSelection(m.Notes, m.Query.Value(), m.selectedTagKey(), m.Expanded))
 	m.SearchApplied = m.SearchGeneration
+}
+
+func (m *Model) selectedTagKey() string {
+	if m.SelectedTagKey != "" {
+		if (m.SelectedTagKey == allGroupKey && m.SelectedTag != "all") || (m.SelectedTagKey == untaggedGroupKey && m.SelectedTag != "untagged") {
+			return actualTagKey(m.SelectedTag)
+		}
+		return m.SelectedTagKey
+	}
+	if m.SelectedTag == "" || m.SelectedTag == "all" {
+		return allGroupKey
+	}
+	if m.SelectedTag == "untagged" {
+		return untaggedGroupKey
+	}
+	return actualTagKey(m.SelectedTag)
 }
 func (m *Model) scheduleSearch() tea.Cmd {
 	m.SearchGeneration++
 	generation := m.SearchGeneration
-	notes := append([]store.Note(nil), m.Notes...)
-	query, tag := m.Query.Value(), m.SelectedTag
-	expanded := make(map[string]bool, len(m.Expanded))
-	for key, value := range m.Expanded {
-		expanded[key] = value
-	}
 	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg {
-		return searchMsg{Generation: generation, Rows: buildRows(notes, query, tag, expanded)}
+		return searchDueMsg{Generation: generation}
 	})
+}
+
+// upsertNoteSnapshot keeps the in-memory sidebar current after a write. A
+// save or retag operation already has the complete parsed note, so walking
+// the entire notebook again only adds latency and races with that write.
+// Explicit refresh remains the path that discovers unrelated external edits.
+func (m *Model) upsertNoteSnapshot(n notebook.Note) {
+	for i := range m.Notes {
+		if m.Notes[i].ID != n.ID {
+			continue
+		}
+		m.Notes[i] = n
+		m.rebuildRows()
+		return
+	}
+	m.Notes = append(m.Notes, n)
+	sort.Slice(m.Notes, func(i, j int) bool { return m.Notes[i].ID < m.Notes[j].ID })
+	m.rebuildRows()
+}
+
+// replaceActive installs a fresh disk version while restoring the editor's
+// dimensions and focus. All reload paths use this helper so conflict/sync
+// reloads cannot bypass the editor size guard.
+func (m *Model) replaceActive(n notebook.Note) error {
+	if len(n.Content) > maxEditable {
+		return fmt.Errorf("note exceeds 2 MiB editor limit; use notes edit")
+	}
+	focus := m.Focus
+	m.Active = &n
+	m.ActiveReloadError = ""
+	m.ActiveReloadStamp = ""
+	m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
+	m.sizeEditor()
+	m.Saved = n.Revision()
+	m.Dirty = false
+	m.focus(focus)
+	return nil
+}
+
+// reconcileActive checks a clean active buffer against disk. Idle checks use
+// file metadata first, avoiding a full read/hash every second; explicit
+// refreshes pass true to force a complete read. If the note was deleted or
+// grew past the TUI limit, retain the last visible buffer and report an
+// explicit state instead of manufacturing a local edit.
+func (m *Model) reconcileActive(force ...bool) error {
+	if m.Active == nil || m.Editor == nil || m.Dirty {
+		return nil
+	}
+	forceRead := len(force) > 0 && force[0]
+	if !forceRead {
+		info, statErr := os.Stat(m.Active.Path)
+		stamp := ""
+		if statErr == nil {
+			stamp = fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+		} else if errors.Is(statErr, os.ErrNotExist) {
+			stamp = "missing"
+		} else {
+			stamp = "error:" + statErr.Error()
+		}
+		if m.ActiveReloadError != "" && stamp == m.ActiveReloadStamp {
+			return errors.New(m.ActiveReloadError)
+		}
+		if statErr == nil && info.ModTime().Equal(m.Active.ModifiedAt) && info.Size() == int64(len(m.Active.Content)) {
+			return nil
+		}
+		if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+			m.ActiveReloadError = termtext.Line(fmt.Sprintf("active note %s unavailable: %v", m.Active.ID, statErr))
+			m.ActiveReloadStamp = stamp
+			return errors.New(m.ActiveReloadError)
+		}
+		m.ActiveReloadStamp = stamp
+	}
+	n, err := m.Store.Read(m.Context, m.Active.ID)
+	if err != nil {
+		m.ActiveReloadError = termtext.Line(fmt.Sprintf("active note %s unavailable: %v", m.Active.ID, err))
+		if m.ActiveReloadStamp == "" {
+			m.ActiveReloadStamp = "missing"
+		}
+		return errors.New(m.ActiveReloadError)
+	}
+	if len(n.Content) > maxEditable {
+		m.ActiveReloadError = termtext.Line(fmt.Sprintf("active note %s exceeds 2 MiB editor limit; use notes edit", n.ID))
+		m.ActiveReloadStamp = fmt.Sprintf("%d:%d", n.ModifiedAt.UnixNano(), len(n.Content))
+		return errors.New(m.ActiveReloadError)
+	}
+	if n.Revision() == m.Saved && string(n.Content) == m.Editor.Value() {
+		// Metadata (title/tags/modtime) can change without changing the
+		// rendered buffer. Keep the active note authoritative for later saves.
+		m.Active = &n
+		m.ActiveReloadError = ""
+		m.ActiveReloadStamp = ""
+		return nil
+	}
+	return m.replaceActive(n)
 }
 func (m *Model) refresh() error {
 	notes, e := m.Store.List(m.Context)
-	if e != nil {
+	var scanErr *notebook.ScanError
+	if e != nil && !errors.As(e, &scanErr) {
 		return e
 	}
 	m.Notes = notes
 	m.rebuildRows()
+	m.setScanIssues(scanErr)
+	// A sync may finish while a confirmation/settings dialog owns the active
+	// buffer. Refresh the sidebar snapshot, but leave that dialog's editor and
+	// tag preview untouched until it closes.
+	if m.Overlay != "" {
+		return nil
+	}
+	if err := m.reconcileActive(true); err != nil {
+		m.Message = termtext.Line(err.Error())
+		return err
+	}
 	return nil
+}
+
+func scanSummary(count int) string {
+	return fmt.Sprintf("%d skipped · :warnings", count)
+}
+
+func (m *Model) setScanIssues(scanErr *notebook.ScanError) {
+	previous := scanSummary(len(m.ScanIssues))
+	if scanErr == nil {
+		m.ScanIssues = nil
+		m.ScanOffset = 0
+		if m.Message == previous {
+			m.Message = ""
+		}
+		return
+	}
+	m.ScanIssues = append(m.ScanIssues[:0], scanErr.Issues...)
+	m.ScanOffset = 0
+	m.Message = scanSummary(len(m.ScanIssues))
 }
 func (m *Model) open(id string) error {
 	if m.Dirty {
@@ -313,64 +606,108 @@ func (m *Model) open(id string) error {
 	if e != nil {
 		return e
 	}
-	if len(n.Content) > maxEditable {
-		return fmt.Errorf("note exceeds 2 MiB editor limit; use notes edit")
+	if e := m.replaceActive(n); e != nil {
+		return e
 	}
-	m.Active = &n
-	m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
-	m.sizeEditor()
-	m.focus(m.Focus)
-	m.Saved = n.Revision()
-	m.Dirty = false
 	m.Message = "Opened " + n.ID
 	return nil
 }
 func ptrEditor(e Editor) *Editor { return &e }
-func (m *Model) markChanged(id string) string {
-	if m.Config.Git.AutoSync {
-		if ignored, err := m.Sync.Ignored(m.Context, id); err == nil && ignored {
-			return id + " is ignored by Git and will not sync"
+func (m *Model) markChanged(id string) {
+	m.SyncPending = true
+	if m.Config.Git.AutoSync && !m.SyncFailed && !m.SyncBlocked {
+		// A local write is an explicit due event. The worker still consults
+		// Git's receipt, but the next idle tick should perform that check
+		// instead of waiting for a clean-launch interval.
+		m.NextDue = time.Time{}
+	}
+	m.WriteGeneration++
+	if m.PendingWrites == nil {
+		m.PendingWrites = make(map[string]uint64)
+	}
+	m.PendingWrites[id] = m.WriteGeneration
+	if !m.Config.Git.AutoSync {
+		return
+	}
+	check := ignoredCheck{ID: id, Generation: m.WriteGeneration}
+	for i, queued := range m.IgnoredChecks {
+		if queued.ID == id {
+			m.IgnoredChecks[i] = check
+			return
 		}
 	}
-	m.SyncPending = true
-	return ""
+	m.IgnoredChecks = append(m.IgnoredChecks, check)
 }
+
+func (m *Model) checkIgnored(check ignoredCheck) tea.Cmd {
+	client := m.Sync
+	ctx := m.Context
+	return func() tea.Msg {
+		ignored, err := client.Ignored(ctx, check.ID)
+		return ignoredMsg{ID: check.ID, Generation: check.Generation, Ignored: ignored, Err: err}
+	}
+}
+
+// A busy repository should offer retry or recovery on the next keypress.
+func (m *Model) writeContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(m.Context, 100*time.Millisecond)
+}
+
+func (m *Model) writeBuffer(b []byte) error {
+	if len(b) > maxEditable {
+		return fmt.Errorf("note exceeds 2 MiB editor limit")
+	}
+	ctx, cancel := m.writeContext()
+	defer cancel()
+	err := m.Store.Save(ctx, m.Active.ID, m.Saved, b)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("notebook is busy, retry save: %w", err)
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("note or its directory is missing: %w", err)
+	}
+	return err
+}
+
+func (m *Model) saveFailure(err error) error {
+	if errors.Is(err, notebook.ErrChanged) {
+		m.setOverlay("conflict")
+	} else {
+		m.setOverlay("save-error")
+	}
+	m.Message = termtext.Line(err.Error())
+	return err
+}
+
 func (m *Model) save() error {
 	if !m.Dirty || m.Active == nil || m.Editor == nil {
 		return nil
 	}
 	b := []byte(m.Editor.Value())
-	if len(b) > maxEditable {
-		return fmt.Errorf("note exceeds 2 MiB editor limit")
+	if err := m.writeBuffer(b); err != nil {
+		return m.saveFailure(err)
 	}
-	if sha256.Sum256(b) == m.Saved {
-		m.Dirty = false
-		return nil
+	revision := sha256.Sum256(b)
+	changed := revision != m.Saved
+	m.Saved = revision
+	n, err := m.Store.Read(m.Context, m.Active.ID)
+	if err != nil {
+		return m.saveFailure(err)
 	}
-	if e := m.Store.Save(m.Context, m.Active.ID, m.Saved, b); e != nil {
-		m.setOverlay("conflict")
-		m.Message = e.Error()
-		return e
-	}
-	warning := m.markChanged(m.Active.ID)
-	m.Saved = sha256.Sum256(b)
-	m.Dirty = false
-	n, e := m.Store.Read(m.Context, m.Active.ID)
-	if e != nil {
-		return e
+	if n.Revision() != revision {
+		return m.saveFailure(notebook.ErrChanged)
 	}
 	m.Active = &n
-	m.Message = "Saved " + m.Active.ID
-	if e := m.refresh(); e != nil {
-		return e
-	}
-	if warning != "" {
-		m.Message = warning
+	m.upsertNoteSnapshot(n)
+	m.Dirty = false
+	m.Message = "Saved " + n.ID
+	if changed {
+		m.markChanged(n.ID)
 	}
 	return nil
 }
 func (m *Model) maybeAutosave(now time.Time) {
-	if !m.Dirty || m.hasOverlay("conflict") {
+	if !m.Dirty || m.hasOverlay("conflict") || m.hasOverlay("save-error") {
 		return
 	}
 	delay, e := time.ParseDuration(m.Config.TUI.AutosaveDelay)
@@ -379,7 +716,7 @@ func (m *Model) maybeAutosave(now time.Time) {
 	}
 	if now.Sub(m.LastEdit) >= delay {
 		if e = m.save(); e != nil {
-			m.Message = e.Error()
+			m.Message = termtext.Line(e.Error())
 		}
 	}
 }
@@ -387,57 +724,102 @@ func (m *Model) startSync(force bool) tea.Cmd {
 	if m.SyncRunning {
 		return nil
 	}
-	if e := m.save(); e != nil {
-		m.Message = e.Error()
-		return nil
-	}
-	hasOrigin, err := m.Sync.HasOrigin(m.Context)
-	if err != nil {
-		m.Message = "Sync pending: " + err.Error()
-		m.NextDue = time.Now().Add(time.Minute)
-		return nil
-	}
-	if !hasOrigin {
-		m.SyncPending = false
-		m.SyncFailed = false
-		m.SyncBlocked = false
-		m.NextDue = time.Now().Add(time.Minute)
-		m.Message = "Local Git repo ready; add origin to enable sync"
+	if err := m.save(); err != nil {
+		m.Message = termtext.Line(err.Error())
 		return nil
 	}
 	m.SyncRunning = true
 	m.LastSyncAttempt = time.Now()
+	m.SyncGeneration = m.WriteGeneration
 	client, ctx := m.Sync, m.Context
+	workerCtx, cancel := context.WithCancel(ctx)
+	m.SyncCancel = cancel
 	interval, _ := time.ParseDuration(m.Config.Git.MaxInterval)
 	return func() tea.Msg {
+		defer cancel()
+		result := syncMsg{force: force}
+		hasOrigin, err := client.HasOrigin(workerCtx)
+		if err != nil {
+			result.err = err
+			return result
+		}
+		if !hasOrigin {
+			result.noOrigin = true
+			return result
+		}
 		if !force {
-			wait, err := client.DueIn(ctx, interval)
+			wait, err := client.DueIn(workerCtx, interval)
 			if err != nil {
-				return syncMsg{err: err}
+				result.err = err
+				return result
 			}
 			if wait > 0 {
-				return syncMsg{skipped: true, dueAfter: wait}
+				result.skipped = true
+				result.dueAfter = wait
+				return result
 			}
 		}
-		return syncMsg{err: client.Sync(ctx, "", true)}
+		result.err = client.Sync(workerCtx, "", true)
+		return result
 	}
 }
+
+func (m *Model) originRetryDelay() time.Duration {
+	delay, err := time.ParseDuration(m.Config.Git.MaxInterval)
+	if err != nil || delay < time.Minute {
+		return time.Minute
+	}
+	return delay
+}
+
 func (m *Model) saveCopy() error {
 	if m.Editor == nil || m.Active == nil {
 		return nil
 	}
 	path, e := m.Store.SaveRecovery(m.Context, m.Active.ID, []byte(m.Editor.Value()))
 	if e != nil {
+		m.setOverlay("save-error")
+		m.Message = termtext.Line("recovery draft failed: " + e.Error())
 		return e
 	}
 	id := m.Active.ID
 	m.Dirty = false
 	m.closeOverlay()
 	if e := m.open(id); e != nil {
-		return fmt.Errorf("buffer saved at %s; reload failed: %w", path, e)
+		m.Dirty = true
+		m.setOverlay("save-error")
+		err := fmt.Errorf("buffer saved at %s; reload failed: %s", termtext.Line(path), termtext.Line(e.Error()))
+		m.Message = termtext.Line(err.Error())
+		return err
 	}
-	m.Message = "Recovery draft saved outside Git: " + path
+	m.Message = "Recovery draft saved outside Git: " + termtext.Line(path)
 	return nil
+}
+func (m *Model) saveCopyAndQuit() error {
+	if m.Editor == nil || m.Active == nil {
+		return nil
+	}
+	path, e := m.Store.SaveRecovery(m.Context, m.Active.ID, []byte(m.Editor.Value()))
+	if e != nil {
+		m.setOverlay("save-error")
+		m.Message = termtext.Line("recovery draft failed: " + e.Error())
+		return e
+	}
+	m.ExitMessage = "Recovery draft saved outside Git: " + termtext.Line(path)
+	return nil
+}
+func (m *Model) cancelSyncAndQuit() tea.Cmd {
+	if m.SyncCancel != nil {
+		m.SyncCancel()
+	}
+	if m.Dirty {
+		if err := m.writeBuffer([]byte(m.Editor.Value())); err != nil {
+			if recoveryErr := m.saveCopyAndQuit(); recoveryErr != nil {
+				return nil
+			}
+		}
+	}
+	return tea.Quit
 }
 func (m *Model) focus(area string) {
 	m.Focus = area
@@ -479,7 +861,10 @@ func (m *Model) cycle(back bool) error {
 	return nil
 }
 
-type overlayFrame struct{ Overlay, Focus, SearchMode, EditorMode, Flavor string }
+type overlayFrame struct {
+	Overlay, Focus, SearchMode, EditorMode, Flavor string
+	DialogMessage                                  string
+}
 
 func (m *Model) hasOverlay(name string) bool {
 	if m.Overlay == name {
@@ -496,7 +881,7 @@ func (m *Model) setOverlay(name string) {
 	if m.Overlay == name {
 		return
 	}
-	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, SearchMode: m.SearchMode, Flavor: m.Flavor}
+	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, SearchMode: m.SearchMode, Flavor: m.Flavor, DialogMessage: m.DialogMessage}
 	if m.Editor != nil {
 		frame.EditorMode = m.Editor.Mode
 		m.Editor.Prefix = ""
@@ -505,6 +890,7 @@ func (m *Model) setOverlay(name string) {
 	}
 	m.OverlayStack = append(m.OverlayStack, frame)
 	m.Overlay = name
+	m.DialogMessage = ""
 	m.Query.Blur()
 	if m.Editor != nil {
 		m.Editor.Area.Blur()
@@ -517,12 +903,14 @@ func (m *Model) setOverlay(name string) {
 func (m *Model) closeOverlay() {
 	if len(m.OverlayStack) == 0 {
 		m.Overlay = ""
+		m.DialogMessage = ""
 		m.focus(m.Focus)
 		return
 	}
 	f := m.OverlayStack[len(m.OverlayStack)-1]
 	m.OverlayStack = m.OverlayStack[:len(m.OverlayStack)-1]
 	m.Overlay = f.Overlay
+	m.DialogMessage = f.DialogMessage
 	m.focus(f.Focus)
 	m.SearchMode = f.SearchMode
 	if m.Editor != nil && f.Flavor == m.Flavor && f.EditorMode != "" {
@@ -541,15 +929,24 @@ func (m *Model) closeOverlay() {
 }
 func (m *Model) choose(flavor string) {
 	m.Flavor = flavor
+	if m.QueryVim != nil {
+		m.QueryVim.SetFlavor(flavor)
+		m.QueryVim.SingleLine = true
+		if flavor == "traditional" {
+			m.QueryVim.Mode = "ENTRY"
+		}
+	}
 	m.Overlay = ""
 	m.OverlayStack = nil
-	if e := config.Set(m.Config.Path, "tui.editor_mode", flavor); e != nil {
+	if e := config.SetContext(m.Context, m.Config.Path, "tui.editor_mode", flavor); e != nil {
 		m.Message = "Mode selected for this session; could not save setting: " + e.Error()
+		m.DialogMessage = termtext.Line(m.Message)
 	} else {
 		m.Config.TUI.EditorMode = flavor
 	}
 	if m.Active != nil {
 		m.Editor = ptrEditor(NewEditor(flavor, m.Editor.Value()))
+		m.sizeEditor()
 	}
 	if m.Active != nil {
 		m.focus("editor")
@@ -652,11 +1049,30 @@ func (m *Model) gotoLine(line int) {
 	m.focus("editor")
 }
 
-func (m *Model) action(a string) tea.Cmd {
-	if m.SyncRunning && (a == "new" || a == "journal" || a == "tags" || a == "refresh" || a == "quit" || a == "save-quit") {
-		m.Message = "Sync in progress; wait for it to finish"
+// quitAfterSave gives an autosync session one bounded, cancellable attempt to
+// send edits made in the TUI. A quit while a transport is already running
+// still takes the immediate cancellation/recovery path in cancelSyncAndQuit.
+func (m *Model) quitAfterSave() tea.Cmd {
+	if m.SyncRunning {
+		return m.cancelSyncAndQuit()
+	}
+	if err := m.save(); err != nil {
+		m.Message = termtext.Line(err.Error())
 		return nil
 	}
+	if m.Config.Git.AutoSync && m.SyncPending && !m.SyncBlocked {
+		m.ExitAfterSync = true
+		m.ExitFailure = nil
+		m.Message = "Syncing saved edits before exit"
+		if cmd := m.startSync(false); cmd != nil {
+			return cmd
+		}
+		m.ExitAfterSync = false
+	}
+	return tea.Quit
+}
+
+func (m *Model) action(a string) tea.Cmd {
 	switch a {
 	case "settings":
 		return m.openSettings(false)
@@ -665,6 +1081,13 @@ func (m *Model) action(a string) tea.Cmd {
 	case "help":
 		m.setOverlay("help")
 		m.HelpOffset = 0
+	case "warnings":
+		if len(m.ScanIssues) == 0 {
+			m.Message = "No scan warnings"
+			return nil
+		}
+		m.setOverlay("warnings")
+		m.ScanOffset = 0
 	case "new":
 		if e := m.save(); e != nil {
 			m.Message = e.Error()
@@ -677,27 +1100,25 @@ func (m *Model) action(a string) tea.Cmd {
 			return nil
 		}
 		now := time.Now()
-		day, _, e := store.JournalDate("", m.Config.Journal.Timezone, now)
+		day, _, e := notebook.JournalDate("", m.Config.Journal.Timezone, now)
 		if e != nil {
 			m.Message = e.Error()
 			return nil
 		}
-		_, oldErr := m.Store.Read(m.Context, store.JournalID(day))
-		n, e := m.Store.EnsureJournal(m.Context, "", m.Config.Journal.Timezone, now)
+		_, oldErr := m.Store.Read(m.Context, notebook.JournalID(day))
+		ctx, cancel := m.writeContext()
+		n, e := m.Store.EnsureJournal(ctx, "", m.Config.Journal.Timezone, now)
+		cancel()
 		if e != nil {
 			m.Message = e.Error()
 		} else {
-			warning := ""
 			if os.IsNotExist(oldErr) {
-				warning = m.markChanged(n.ID)
+				m.markChanged(n.ID)
 			}
 			if e = m.open(n.ID); e != nil {
 				m.Message = e.Error()
 			} else {
 				m.focus("editor")
-				if warning != "" {
-					m.Message = warning
-				}
 			}
 		}
 	case "tags":
@@ -721,7 +1142,7 @@ func (m *Model) action(a string) tea.Cmd {
 		m.focus("editor")
 	case "save":
 		if e := m.save(); e != nil {
-			m.Message = e.Error()
+			m.Message = termtext.Line(e.Error())
 		}
 	case "sync":
 		return m.startSync(true)
@@ -732,17 +1153,9 @@ func (m *Model) action(a string) tea.Cmd {
 			m.Message = e.Error()
 		}
 	case "quit":
-		if e := m.save(); e != nil {
-			m.Message = e.Error()
-		} else {
-			return tea.Quit
-		}
+		return m.quitAfterSave()
 	case "save-quit":
-		if e := m.save(); e != nil {
-			m.Message = e.Error()
-		} else {
-			return tea.Quit
-		}
+		return m.quitAfterSave()
 	case "command":
 		m.promptFor("command", "")
 	}

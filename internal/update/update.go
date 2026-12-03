@@ -49,6 +49,26 @@ type CheckResult struct {
 	URL       string `json:"url"`
 }
 
+type httpStatusError struct {
+	URL        string
+	StatusCode int
+	Status     string
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("download %s: HTTP %s", e.URL, e.Status)
+}
+
+// ValidVersion reports whether version is a supported explicit release spelling.
+// GitHub repositories may publish either 1.2.3 or v1.2.3 tags.
+func ValidVersion(version string) bool {
+	if !releaseTag.MatchString(version) {
+		return false
+	}
+	_, err := semver.Parse(strings.TrimPrefix(version, "v"))
+	return err == nil
+}
+
 func (c Client) defaults() Client {
 	if c.HTTP == nil {
 		c.HTTP = &http.Client{Timeout: 30 * time.Second}
@@ -78,7 +98,7 @@ func (c Client) request(ctx context.Context, url string) (io.ReadCloser, error) 
 	}
 	if res.StatusCode != 200 {
 		res.Body.Close()
-		return nil, fmt.Errorf("download %s: HTTP %s", url, res.Status)
+		return nil, &httpStatusError{URL: url, StatusCode: res.StatusCode, Status: res.Status}
 	}
 	return res.Body, nil
 }
@@ -124,12 +144,23 @@ func (c Client) Release(ctx context.Context, repo, version string) (Release, err
 	c = c.defaults()
 	endpoint := "latest"
 	if version != "" {
-		if !releaseTag.MatchString(version) {
+		if !ValidVersion(version) {
 			return Release{}, fmt.Errorf("release version must be MAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH")
 		}
 		endpoint = "tags/" + version
 	}
-	b, e := c.get(ctx, strings.TrimRight(c.APIBase, "/")+"/repos/"+repo+"/releases/"+endpoint)
+	base := strings.TrimRight(c.APIBase, "/") + "/repos/" + repo + "/releases/"
+	b, e := c.get(ctx, base+endpoint)
+	if e != nil && version != "" {
+		var statusErr *httpStatusError
+		if errors.As(e, &statusErr) && statusErr.StatusCode == http.StatusNotFound {
+			alternate := strings.TrimPrefix(version, "v")
+			if !strings.HasPrefix(version, "v") {
+				alternate = "v" + version
+			}
+			b, e = c.get(ctx, base+"tags/"+alternate)
+		}
+	}
 	if e != nil {
 		return Release{}, e
 	}
@@ -143,8 +174,12 @@ func (c Client) Release(ctx context.Context, repo, version string) (Release, err
 	if !releaseTag.MatchString(r.Tag) {
 		return r, fmt.Errorf("invalid release tag %q", r.Tag)
 	}
-	if version != "" && r.Tag != version {
-		return r, fmt.Errorf("release endpoint returned %s instead of requested %s", r.Tag, version)
+	if version != "" {
+		requested, _ := semver.Parse(strings.TrimPrefix(version, "v"))
+		actual, _ := semver.Parse(strings.TrimPrefix(r.Tag, "v"))
+		if !actual.EQ(requested) {
+			return r, fmt.Errorf("release endpoint returned %s instead of requested %s", r.Tag, version)
+		}
 	}
 	if _, e = semver.Parse(strings.TrimPrefix(r.Tag, "v")); e != nil {
 		return r, fmt.Errorf("invalid release tag %q", r.Tag)
@@ -159,7 +194,13 @@ func (c Client) Check(ctx context.Context, repo, current, version string) (Check
 	result := CheckResult{Current: current, Latest: r.Tag, URL: r.HTMLURL}
 	latest, _ := semver.Parse(strings.TrimPrefix(r.Tag, "v"))
 	have, e := semver.Parse(strings.TrimPrefix(current, "v"))
-	result.Available = e != nil || version != "" && r.Tag != current || latest.GT(have)
+	if e != nil {
+		result.Available = true
+	} else if version != "" {
+		result.Available = !latest.EQ(have)
+	} else {
+		result.Available = latest.GT(have)
+	}
 	return result, r, nil
 }
 func asset(r Release, name string) (Asset, error) {

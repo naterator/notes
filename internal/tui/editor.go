@@ -8,19 +8,30 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"github.com/naterator/notes/internal/newline"
+	"github.com/naterator/notes/internal/termtext"
 )
 
 type editorSnapshot struct {
 	Text string
 	Pos  int
 }
+
+// A full-text snapshot is useful for predictable undo, but retaining the
+// historical 200 snapshots can consume hundreds of MiB for a note near the
+// editor limit. Keep each history stack bounded by bytes as well as entries.
+const editorUndoBudget = 8 << 20
+
 type Editor struct {
 	Area                textarea.Model
 	Text                []rune
 	Pos                 int
 	Flavor, Mode        string
+	SingleLine          bool // reject line breaks when used for a search field
 	newline             string
 	displayFirst        int // logical row at the start of the textarea
+	displayCache        string
+	displayCacheRev     uint64
+	displayCacheSet     bool
 	rev                 uint64
 	Prefix              string
 	Count               int
@@ -32,6 +43,8 @@ type Editor struct {
 	SelectionStart      int
 	Selecting           bool
 	Undo, Redo          []editorSnapshot
+	undoBytes           int
+	redoBytes           int
 	insertBase          editorSnapshot
 	insertStart         editorSnapshot
 	pendingChangeMotion string
@@ -219,27 +232,90 @@ func (e *Editor) Paste(s string) bool {
 	if s == "" && !changed {
 		return false
 	}
-	e.insert(s)
+	if !e.insert(s) {
+		return false
+	}
 	return changed
 }
 
 func (e *Editor) Value() string { return string(e.Text) }
+
+func runeBytes(text []rune) int {
+	total := 0
+	for _, r := range text {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		total += n
+	}
+	return total
+}
 
 // Revision increases whenever an edit, undo or redo replaces buffer text. The
 // model compares it to decide whether a key dirtied the note without copying
 // the whole note before and after every key.
 func (e *Editor) Revision() uint64         { return e.rev }
 func (e *Editor) snapshot() editorSnapshot { return editorSnapshot{e.Value(), e.Pos} }
-func (e *Editor) pushUndo(s editorSnapshot) {
-	if s.Text != e.Value() {
-		e.Undo = append(e.Undo, s)
-		if len(e.Undo) > 200 {
-			e.Undo = e.Undo[len(e.Undo)-200:]
+
+func snapshotBytes(s editorSnapshot) int { return len(s.Text) }
+
+func (e *Editor) appendUndo(s editorSnapshot) {
+	size := snapshotBytes(s)
+	if size > editorUndoBudget {
+		for i := range e.Undo {
+			e.Undo[i] = editorSnapshot{}
+		}
+		e.Undo = nil
+		e.undoBytes = 0
+		return
+	}
+	e.Undo = append(e.Undo, s)
+	e.undoBytes += size
+	for len(e.Undo) > 200 || e.undoBytes > editorUndoBudget {
+		e.undoBytes -= snapshotBytes(e.Undo[0])
+		e.Undo[0] = editorSnapshot{}
+		e.Undo = e.Undo[1:]
+	}
+}
+
+func (e *Editor) appendRedo(s editorSnapshot) {
+	size := snapshotBytes(s)
+	if size > editorUndoBudget {
+		for i := range e.Redo {
+			e.Redo[i] = editorSnapshot{}
 		}
 		e.Redo = nil
+		e.redoBytes = 0
+		return
+	}
+	e.Redo = append(e.Redo, s)
+	e.redoBytes += size
+	for len(e.Redo) > 200 || e.redoBytes > editorUndoBudget {
+		e.redoBytes -= snapshotBytes(e.Redo[0])
+		e.Redo[0] = editorSnapshot{}
+		e.Redo = e.Redo[1:]
+	}
+}
+
+func (e *Editor) clearRedo() {
+	for i := range e.Redo {
+		e.Redo[i] = editorSnapshot{}
+	}
+	e.Redo = nil
+	e.redoBytes = 0
+}
+
+func (e *Editor) pushUndo(s editorSnapshot) {
+	if s.Text != e.Value() {
+		e.appendUndo(s)
+		e.clearRedo()
 	}
 }
 func (e *Editor) replaceText(s string, pos int) {
+	if e.SingleLine {
+		s = singleLineSearch(s)
+	}
 	e.Text = []rune(s)
 	e.rev++
 	e.Selecting = false
@@ -276,51 +352,64 @@ func (e *Editor) render() {
 	// fast path. Visual brackets are display-only selection markers and remain
 	// visible even when this pane loses focus.
 	e.Pos = e.clampPos(e.Pos)
-	var b strings.Builder
 	displayRow, displayCol := 0, 0
 	targetRow, targetCol := 0, 0
 	selectA, selectB, selected := e.selectionRange()
-	for i, r := range e.Text {
-		if selected && i == selectA {
+	display := ""
+	if !selected && e.displayCacheSet && e.displayCacheRev == e.rev {
+		display = e.displayCache
+		targetRow, targetCol = e.displayPosition(e.Pos)
+		displayRow = strings.Count(display, "\n")
+	} else {
+		var b strings.Builder
+		for i, r := range e.Text {
+			if selected && i == selectA {
+				b.WriteRune('⟦')
+				displayCol++
+			}
+			if selected && i == selectB {
+				b.WriteRune('⟧')
+				displayCol++
+			}
+			if i == e.Pos {
+				targetRow, targetCol = displayRow, displayCol
+			}
+			if e.isCRLF(i) {
+				continue
+			}
+			switch r {
+			case '\t':
+				n := 4 - displayCol%4
+				b.WriteString(strings.Repeat(" ", n))
+				displayCol += n
+			case '\n':
+				b.WriteRune(r)
+				displayRow++
+				displayCol = 0
+			default:
+				b.WriteRune(displayRune(r))
+				displayCol++
+			}
+		}
+		if selected && selectA == len(e.Text) {
 			b.WriteRune('⟦')
 			displayCol++
 		}
-		if selected && i == selectB {
+		if selected && selectB == len(e.Text) {
 			b.WriteRune('⟧')
 			displayCol++
 		}
-		if i == e.Pos {
+		if e.Pos == len(e.Text) {
 			targetRow, targetCol = displayRow, displayCol
 		}
-		if e.isCRLF(i) {
-			continue
-		}
-		switch r {
-		case '\t':
-			n := 4 - displayCol%4
-			b.WriteString(strings.Repeat(" ", n))
-			displayCol += n
-		case '\n':
-			b.WriteRune(r)
-			displayRow++
-			displayCol = 0
-		default:
-			b.WriteRune(displayRune(r))
-			displayCol++
+		display = b.String()
+		if !selected {
+			e.displayCache = display
+			e.displayCacheRev = e.rev
+			e.displayCacheSet = true
 		}
 	}
-	if selected && selectA == len(e.Text) {
-		b.WriteRune('⟦')
-		displayCol++
-	}
-	if selected && selectB == len(e.Text) {
-		b.WriteRune('⟧')
-		displayCol++
-	}
-	if e.Pos == len(e.Text) {
-		targetRow, targetCol = displayRow, displayCol
-	}
-	display, first := displayWindow(b.String(), displayRow+1, targetRow, e.Area.Height())
+	display, first := displayWindow(display, displayRow+1, targetRow, e.Area.Height())
 	targetRow -= first
 	top, height := e.Area.ScrollYOffset(), e.Area.Height()
 	windowShift := first - e.displayFirst
@@ -361,11 +450,40 @@ func (e *Editor) render() {
 	e.Area.SetHeight(height)
 }
 
+// displayPosition maps a source rune offset into the sanitized display. It is
+// used on cursor-only motions so render can reuse the cached full display
+// string instead of rebuilding a near-limit note.
+func (e *Editor) displayPosition(pos int) (row, col int) {
+	pos = e.clampPos(pos)
+	for i := 0; i < pos; {
+		if e.isCRLF(i) {
+			row++
+			col = 0
+			i += 2
+			continue
+		}
+		switch e.Text[i] {
+		case '\t':
+			col += 4 - col%4
+		case '\n':
+			row++
+			col = 0
+		default:
+			col++
+		}
+		i++
+	}
+	return row, col
+}
+
 // displayWindow bounds the display widget's input while keeping the complete
 // buffer editable. Bubbles truncates at 10,000 logical lines regardless of
 // MaxHeight. Overlapping windows leave room to scroll in either direction.
 func displayWindow(display string, rows, target, height int) (string, int) {
-	span := min(10000, max(512, 4*height))
+	// Keep the textarea input bounded even for a very tall logical note. A
+	// smaller overlap than the widget's 10,000-line ceiling also keeps reloads
+	// from walking hundreds of memoized rows just to place the cursor.
+	span := min(10000, max(64, 4*height))
 	if rows <= span {
 		return display, 0
 	}
@@ -406,15 +524,10 @@ func (e *Editor) wrappedPrefixHeight(rows int) int {
 // ␍); DEL uses ␡; C1 controls and U+FFFD use ␦. Tab and LF are handled by
 // the caller.
 func displayRune(r rune) rune {
-	switch {
-	case r < 0x20:
-		return 0x2400 + r
-	case r == 0x7f:
-		return '␡'
-	case r == utf8.RuneError || unicode.IsControl(r):
+	if r == utf8.RuneError {
 		return '␦'
 	}
-	return r
+	return termtext.Visible(r)
 }
 func (e *Editor) beginInsert() {
 	e.beginInsertFrom(e.snapshot())
@@ -471,24 +584,38 @@ func (e *Editor) Escape() {
 	e.PendingCount = 0
 	e.render()
 }
-func (e *Editor) insert(s string) {
+func (e *Editor) insert(s string) bool {
+	if e.SingleLine {
+		s = singleLineSearch(s)
+	}
+	pos := e.clampPos(e.Pos)
+	base := e.Text
 	if e.Flavor == "traditional" && e.Selecting {
 		if a, b, ok := e.selectionRange(); ok {
-			e.Text = append(e.Text[:a], e.Text[b:]...)
-			e.Pos = a
+			base = append(append([]rune{}, e.Text[:a]...), e.Text[b:]...)
+			pos = a
 		}
-		e.Selecting = false
 	}
-	e.Pos = e.clampPos(e.Pos)
 	r := []rune(s)
-	e.Text = append(append(append([]rune{}, e.Text[:e.Pos]...), r...), e.Text[e.Pos:]...)
+	next := make([]rune, 0, len(base)+len(r))
+	next = append(next, base[:pos]...)
+	next = append(next, r...)
+	next = append(next, base[pos:]...)
+	if runeBytes(next) > maxEditable {
+		return false
+	}
+	e.Text = next
+	e.Selecting = false
+	e.Pos = pos + len(r)
 	e.rev++
-	e.Pos += len(r)
 	e.render()
+	return true
 }
 func (e *Editor) insertWithUndo(s string) {
 	before := e.snapshot()
-	e.insert(s)
+	if !e.insert(s) {
+		return
+	}
 	e.pushUndo(before)
 	e.lastEdit = "insert:" + s
 }
@@ -881,8 +1008,10 @@ func (e *Editor) UndoEdit() {
 		return
 	}
 	s := e.Undo[len(e.Undo)-1]
+	e.Undo[len(e.Undo)-1] = editorSnapshot{}
 	e.Undo = e.Undo[:len(e.Undo)-1]
-	e.Redo = append(e.Redo, e.snapshot())
+	e.undoBytes -= snapshotBytes(s)
+	e.appendRedo(e.snapshot())
 	e.replaceText(s.Text, s.Pos)
 }
 func (e *Editor) RedoEdit() {
@@ -890,8 +1019,10 @@ func (e *Editor) RedoEdit() {
 		return
 	}
 	s := e.Redo[len(e.Redo)-1]
+	e.Redo[len(e.Redo)-1] = editorSnapshot{}
 	e.Redo = e.Redo[:len(e.Redo)-1]
-	e.Undo = append(e.Undo, e.snapshot())
+	e.redoBytes -= snapshotBytes(s)
+	e.appendUndo(e.snapshot())
 	e.replaceText(s.Text, s.Pos)
 }
 
@@ -1041,6 +1172,31 @@ const shiftWidth = "  "
 // line-aligned range [a, b) by times levels. Unindenting removes a leading tab
 // or up to len(shiftWidth) spaces per level. It reports whether text changed.
 func (e *Editor) shiftLines(a, b int, right bool, times int) bool {
+	times = max(1, times)
+	if right {
+		// Count the affected non-empty lines before allocating the output. A
+		// counted Visual shift (and its dot-repeat) must be rejected atomically
+		// when its aggregate growth would exceed the editor byte budget.
+		nonEmpty := 0
+		for p := a; p < b && p < len(e.Text); {
+			start, next := p, e.nextLine(p)
+			if e.lineEnd(p) > start {
+				nonEmpty++
+			}
+			if next == p {
+				break
+			}
+			p = next
+		}
+		available := maxEditable - runeBytes(e.Text)
+		if times > maxEditable/len(shiftWidth) {
+			return false
+		}
+		growthPerLine := len(shiftWidth) * times
+		if nonEmpty > 0 && (available < 0 || growthPerLine > available/nonEmpty) {
+			return false
+		}
+	}
 	var out []rune
 	changed := false
 	for p := a; p < b && p < len(e.Text); {

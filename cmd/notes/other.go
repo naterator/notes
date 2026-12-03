@@ -1,14 +1,15 @@
-package cli
+package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
+	"slices"
 
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/internal/tui"
 	"github.com/naterator/notes/internal/update"
@@ -50,8 +51,7 @@ func (a *App) configCommands() {
 	r.Flags().BoolVar(&renderJSON, "json", false, "print effective JSON")
 	cmd.AddCommand(r)
 	cmd.AddCommand(&cobra.Command{Use: "path", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		_, e := fmt.Fprintln(a.Out, config.SelectedPath(a.ConfigFile))
-		return e
+		return a.printValue(config.SelectedPath(a.ConfigFile))
 	}})
 	cmd.AddCommand(&cobra.Command{Use: "get KEY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		c, e := a.config()
@@ -63,20 +63,23 @@ func (a *App) configCommands() {
 			return UsageError{e}
 		}
 		if s, ok := v.(string); ok {
-			_, e = fmt.Fprintln(a.Out, s)
-			return e
+			return a.printValue(s)
 		}
 		return json.NewEncoder(a.Out).Encode(v)
 	}})
 	cmd.AddCommand(&cobra.Command{Use: "set KEY VALUE", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		if e := config.Set(config.SelectedPath(a.ConfigFile), args[0], args[1]); e != nil {
-			return UsageError{e}
+		path := config.SelectedPath(a.ConfigFile)
+		if err := config.ValidateText(path, args[0], args[1]); err != nil {
+			return UsageError{err}
 		}
-		return nil
+		return config.SetContext(cmd.Context(), path, args[0], args[1])
 	}})
 	cmd.AddCommand(&cobra.Command{Use: "unset KEY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if e := config.Unset(config.SelectedPath(a.ConfigFile), args[0]); e != nil {
-			return UsageError{e}
+		if !slices.ContainsFunc(config.Settings(), func(setting config.Setting) bool { return setting.Key == args[0] }) {
+			return usage("unknown key %q", args[0])
+		}
+		if err := config.UnsetContext(cmd.Context(), config.SelectedPath(a.ConfigFile), args[0]); err != nil {
+			return err
 		}
 		for _, pair := range [][2]string{{"repo", "NOTES_REPO"}, {"theme", "NOTES_THEME"}, {"color", "NOTES_COLOR"}} {
 			if args[0] == pair[0] {
@@ -145,15 +148,14 @@ func (a *App) initCommand() {
 	a.Root.AddCommand(&cobra.Command{
 		Use: "init", Short: "Initialize the local Notes Git repository", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			_, s, err := a.store()
+			c, s, err := a.store()
 			if err != nil {
 				return err
 			}
-			if err := (syncgit.Client{Store: s}).EnsureRepo(cmd.Context()); err != nil {
+			if err := (syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}).EnsureRepo(cmd.Context()); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintln(a.Out, s.Repo)
-			return err
+			return a.printValue(s.Repo)
 		},
 	})
 }
@@ -169,8 +171,7 @@ func (a *App) syncCommands() {
 		if e != nil {
 			return e
 		}
-		timeout, _ := time.ParseDuration(c.Git.Timeout)
-		return (syncgit.Client{Store: s, Timeout: timeout}).Sync(cmd.Context(), message, false)
+		return (syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}).Sync(cmd.Context(), message, false)
 	}}
 	cmd.Flags().StringVarP(&message, "message", "m", "", "commit message")
 	status := &cobra.Command{Use: "status", Short: "Show local Git sync state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -178,15 +179,37 @@ func (a *App) syncCommands() {
 		if e != nil {
 			return e
 		}
-		timeout, _ := time.ParseDuration(c.Git.Timeout)
-		v, e := (syncgit.Client{Store: s, Timeout: timeout}).Status(cmd.Context())
+		v, e := (syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}).Status(cmd.Context())
 		if e != nil {
 			return e
 		}
 		if statusJSON {
 			return json.NewEncoder(a.Out).Encode(v)
 		}
-		_, e = fmt.Fprintf(a.Out, "branch: %s\ndirty notes: %d\nahead: %d\nbehind: %d\nlast sync: %s\nlast commit: %s\n", v.Branch, len(v.Dirty), v.Ahead, v.Behind, v.LastSync, v.LastCommit)
+		ahead, behind := "unknown", "unknown"
+		if v.AheadKnown {
+			ahead = fmt.Sprint(v.Ahead)
+		}
+		if v.BehindKnown {
+			behind = fmt.Sprint(v.Behind)
+		}
+		tracking := v.Tracking
+		if tracking == "" {
+			tracking = "unknown"
+		}
+		lastSync, lastCommit := v.LastSync, v.LastCommit
+		if !v.ReceiptKnown {
+			lastSync, lastCommit = "unknown", "unknown"
+		}
+		_, e = fmt.Fprintf(a.Out, "branch: %s\ndirty notes: %d\ntracking: %s\nahead: %s\nbehind: %s\nlast sync: %s\nlast commit: %s\n", termtext.Line(v.Branch), len(v.Dirty), termtext.Line(tracking), ahead, behind, termtext.Line(lastSync), termtext.Line(lastCommit))
+		if e != nil {
+			return e
+		}
+		for _, blocker := range v.Blockers {
+			if _, e = fmt.Fprintf(a.Out, "blocker: %s: %s\n", termtext.Line(blocker.Code), termtext.Line(blocker.Message)); e != nil {
+				return e
+			}
+		}
 		return e
 	}}
 	status.Flags().BoolVar(&statusJSON, "json", false, "print JSON")
@@ -208,6 +231,12 @@ func (a *App) miscCommands() {
 	var check bool
 	var releaseVersion string
 	u := &cobra.Command{Use: "update", Short: "Check and install GitHub releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !check && Version == "dev" && releaseVersion == "" {
+			return usage("development binary requires --version for replacement")
+		}
+		if cmd.Flags().Changed("version") && !update.ValidVersion(releaseVersion) {
+			return usage("--version must be MAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH")
+		}
 		c, e := a.config()
 		if e != nil {
 			return e
@@ -217,19 +246,17 @@ func (a *App) miscCommands() {
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintf(a.Out, "current: %s\nlatest: %s\navailable: %t\n", result.Current, result.Latest, result.Available); e != nil {
+		if _, e = fmt.Fprintf(a.Out, "current: %s\nlatest: %s\navailable: %t\n", termtext.Line(result.Current), termtext.Line(result.Latest), result.Available); e != nil {
 			return e
 		}
 		if check || !result.Available {
 			return nil
 		}
-		if Version == "dev" && releaseVersion == "" {
-			return usage("development binary requires --version for replacement")
-		}
+
 		if e = client.Install(cmd.Context(), release); e != nil {
 			return e
 		}
-		_, e = fmt.Fprintln(a.Out, "installed", release.Tag)
+		_, e = fmt.Fprintln(a.Out, "installed", termtext.Line(release.Tag))
 		return e
 	}}
 	u.Flags().BoolVar(&check, "check", false, "check without replacing binary")

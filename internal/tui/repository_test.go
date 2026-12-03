@@ -8,14 +8,15 @@ import (
 	"strings"
 	"testing"
 
-	store "github.com/naterator/notes"
+	"github.com/naterator/notes/internal/syncgit"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 func TestConfirmRepositoryDeclinesWithoutWriting(t *testing.T) {
 	base := t.TempDir()
-	s := store.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
+	s := notebook.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
 	var output bytes.Buffer
-	ready, err := confirmRepository(context.Background(), s, strings.NewReader("n\n"), &output)
+	ready, err := confirmRepository(context.Background(), syncgit.Client{Store: s}, strings.NewReader("n\n"), &output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,9 +33,9 @@ func TestConfirmRepositoryDeclinesWithoutWriting(t *testing.T) {
 
 func TestConfirmRepositoryAcceptsYesAndDeclinesEOFAnswer(t *testing.T) {
 	base := t.TempDir()
-	s := store.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
+	s := notebook.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
 	var output bytes.Buffer
-	ready, err := confirmRepository(context.Background(), s, strings.NewReader("yes\n"), &output)
+	ready, err := confirmRepository(context.Background(), syncgit.Client{Store: s}, strings.NewReader("yes\n"), &output)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +47,9 @@ func TestConfirmRepositoryAcceptsYesAndDeclinesEOFAnswer(t *testing.T) {
 	}
 
 	base = t.TempDir()
-	s = store.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
+	s = notebook.New(filepath.Join(base, "repo"), filepath.Join(base, "state"))
 	output.Reset()
-	ready, err = confirmRepository(context.Background(), s, strings.NewReader("y"), &output)
+	ready, err = confirmRepository(context.Background(), syncgit.Client{Store: s}, strings.NewReader("y"), &output)
 	if err != nil {
 		t.Fatal(err)
 	}

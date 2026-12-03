@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +133,11 @@ func ValueText(v any) string {
 // The snapshot is derived before rename so a committed save cannot be mistaken
 // for a failed write due to a later reread.
 func Change(path, key, text string, unset bool, expected *StoredValue, overrides []Override) (Snapshot, error) {
+	return ChangeContext(context.Background(), path, key, text, unset, expected, overrides)
+}
+
+// ChangeContext updates one saved setting while honoring cancellation and a lock deadline.
+func ChangeContext(ctx context.Context, path, key, text string, unset bool, expected *StoredValue, overrides []Override) (Snapshot, error) {
 	if path == "" {
 		path = SelectedPath("")
 	}
@@ -149,8 +155,22 @@ func Change(path, key, text string, unset bool, expected *StoredValue, overrides
 			return result, err
 		}
 	}
-	err = withLock(path, func() error {
-		raw, err := readRaw(path)
+	target, err := configTarget(path)
+	if err != nil {
+		return result, err
+	}
+	if unset {
+		if _, statErr := os.Lstat(target); errors.Is(statErr, os.ErrNotExist) {
+			if expected != nil && expected.Present {
+				return result, ErrChanged
+			}
+			return inspectRaw(path, map[string]any{}, overrides)
+		} else if statErr != nil {
+			return result, statErr
+		}
+	}
+	err = withResolvedLock(ctx, target, func() error {
+		raw, err := readRaw(target)
 		if err != nil {
 			return err
 		}
@@ -175,7 +195,7 @@ func Change(path, key, text string, unset bool, expected *StoredValue, overrides
 		if !changed {
 			return nil
 		}
-		return writeRaw(path, raw)
+		return writeRawTarget(target, raw)
 	})
 	return result, err
 }

@@ -25,6 +25,8 @@ chmod +x notes
 sudo mv notes /usr/local/bin/
 ```
 
+The Linux release build now targets Ubuntu 22.04 or newer on amd64 and arm64. It uses `CGO_ENABLED=0`, so the binary has no system libc or dynamic-loader dependency. The release workflow runs each binary in an Ubuntu 22.04 container and checks Git sync and the HTTPS updater before upload. Git sync needs `git`, and HTTPS needs trusted CA certificates. This build policy takes effect with the first release after 1.1.2.
+
 ## Build from source
 
 You’ll need Git and Go 1.27.1 or newer.
@@ -36,6 +38,10 @@ go build -trimpath -o notes ./cmd/notes
 ./notes version
 sudo install -m 0755 notes /usr/local/bin/notes
 ```
+
+For a Linux release-compatible static build, use `CGO_ENABLED=0 go build -trimpath -o notes ./cmd/notes`.
+
+Command handlers and the executable entry point live in `cmd/notes/`. The CLI and terminal editor share Markdown storage, journal, tag, and query code in `pkg/notebook/`. App-specific code for the terminal UI, Git sync, settings, and updates lives in `internal/`.
 
 ## Set up
 
@@ -66,22 +72,30 @@ notes find release --note "$note" --matches
 notes tui "$note"
 ```
 
+Use `.` for the notebook root in `--category` or `default_category`. A trailing slash is optional, so `work/` and `work` select the same category.
+
 Use `/` to nest tags. For example, `planning/release` appears under `planning` in the TUI tree and in `notes tags --tree`.
 
 ## Commands
 
 - `notes init` initializes the local Git repository and prints its path. It also accepts the global `--repo` and `--config` options.
 - `notes new "Idea" --tag inbox` creates a note and prints its path. Add `--category work`, `--path work/idea.md`, `--template FILE`, or `--stdin` as needed.
+- An explicit `--path` selects the destination directory even when `--category` is also set. Notes tries that directory’s `.template.md`, then the notebook-root `.template.md`. Both must be regular files inside the notebook. An explicit `--template FILE` takes precedence and can select an external file.
 - `notes show NOTE` prints exact Markdown. `notes edit NOTE` opens the TUI unless you’ve configured an external editor. Use `notes edit NOTE --stdin < revised.md` to replace the entire note with exact Markdown from stdin.
-- `notes list` (`l`, `ls`) shows `base: REPO/` and repository-relative paths without a leading slash in a terminal. Each entry can be used with `notes delete NOTE`. In a pipeline it prints absolute paths. `notes find QUERY` also prints paths. Use `--tag` for exact tags, `--tag-prefix` for a tag and its descendants, or `--untagged`. Both commands also accept `--category`, `--sort`, `--limit`, `--relative`, `--print0`, `--json`, and `--long`. Use `notes find QUERY --note NOTE --matches` to show matching lines in one note, and `--regex` for a regular expression.
-- `notes tags`, `notes tags add NOTE TAG...`, and `notes tags remove NOTE TAG...` manage `#tags` in Markdown. Use slash-separated tags such as `planning/release`; `notes tags --tree --counts` shows the sidebar’s tag counts, including ancestors. `notes tags set NOTE TAG...` replaces the tag set. Pass `--yes` to remove omitted tags, including inline tags. Code, URLs, and escaped hashes are ignored.
+- `notes list` (`l`, `ls`) shows `base: REPO/` and repository-relative paths without a leading slash in a terminal. Each entry can be used with `notes delete NOTE`. In a pipeline it prints absolute paths. `notes find QUERY` also prints paths. Use `--tag` for exact tags, `--tag-prefix` for a tag and its descendants, or `--untagged`. Both commands also accept `--category`, `--sort`, `--limit`, `--relative`, `--print0`, `--json`, and `--long`. Use `notes find QUERY --note NOTE --matches` to print every matching source line with its line number, including in CRLF files. A match on the filename-derived title alone prints zero lines. `--limit` counts notes. Add `--regex` for a regular expression.
+- Category paths use `/` separators. The repository root is `.` and a trailing `/` is ignored, so `--category .` selects root notes and `--category work/` selects `work` and its descendants. Hidden, parent, empty, absolute, and backslash-containing components remain invalid.
+- `notes tags`, `notes tags add NOTE TAG...`, and `notes tags remove NOTE TAG...` manage `#tags` in Markdown. Use slash-separated tags such as `planning/release`; `notes tags --tree --counts` shows the sidebar’s tag counts, including ancestors. `notes tags set NOTE TAG...` replaces the tag set. Pass `--yes` to remove omitted tags. Notes reuses a leading `Tags:` line, including after front matter. It takes the display title from a leading, top-level H1 (ATX or Setext), falling back to the filename. New tag metadata goes just below that heading or at the start of the note body. Removing a tag deletes its token from the managed `Tags:` line. In inline prose it removes the hash and keeps the word. Code, URLs, and escaped hashes are ignored.
 - `notes move NOTE DESTINATION` (`mv`), `notes delete NOTE --yes` (`rm`), and `notes categories` (`cats`) manage files and folders.
 - `notes journal` prints today's journal path. `notes journal add "Reviewed notes" --section actions --tag work` appends an entry; use `--date YYYY-MM-DD` for another day.
-- `notes sync` (`save`) commits note changes, pulls from `origin`, and pushes. `notes sync status --json` inspects local state without network access.
+- `notes sync` (`save`) syncs pending Markdown with `origin`. `notes sync status` reports local branch, dirty notes, and tracking state without network access even when a write is blocked; blockers are shown in human output and as structured `blockers` in `--json`. Unavailable tracking counts and legacy unscoped sync receipts are reported as unknown.
 - `notes config render`, `get KEY`, `set KEY VALUE`, `unset KEY`, `path`, and `edit` manage TOML settings.
 - `notes tui` opens the terminal interface; `notes update --check`, `notes version`, and `notes completion SHELL` provide maintenance commands.
 - Top-level commands accept short prefixes: `notes c` for categories, `co` for config, `com` for completion, `l` for list, `s` for show, and `sy` for sync. Other commands use `d`, `e`, `f`, `h`, `i`, `j`, `m`, `n`, `ta`, `t`, `u`, or `v`; longer prefixes work too.
 - Nested commands also accept unambiguous prefixes, such as `notes co rend`, `notes j a`, `notes ta rem`, and `notes sy stat`.
+
+Notebook-wide commands return healthy notes when a file cannot be read. They report skipped paths on stderr. Reading an affected note directly returns an error. Terminal summaries show control characters as visible symbols. Use `show` for the exact Markdown.
+
+The TUI keeps skipped-file diagnostics available after opening notes, refreshing, or syncing through `Ctrl+G w` or `:warnings`.
 
 For pipelines, path output has no color or headers. Use `--print0` for names with whitespace or newlines:
 
@@ -91,23 +105,23 @@ notes show "$note"
 notes find 'thought' --print0 | xargs -0 -n 1 cat
 ```
 
-`new --stdin` and `journal add --stdin` read prose from stdin. If the note saves but automatic sync fails, the command exits with code 3. Retry `notes sync` instead of repeating the write. Run `notes --help` or `notes COMMAND --help` for all flags.
+`new --stdin` and `journal add --stdin` read prose from stdin. Invalid arguments or flag values exit with code 2. Configuration-file and operational failures exit with code 1. If the note saves but automatic sync fails, the command exits with code 3. Retry `notes sync` instead of repeating the write. Run `notes --help` or `notes COMMAND --help` for all flags.
 
 ## Terminal editor
 
 - On first launch, Vim is preselected; choose Vim or Traditional (nano-like). The choice is saved as `tui.editor_mode`.
-- The search box and sidebar have their own background shades. You can still see where focus and selection are with color off.
+- The sidebar lists All notes and Untagged separately from real tags named `#all` and `#untagged`. The search box and sidebar have their own background shades. You can still see where focus and selection are with color off.
 - Open the TUI without a note and focus starts in the search box. `notes tui NOTE` and TUI-backed `notes edit NOTE` start with the editor focused. `[FOCUS]`, a pane marker, and the footer show the current area and mode, including without color.
 - `Ctrl+G` shows action keys: `n` new, `j` journal, `t` tags, `f` find in note, `a` all-notes search, `b` tree, `e` editor, `s` save, `y` sync, `r` refresh, `c` settings, `q` quit, `h` help. `Ctrl+S` and `Ctrl+Q` also work where the terminal passes them through.
 - `Tab` cycles search → tree → editor. While you’re typing in the editor, Tab inserts a tab character. Press `Esc` before using Tab to change focus. Shift+Tab cycles backward outside entry mode.
-- `?` opens help in command/navigation mode and types `?` during text entry. `Ctrl+G h` always opens help. `/` in the all-notes search opens search within the current note; `Ctrl+V` then `/` inserts a literal slash in the all-notes query.
+- `?` opens help in command/navigation mode and types `?` during text entry. `Ctrl+G h` always opens help. `/` in the all-notes search opens search within the current note; `Ctrl+V` then `/` inserts a literal slash in the all-notes query. The query stays on one line. In Vim mode, Esc returns to search navigation and `u` restores the previous query edit. Traditional mode keeps its text-entry bindings.
 - `:` in command mode opens built-in commands such as `:new`, `:tags`, `:find`, `:sync`, `:settings`/`:config`, `:themes`, `:w`, `:q`, and `:wq`. It is not a shell.
 - In Vim normal mode, `gg` and `G` jump to the first and last line, and `42G` or `:42` jumps to line 42 (`:$` to the last). Move with `h/j/k/l`, `w/b/e` and `W/B/E`, `0/^/$`, `|`, `{`/`}` for paragraphs, `+`/`-`/`_`/Enter for lines, and `Ctrl+F/B/D/U`. `f/F/t/T` and a character find it on the line, and `;` and `,` repeat the search.
 - Edit with `i/a/I/A/o/O`, `x/X`, `s/S`, `r`, `~`, `J`, `D/C/Y`, and the operators `d`, `c`, `y`, `>` and `<` followed by a motion, such as `dd`, `cw`, `dt)`, `y}` or `dgg`. `>>` and `<<` indent by two spaces. Use `p/P` to put, `u` to undo, `Ctrl+R` to redo and `.` to repeat common edits. In Insert mode, `Ctrl+W` deletes the previous word and `Ctrl+U` deletes back to the indent.
 - `v/V` select. In a selection, `d/x`, `c/s`, `y` and `p/P` act on the selected text, `D/X`, `C/S/R` and `Y` on whole lines, `>`/`<` indent, `J` joins, `u/U/~` change case, `r` replaces each character, and `o` jumps to the other end. Other editing keys are ignored until you leave the selection, and `gv` selects the last selection again.
 - `/` then `n/N` searches the note; `*` and `#` search forward or backward for the whole word under the cursor. Traditional mode supports arrows, selection, `Ctrl+A/E`, `Ctrl+K/U`, and `Ctrl+O`.
 - Notes keep their existing line endings. New lines from the TUI, tag edits and journal entries use the ending most of the note already uses, or LF when it has no line breaks. The TUI shows control characters as symbols such as `␛` and `␍` without changing them, so a note that uses only bare CR line breaks (classic Mac) appears as one line.
-- The TUI edits files up to 2 MiB. Configure an external editor to use `notes edit NOTE` for larger files. Autosave checks for external changes and offers a recovery draft instead of overwriting them.
+- The TUI edits files up to 2 MiB. Configure an external editor to use `notes edit NOTE` for larger files. Undo and redo each retain up to 8 MiB of snapshot data. Saves check the revision read when the note opened. A clean buffer picks up external edits during idle checks, refresh and sync. If a save fails, press `x` in the dialog to write a private Markdown draft and exit. Notes prints its path after closing the editor. Recovery drafts live under `${XDG_STATE_HOME:-$HOME/.local/state}/notes/recovery`, outside the notebook. If the draft cannot be written, the editor keeps your buffer open.
 
 ## Settings and sync
 
@@ -118,24 +132,10 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 - `:themes` previews each theme as you browse. Press Enter to save it or Esc to go back to the theme you started with. Settings shows the saved values and where the active values come from, including environment variables and flags.
 - Repository changes apply on the next launch and do not move notes. Editor keys, colors, and future autosave/sync settings can change during the session; selecting editor mode `ask` restores the prompt on the next launch. Config edits use the same validation and TOML rewriting as `notes config set`, including its comment/formatting behavior.
 - Use `notes config render` for effective settings. Explicit flags override supported environment variables, which override TOML and defaults. `--theme`, `--color auto|always|never`, and `--no-color` control colors.
-- Notes checks whether sync is due after CLI commands that change notes and on a timer while the TUI is open. If you want sync to run at a set time while Notes is closed, schedule `notes sync` with your OS if needed.
-- Sync stages Markdown changes only, fetches, commits when needed, pulls, then pushes. Conflicts and offline failures leave local changes intact and pending; resolve them with Git and rerun `notes sync`.
-
-## Go API
-
-Import `github.com/naterator/notes` to use the same local Markdown store as the CLI and TUI. Supply absolute paths for the notebook and state directories. Each operation takes a context. Share the state directory with other Notes processes that write to the same notebook.
-
-```go
-book := notes.New(repoDir, stateDir)
-note, err := book.Read(ctx, "work/ideas.md")
-if err != nil {
-    return err
-}
-body := []byte("# Ideas\n\nOne more idea.\n")
-return book.Save(ctx, note.ID, note.Revision(), body)
-```
-
-`Save` reports `notes.ErrChanged` if another writer has changed the file since the read. The Go package works on local files. The CLI and TUI manage Git initialization and syncing.
+- Notes checks whether sync is due after CLI writes and when leaving the TUI with saved edits. On a clean launch the TUI waits one `git.max_interval` before its first check. A recent per-notebook sync receipt defers the next remote poll. With no origin configured, Notes saves locally. While the TUI is open, it periodically checks for a newly added origin. Manual sync runs immediately. If you want sync to run at a set time while Notes is closed, schedule `notes sync` with your OS if needed.
+- Sync fetches the current branch’s configured remote branch from `origin`, commits pending Markdown, merges the fetched commit and pushes the verified revision. It records the successfully pushed commit separately for each notebook. A slow fetch or push leaves the notebook available for editing. Changes saved after the sync snapshot stay pending for the next run. If a merge conflicts, your local note commit is preserved. Resolve the conflict with Git and retry `notes sync`.
+- Manual and automatic Git commands use `git.timeout` (30 seconds per command by default) and run without interactive prompts. Configure credentials in advance, for example with an SSH agent.
+- Sync leaves untracked `.DS_Store`, `Thumbs.db`, `desktop.ini`, Vim swap files (`.swp`, `.swo`, `.swn`), Emacs lock files (`.#name`), and backup files ending in `~` on disk. To keep an attachment locally, ignore it in Git. To share it, commit it yourself. Staged work, changed tracked attachments, and unresolved Git state still require your attention before sync.
 
 ## Updates and license
 

@@ -143,6 +143,28 @@ func TestThemePreviewCancelConfirmAndOverride(t *testing.T) {
 		t.Fatalf("confirmation/override: %v %+v", err, c)
 	}
 }
+
+func TestSettingsPreservesConfigSymlink(t *testing.T) {
+	m := settingsFixture(t, "vim")
+	target := m.Config.Path + ".real"
+	if err := os.Rename(m.Config.Path, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(target), m.Config.Path); err != nil {
+		t.Fatal(err)
+	}
+	settingsCmd(t, m, m.openSettings(false))
+	m.beginSetting("theme")
+	settingsSelect(m, "nord")
+	settingsPress(t, m, tea.KeyEnter, "", 0)
+	if info, err := os.Lstat(m.Config.Path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("settings replaced config symlink: %v, mode %v", err, info.Mode())
+	}
+	loaded, err := config.Load(target)
+	if err != nil || loaded.Theme != "nord" {
+		t.Fatalf("settings did not update symlink target: %q, %v", loaded.Theme, err)
+	}
+}
 func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
 	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo", "update.repository": "example/notes"}
 	for key, value := range values {

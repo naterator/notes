@@ -1,4 +1,4 @@
-package notes
+package notebook
 
 import (
 	"bytes"
@@ -26,7 +26,9 @@ var tagPattern = regexp.MustCompile(`#[\pL\pN][\pL\pN_-]*(?:/[\pL\pN][\pL\pN_-]*
 var markdown = goldmark.New(goldmark.WithExtensions(extension.Linkify))
 
 func TagSpans(source []byte) []TagSpan {
-	root := markdown.Parser().Parse(text.NewReader(source))
+	return tagSpansIn(source, markdown.Parser().Parse(text.NewReader(source)))
+}
+func tagSpansIn(source []byte, root ast.Node) []TagSpan {
 	out := []TagSpan{}
 	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
@@ -68,9 +70,12 @@ func TagSpans(source []byte) []TagSpan {
 	return out
 }
 func Tags(b []byte) []string {
+	return sortedTags(TagSpans(b))
+}
+func sortedTags(spans []TagSpan) []string {
 	seen := map[string]bool{}
 	out := []string{}
-	for _, s := range TagSpans(b) {
+	for _, s := range spans {
 		if !seen[s.Tag] {
 			out = append(out, s.Tag)
 			seen[s.Tag] = true
@@ -80,7 +85,10 @@ func Tags(b []byte) []string {
 	return out
 }
 func firstHeading(b []byte) (string, int, bool) {
-	root := markdown.Parser().Parse(text.NewReader(b))
+	return firstHeadingIn(b, markdown.Parser().Parse(text.NewReader(b)))
+}
+func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
+	preamble := leadingContentStart(b)
 	var title string
 	var end int
 	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
@@ -88,7 +96,11 @@ func firstHeading(b []byte) (string, int, bool) {
 			return ast.WalkContinue, nil
 		}
 		heading, ok := node.(*ast.Heading)
-		if !ok || heading.Level != 1 || heading.Lines().Len() == 0 {
+		if !ok || heading.Level != 1 || heading.Parent() != root || heading.Lines().Len() == 0 {
+			return ast.WalkContinue, nil
+		}
+		lineStart := bytes.LastIndexByte(b[:heading.Lines().At(0).Start], '\n') + 1
+		if lineStart < preamble || len(bytes.TrimSpace(b[preamble:lineStart])) != 0 {
 			return ast.WalkContinue, nil
 		}
 		candidate := strings.TrimSpace(string(heading.Text(b)))
@@ -101,6 +113,14 @@ func firstHeading(b []byte) (string, int, bool) {
 	})
 	return title, end, title != ""
 }
+
+// readMetadata shares one Markdown parse between title and tag extraction.
+func readMetadata(b []byte) (string, []string) {
+	root := markdown.Parser().Parse(text.NewReader(b))
+	title, _, _ := firstHeadingIn(b, root)
+	return title, sortedTags(tagSpansIn(b, root))
+}
+
 func headingEnd(b []byte, heading *ast.Heading) int {
 	first := heading.Lines().At(0).Start
 	last := heading.Lines().At(heading.Lines().Len() - 1).Stop
@@ -126,20 +146,105 @@ func titleEnd(b []byte) (int, bool) {
 	_, end, found := firstHeading(b)
 	return end, found
 }
+
+func frontMatterEnd(b []byte, start int) (int, bool) {
+	opening := lineEnd(b, start)
+	if strings.TrimSpace(string(b[start:opening])) != "---" {
+		return 0, false
+	}
+	for pos := opening; pos < len(b); {
+		end := lineEnd(b, pos)
+		trim := strings.TrimSpace(string(b[pos:end]))
+		if trim == "---" || trim == "..." {
+			return end, true
+		}
+		pos = end
+	}
+	return 0, false
+}
+
+func managedLine(line []byte) bool {
+	trim := strings.TrimSpace(string(line))
+	indent := line[:len(line)-len(bytes.TrimLeft(line, " \t"))]
+	return len(indent) <= 3 && !bytes.ContainsRune(indent, '\t') && strings.HasPrefix(trim, "Tags:")
+}
+
+// leadingContentStart skips the optional front matter, blank lines, and a
+// legacy top-of-note Tags line. A later heading after prose is deliberately
+// not considered a title or metadata anchor.
+func leadingContentStart(b []byte) int {
+	pos := 0
+	if bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}) {
+		pos = 3
+	}
+	for pos < len(b) {
+		end := lineEnd(b, pos)
+		trim := strings.TrimSpace(string(b[pos:end]))
+		if trim == "" {
+			pos = end
+			continue
+		}
+		if fm, ok := frontMatterEnd(b, pos); ok {
+			pos = fm
+			continue
+		}
+		if managedLine(b[pos:end]) {
+			pos = end
+			continue
+		}
+		break
+	}
+	return pos
+}
+
+func leadingManagedRange(b []byte) (int, int, bool) {
+	pos := 0
+	if bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}) {
+		pos = 3
+	}
+	for pos < len(b) {
+		end := lineEnd(b, pos)
+		trim := strings.TrimSpace(string(b[pos:end]))
+		if trim == "" {
+			pos = end
+			continue
+		}
+		if fm, ok := frontMatterEnd(b, pos); ok {
+			pos = fm
+			continue
+		}
+		if managedLine(b[pos:end]) {
+			return pos, end, true
+		}
+		break
+	}
+	return 0, 0, false
+}
+
 func managedRange(b []byte) (int, int, bool) {
+	if a, z, ok := leadingManagedRange(b); ok {
+		return a, z, true
+	}
 	offset, _ := titleEnd(b)
 	for _, line := range bytes.SplitAfter(b[offset:], []byte("\n")) {
-		trim := strings.TrimSpace(string(line))
-		indent := line[:len(line)-len(bytes.TrimLeft(line, " \t"))]
-		if len(indent) <= 3 && !bytes.ContainsRune(indent, '\t') && strings.HasPrefix(trim, "Tags:") {
+		if managedLine(line) {
 			return offset, offset + len(line), true
 		}
+		trim := strings.TrimSpace(string(line))
 		if trim != "" {
 			break
 		}
 		offset += len(line)
 	}
 	return 0, 0, false
+}
+
+// ManagedTagRange reports the top-of-note Tags line used by AddTags and
+// RemoveTags. The range includes the line ending when the line has one.
+// Callers that present tag edits can use this same range to distinguish
+// managed metadata from inline prose.
+func ManagedTagRange(b []byte) (int, int, bool) {
+	return managedRange(b)
 }
 func AddTags(b []byte, tags []string) ([]byte, error) {
 	requested, err := cleanTags(tags)
@@ -189,6 +294,18 @@ func AddTags(b []byte, tags []string) ([]byte, error) {
 		out = append(out, b[end:]...)
 		return out, nil
 	}
+	if anchor := leadingContentStart(b); anchor > 0 {
+		out := append([]byte{}, b[:anchor]...)
+		if len(out) > 0 && !bytes.HasSuffix(out, []byte(newline)) {
+			out = append(out, []byte(newline)...)
+		}
+		out = append(out, []byte(tagLine)...)
+		if anchor < len(b) && !bytes.HasPrefix(b[anchor:], []byte(newline)) && !bytes.HasPrefix(b[anchor:], []byte("\r\n")) {
+			out = append(out, []byte(newline)...)
+		}
+		out = append(out, b[anchor:]...)
+		return out, nil
+	}
 	out := append([]byte(tagLine+newline), b...)
 	return out, nil
 }
@@ -204,56 +321,68 @@ func RemoveTags(b []byte, tags []string) ([]byte, error) {
 	spans := TagSpans(b)
 	a, z, managed := managedRange(b)
 	out := append([]byte{}, b...)
+	managedChanged := false
 	for i := len(spans) - 1; i >= 0; i-- {
 		s := spans[i]
-		if !remove[s.Tag] || managed && s.Start >= a && s.Start < z {
+		if !remove[s.Tag] {
 			continue
 		}
-		out = append(out[:s.Start], out[s.Start+1:]...) // prose: retain the word
+		if managed && s.Start >= a && s.End <= z {
+			// Metadata owns the complete hash token. Keep surrounding prose,
+			// punctuation, and spacing, apart from the duplicate gap left when
+			// a token between two spaces is removed.
+			out = append(out[:s.Start], out[s.End:]...)
+			managedChanged = true
+			if s.Start > 0 && s.Start < len(out) && isTagSpace(out[s.Start-1]) && isTagSpace(out[s.Start]) {
+				out = append(out[:s.Start], out[s.Start+1:]...)
+			}
+			continue
+		}
+		// Inline prose retains its word and loses only the tag marker.
+		out = append(out[:s.Start], out[s.Start+1:]...)
 	}
-	if managed {
-		// A tag in the title may have shifted the original managed-line offset.
-		a, z, _ = managedRange(out)
-		line := string(out[a:z])
-		keep := []string{}
-		for _, word := range strings.Fields(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "Tags:"))) {
-			if !remove[strings.ToLower(strings.TrimPrefix(word, "#"))] {
-				keep = append(keep, word)
+	if managedChanged {
+		// Deleting the only metadata token should remove an empty Tags line,
+		// while a line that contains prose or punctuation remains intact.
+		a, z, ok := managedRange(out)
+		if ok {
+			line := out[a:z]
+			content := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(line)), "Tags:"))
+			if content == "" || strings.Trim(content, ",;| 	\r\n") == "" {
+				end := z
+				if end < len(out) {
+					next := lineEnd(out, end)
+					if strings.TrimSpace(string(out[end:next])) == "" {
+						end = next
+					}
+				}
+				out = append(out[:a], out[end:]...)
 			}
 		}
-		replacement := "Tags: " + strings.Join(keep, " ")
-		if len(keep) == 0 {
-			replacement = ""
-		} else if strings.HasSuffix(line, "\r\n") {
-			replacement += "\r\n"
-		} else if strings.HasSuffix(line, "\n") {
-			replacement += "\n"
-		}
-		out = append(append([]byte{}, out[:a]...), append([]byte(replacement), out[z:]...)...)
 	}
 	return out, nil
 }
+
+func isTagSpace(b byte) bool {
+	return b == ' ' || b == '\t'
+}
 func (s *Store) TagsEdit(ctx context.Context, id string, tags []string, remove bool) (bool, error) {
-	n, err := s.Read(ctx, id)
-	if err != nil {
-		return false, err
-	}
-	var next []byte
-	if remove {
-		next, err = RemoveTags(n.Content, tags)
-	} else {
-		next, err = AddTags(n.Content, tags)
-	}
-	if err != nil {
-		return false, err
-	}
-	if bytes.Equal(next, n.Content) {
-		return false, nil
-	}
-	if err := s.Save(ctx, id, n.Revision(), next); err != nil {
-		return false, err
-	}
-	return true, nil
+	changed := false
+	err := s.Mutate(ctx, id, func(content []byte) ([]byte, error) {
+		var next []byte
+		var err error
+		if remove {
+			next, err = RemoveTags(content, tags)
+		} else {
+			next, err = AddTags(content, tags)
+		}
+		if err != nil {
+			return nil, err
+		}
+		changed = !bytes.Equal(next, content)
+		return next, nil
+	})
+	return changed, err
 }
 func TagCounts(notes []Note) map[string]int {
 	counts := map[string]int{}

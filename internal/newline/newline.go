@@ -9,8 +9,6 @@ const (
 // Detect returns the line ending a note uses most: CRLF or LF. A tie goes to
 // the note's first line break, and text without one gets LF. A standalone CR
 // is not counted as a line break, so classic Mac CR-only text also gets LF.
-// The CLI, the Go API and the terminal editor all use this policy, so new
-// lines match regardless of where an edit is made.
 func Detect[T ~string | ~[]byte](s T) string {
 	crlf, lf := 0, 0
 	first := ""
