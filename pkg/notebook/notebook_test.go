@@ -78,7 +78,10 @@ func TestRecoveryDraftOutsideRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
+	// Windows does not expose CreateTemp/Chmod ACLs through Unix permission
+	// bits; the portable assertions above still verify the private draft's
+	// location, existence, and contents.
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("recovery permissions: %v", info.Mode().Perm())
 	}
 }

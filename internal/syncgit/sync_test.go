@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -347,6 +348,10 @@ func TestSyncStagesLiteralNotePathsAndRejectsHiddenFiles(t *testing.T) {
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
 	name := ":(exclude)literal.md"
+	if runtime.GOOS == "windows" {
+		// Windows rejects colons, but square brackets still have pathspec meaning.
+		name = "literal [a].md"
+	}
 	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "literal", Path: name}); err != nil {
 		t.Fatal(err)
 	}
@@ -366,31 +371,34 @@ func TestSyncStagesLiteralNotePathsAndRejectsHiddenFiles(t *testing.T) {
 		t.Fatalf("hidden control file was staged: %v", err)
 	}
 }
-func TestSyncNewlineNamedNoteAndDeletion(t *testing.T) {
+func TestSyncNoteNameWithWhitespaceAndDeletion(t *testing.T) {
 	gitIsolation(t)
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	c := clone(t, base, remote, "a")
 	name := "line\nbreak.md"
+	if runtime.GOOS == "windows" {
+		name = "line break.md"
+	}
 	path := filepath.Join(c.Store.Repo, name)
-	if err := os.WriteFile(path, []byte("# Newline filename\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("# Whitespace filename\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Sync(context.Background(), "", false); err != nil {
 		t.Fatalf("NUL-delimited note name did not sync: %v", err)
 	}
-	if got := git(t, "--git-dir", remote, "show", "main:"+name); got != "# Newline filename" {
-		t.Fatalf("newline-named note missing from origin: %q", got)
+	if got := git(t, "--git-dir", remote, "show", "main:"+name); got != "# Whitespace filename" {
+		t.Fatalf("note with whitespace in its name missing from origin: %q", got)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Sync(context.Background(), "", false); err != nil {
-		t.Fatalf("newline-named deletion did not sync: %v", err)
+		t.Fatalf("deletion of %q did not sync: %v", name, err)
 	}
 	if err := exec.Command("git", "--git-dir", remote, "cat-file", "-e", "main:"+name).Run(); err == nil {
-		t.Fatal("deleted newline-named note still exists at origin")
+		t.Fatalf("deleted note %q still exists at origin", name)
 	}
 }
 func TestDueUsesCommitAgeAndPendingChanges(t *testing.T) {

@@ -41,6 +41,9 @@ func TestXDGAndOverrides(t *testing.T) {
 func TestRelativeXDGValuesFallBackToHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	// os.UserHomeDir uses USERPROFILE on Windows rather than HOME. Set both
+	// variables so the test controls the fallback home on every platform.
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", "relative-config")
 	t.Setenv("XDG_STATE_HOME", "relative-state")
 	if got := DefaultPath(); got != filepath.Join(home, ".config", "notes", "config.toml") {

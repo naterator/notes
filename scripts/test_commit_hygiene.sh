@@ -5,6 +5,10 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/notes-hygiene.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
+# The fixture uses unsigned local commits. GitHub push metadata belongs to
+# the outer checkout and would enable signature checks for the fixture.
+unset GITHUB_EVENT_NAME GITHUB_REF
+
 git -C "$tmp" init -q -b main
 git -C "$tmp" config user.name Test
 git -C "$tmp" config user.email test@example.invalid

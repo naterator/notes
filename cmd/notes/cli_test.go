@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -339,10 +340,19 @@ func TestNewlineNamedExistingNotesRequireSafeOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := "z\nname.md"
+	if runtime.GOOS == "windows" {
+		// Windows rejects C0 controls in filenames. U+2028 is legal on
+		// Windows and is still deliberately unsafe for line-oriented output.
+		id = "z\u2028name.md"
+	}
 	if err := os.WriteFile(filepath.Join(repo, id), []byte("# Z\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	unsafeCategory := filepath.Join(repo, "bad\ncategory")
+	unsafeCategoryName := "bad\ncategory"
+	if runtime.GOOS == "windows" {
+		unsafeCategoryName = "bad\u2028category"
+	}
+	unsafeCategory := filepath.Join(repo, unsafeCategoryName)
 	if err := os.Mkdir(unsafeCategory, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +363,8 @@ func TestNewlineNamedExistingNotesRequireSafeOutput(t *testing.T) {
 	if out, err := run(t, "", append(args, "list")...); ExitCode(err) != 2 || out != "" {
 		t.Fatalf("line output was partial or accepted newline path: %q, %v", out, err)
 	}
-	if out, err := run(t, "", append(args, "list", "--relative", "--print0")...); err != nil || out != "a.md\x00bad\ncategory/nested.md\x00"+id+"\x00" {
+	wantNUL := "a.md\x00" + unsafeCategoryName + "/nested.md\x00" + id + "\x00"
+	if out, err := run(t, "", append(args, "list", "--relative", "--print0")...); err != nil || out != wantNUL {
 		t.Fatalf("NUL output lost newline path: %q, %v", out, err)
 	}
 	if out, err := run(t, "", append(args, "categories")...); ExitCode(err) != 2 || out != "" {
@@ -411,10 +422,19 @@ func TestFailedExternalEditorLeavesItsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := filepath.Join(base, "edit-and-fail.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '\\neditor changed\\n' >> \"$1\"\nexit 7\n"), 0700); err != nil {
+	editor := []string{script}
+	scriptBody := []byte("#!/bin/sh\nprintf '\\neditor changed\\n' >> \"$1\"\nexit 7\n")
+	if runtime.GOOS == "windows" {
+		script = filepath.Join(base, "edit-and-fail.cmd")
+		scriptBody = []byte("@echo off\r\n>>\"%~1\" echo.\r\n>>\"%~1\" echo editor changed\r\nexit /b 7\r\n")
+		// .cmd files are interpreted by cmd.exe, rather than by a POSIX
+		// shell which is not part of a native Windows runner.
+		editor = []string{"cmd.exe", "/d", "/c", script}
+	}
+	if err := os.WriteFile(script, scriptBody, 0700); err != nil {
 		t.Fatal(err)
 	}
-	args, err := json.Marshal([]string{script})
+	args, err := json.Marshal(editor)
 	if err != nil {
 		t.Fatal(err)
 	}

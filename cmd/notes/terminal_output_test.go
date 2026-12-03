@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,11 @@ func TestSummaryFieldsAndExactOutputs(t *testing.T) {
 	}
 
 	unsafeID := "name\x1b[31m.md"
+	if runtime.GOOS == "windows" {
+		// Windows rejects C0 controls in filenames. U+2028 is legal on
+		// Windows and is still rendered as an unsafe line separator.
+		unsafeID = "name\u2028.md"
+	}
 	if err := os.Rename(filepath.Join(repo, id), filepath.Join(repo, unsafeID)); err != nil {
 		t.Fatal(err)
 	}
