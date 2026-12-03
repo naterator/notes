@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,9 +101,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY") {
-			m.Editor.insert(v.Content)
-			m.Dirty = true
-			m.LastEdit = time.Now()
+			if m.Editor.Paste(v.Content) {
+				m.Dirty = true
+				m.LastEdit = time.Now()
+			}
 		} else if m.Focus == "search" && m.SearchMode == "INPUT" {
 			query, cmd := m.Query.Update(v)
 			m.Query = query
@@ -136,9 +138,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.Query = q
 			return m, m.scheduleSearch()
 		} else if m.Focus == "editor" && m.Editor != nil && m.Overlay == "" {
-			m.Editor.insert(k.Text)
-			m.Dirty = true
-			m.LastEdit = time.Now()
+			if m.Editor.Paste(k.Text) {
+				m.Dirty = true
+				m.LastEdit = time.Now()
+			}
 		}
 		return m, nil
 	}
@@ -185,7 +188,8 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
-	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.Prefix == "r"
+	// After r, f, F, t or T the next key is a literal character, even / or :.
+	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar()
 	if key == "?" && !entry && !replacing {
 		return m, m.action(actionForSequence("?"))
 	}
@@ -312,10 +316,14 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.match(false)
 				return m, nil
 			}
+			if key == "*" || key == "#" {
+				m.searchWord(key == "*")
+				return m, nil
+			}
 		}
-		before := m.Editor.Value()
+		rev := m.Editor.Revision()
 		m.Editor.Handle(k)
-		if before != m.Editor.Value() {
+		if m.Editor.Revision() != rev {
 			m.Dirty = true
 			m.LastEdit = time.Now()
 		}
@@ -595,7 +603,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case "find":
 		if key == "enter" {
-			m.NoteSearch = m.Prompt.Value()
+			m.NoteSearch, m.NoteSearchWord = m.Prompt.Value(), false
 			m.closeOverlay()
 			m.focus("editor")
 			if m.Editor != nil {
@@ -628,6 +636,14 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key == "enter" {
 			name := strings.TrimSpace(strings.TrimPrefix(m.Prompt.Value(), ":"))
 			m.closeOverlay()
+			if name == "$" {
+				m.gotoLine(0)
+				return m, nil
+			}
+			if line, err := strconv.Atoi(name); err == nil {
+				m.gotoLine(max(1, line))
+				return m, nil
+			}
 			if a := actionForCommand(name); a != "" {
 				return m, m.action(a)
 			}
@@ -694,9 +710,9 @@ func remapEditorPosition(before, after []rune, pos int) int {
 func editorAfterTagEdit(previous *Editor, content string, width, height int) *Editor {
 	next := NewEditor(previous.Flavor, content)
 	next.Mode = previous.Mode
-	next.Pos = remapEditorPosition(previous.Text, next.Text, previous.Pos)
-	next.VisualStart = remapEditorPosition(previous.Text, next.Text, previous.VisualStart)
-	next.SelectionStart = remapEditorPosition(previous.Text, next.Text, previous.SelectionStart)
+	next.Pos = next.clampPos(remapEditorPosition(previous.Text, next.Text, previous.Pos))
+	next.VisualStart = next.clampPos(remapEditorPosition(previous.Text, next.Text, previous.VisualStart))
+	next.SelectionStart = next.clampPos(remapEditorPosition(previous.Text, next.Text, previous.SelectionStart))
 	next.Selecting = previous.Selecting
 	next.Register, next.RegisterLine, next.CutBuffer = previous.Register, previous.RegisterLine, previous.CutBuffer
 	next.Undo = append(next.Undo, previous.Undo...)

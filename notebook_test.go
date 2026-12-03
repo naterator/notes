@@ -287,6 +287,42 @@ func TestJournalSectionDetectionPreservesMarkdownAndCRLF(t *testing.T) {
 		t.Fatalf("LF introduced into CRLF journal: %q", got)
 	}
 }
+func TestMixedLineEndingsUseMajorityForNewLines(t *testing.T) {
+	// One stray CRLF in a mostly LF note must not switch new lines to CRLF.
+	// The terminal editor uses the same policy (internal/newline).
+	source := []byte("# Title\r\n\r\nBody one\nBody two\nBody three\n")
+	tagged, err := AddTags(source, []string{"work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# Title\r\n\nTags: #work\n\r\nBody one\n"; !bytes.HasPrefix(tagged, []byte(want)) {
+		t.Fatalf("managed tags in mixed note = %q, want prefix %q", tagged, want)
+	}
+	if got := strings.Count(string(tagged), "\r\n"); got != 2 {
+		t.Fatalf("CRLF count changed to %d: %q", got, tagged)
+	}
+
+	s := fixture(t)
+	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "# 2026-11-01\r\n\n## Actions\n\n- [ ] Existing\n"
+	if err := os.WriteFile(n.Path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", "actions", "New action", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(n.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(got), content) || strings.Count(string(got), "\r\n") != 1 || !strings.Contains(string(got), "- [ ] New action\n") {
+		t.Fatalf("journal entry in mixed note: %q", got)
+	}
+}
 func TestJournalMissingSectionAndTimezoneBoundary(t *testing.T) {
 	s := fixture(t)
 	now := time.Date(2026, 3, 8, 7, 59, 0, 0, time.UTC)

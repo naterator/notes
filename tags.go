@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/naterator/notes/internal/newline"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -168,10 +169,7 @@ func AddTags(b []byte, tags []string) ([]byte, error) {
 		out = append(out, b[z:]...)
 		return out, nil
 	}
-	newline := "\n"
-	if bytes.Contains(b, []byte("\r\n")) {
-		newline = "\r\n"
-	}
+	newline := newline.Detect(b)
 	tagLine := "Tags: " + strings.Join(add, " ") + newline
 	if len(b) == 0 {
 		return []byte(tagLine), nil
@@ -182,7 +180,8 @@ func AddTags(b []byte, tags []string) ([]byte, error) {
 			before += newline
 		}
 		after := ""
-		if end < len(b) && !bytes.HasPrefix(b[end:], []byte(newline)) {
+		// A blank line after the heading may use either ending in a mixed note.
+		if end < len(b) && b[end] != '\n' && !bytes.HasPrefix(b[end:], []byte("\r\n")) {
 			after = newline
 		}
 		out := append([]byte{}, b[:end]...)

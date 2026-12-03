@@ -3,9 +3,11 @@ package tui
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"github.com/naterator/notes/internal/newline"
 )
 
 type editorSnapshot struct {
@@ -17,6 +19,9 @@ type Editor struct {
 	Text                []rune
 	Pos                 int
 	Flavor, Mode        string
+	newline             string
+	displayFirst        int // logical row at the start of the textarea
+	rev                 uint64
 	Prefix              string
 	Count               int
 	PendingCount        int
@@ -38,19 +43,29 @@ type Editor struct {
 	repeatChangeText    string
 	lastEdit            string
 	lastCount           int
+	lastFind            string // last f/F/t/T motion, for ; and ,
+	lastVisual          visualMark
+}
+
+// visualMark remembers the last selection for gv by line and column, so it
+// survives edits the way Vim's marks do and means the same in LF and CRLF.
+type visualMark struct {
+	startLine, startCol, endLine, endCol int
+	mode                                 string
+	set                                  bool
 }
 
 func NewEditor(flavor, content string) Editor {
 	a := textarea.New()
 	a.ShowLineNumbers = false
 	// The TUI enforces the note-size limit; the display widget must not truncate
-	// a note at Bubbles' default 400 characters or 99 logical lines.
+	// a note at the default character or viewport height limits.
 	a.CharLimit = 0
 	a.MaxHeight = 0
 	a.Prompt = ""
 	a.SetWidth(60)
 	a.SetHeight(15)
-	e := Editor{Area: a, Text: []rune(content), Flavor: flavor, Mode: "NORMAL"}
+	e := Editor{Area: a, Text: []rune(content), Flavor: flavor, Mode: "NORMAL", newline: newline.Detect(content)}
 	if flavor == "traditional" {
 		e.Mode = "ENTRY"
 	}
@@ -61,7 +76,159 @@ func NewEditor(flavor, content string) Editor {
 	}
 	return e
 }
-func (e *Editor) Value() string            { return string(e.Text) }
+func trailingNewline(s string) string {
+	if strings.HasSuffix(s, "\r\n") {
+		return "\r\n"
+	}
+	if strings.HasSuffix(s, "\n") {
+		return "\n"
+	}
+	return ""
+}
+
+func normalizeNewlines(s, nl string) string {
+	if !strings.ContainsAny(s, "\r\n") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\r':
+			if i+1 < len(s) && s[i+1] == '\n' {
+				i++
+			}
+			b.WriteString(nl)
+		case '\n':
+			b.WriteString(nl)
+		default:
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func (e *Editor) isCRLF(p int) bool {
+	return p >= 0 && p+1 < len(e.Text) && e.Text[p] == '\r' && e.Text[p+1] == '\n'
+}
+
+func (e *Editor) isCRLFSecond(p int) bool {
+	return p > 0 && p < len(e.Text) && e.Text[p-1] == '\r' && e.Text[p] == '\n'
+}
+
+// boundPos limits p to the buffer. clampPos also moves a position inside a
+// CRLF pair back to its CR, so a cursor or range edge never splits the pair.
+func (e *Editor) boundPos(p int) int {
+	return max(0, min(p, len(e.Text)))
+}
+
+func (e *Editor) clampPos(p int) int {
+	p = e.boundPos(p)
+	if e.isCRLFSecond(p) {
+		return p - 1
+	}
+	return p
+}
+
+func (e *Editor) stepForward(p int) int {
+	p = e.clampPos(p)
+	if p >= len(e.Text) {
+		return len(e.Text)
+	}
+	if e.isCRLF(p) {
+		return p + 2
+	}
+	return p + 1
+}
+
+func (e *Editor) stepBackward(p int) int {
+	p = e.clampPos(p)
+	if p <= 0 {
+		return 0
+	}
+	if e.isCRLF(p - 2) {
+		return p - 2
+	}
+	return p - 1
+}
+
+func (e *Editor) lineBreakLenAt(end int) int {
+	if e.isCRLF(end) {
+		return 2
+	}
+	if end >= 0 && end < len(e.Text) && e.Text[end] == '\n' {
+		return 1
+	}
+	return 0
+}
+
+func (e *Editor) lineEndingAt(p int) string {
+	end := e.lineEnd(p)
+	if n := e.lineBreakLenAt(end); n > 0 {
+		return string(e.Text[end : end+n])
+	}
+	return ""
+}
+
+func (e *Editor) prevBreakStart(p int) int {
+	if e.isCRLF(p - 2) {
+		return p - 2
+	}
+	if p >= 1 && e.Text[p-1] == '\n' {
+		return p - 1
+	}
+	return p
+}
+
+// newlineFor returns the line ending for new breaks at p: the current line's
+// existing ending when terminated, otherwise the note's policy from
+// newline.Detect. A note with only bare CRs (classic Mac) shows them as ␍ and
+// gets LF for new lines.
+func (e *Editor) newlineFor(p int) string {
+	if ending := e.lineEndingAt(p); ending != "" {
+		return ending
+	}
+	if e.newline != "" {
+		return e.newline
+	}
+	return newline.LF
+}
+
+func (e *Editor) insertPos() int {
+	if e.Flavor == "traditional" && e.Selecting {
+		if a, _, ok := e.selectionRange(); ok {
+			return a
+		}
+	}
+	return e.clampPos(e.Pos)
+}
+
+// Paste inserts external text while normalizing its line breaks to the
+// editor's line-ending policy at the insertion point. It reports whether the
+// buffer changed, so callers need not compare whole notes on every key.
+func (e *Editor) Paste(s string) bool {
+	if strings.ContainsAny(s, "\r\n") {
+		s = normalizeNewlines(s, e.newlineFor(e.insertPos()))
+	}
+	changed := s != ""
+	if e.Flavor == "traditional" && e.Selecting {
+		if a, b, ok := e.selectionRange(); ok {
+			changed = string(e.Text[a:b]) != s
+		}
+	}
+	if s == "" && !changed {
+		return false
+	}
+	e.insert(s)
+	return changed
+}
+
+func (e *Editor) Value() string { return string(e.Text) }
+
+// Revision increases whenever an edit, undo or redo replaces buffer text. The
+// model compares it to decide whether a key dirtied the note without copying
+// the whole note before and after every key.
+func (e *Editor) Revision() uint64         { return e.rev }
 func (e *Editor) snapshot() editorSnapshot { return editorSnapshot{e.Value(), e.Pos} }
 func (e *Editor) pushUndo(s editorSnapshot) {
 	if s.Text != e.Value() {
@@ -74,20 +241,15 @@ func (e *Editor) pushUndo(s editorSnapshot) {
 }
 func (e *Editor) replaceText(s string, pos int) {
 	e.Text = []rune(s)
+	e.rev++
 	e.Selecting = false
-	if pos < 0 {
-		pos = 0
-	}
-	if pos > len(e.Text) {
-		pos = len(e.Text)
-	}
-	e.Pos = pos
+	e.Pos = e.clampPos(pos)
 	e.render()
 }
 func (e *Editor) SetSize(w, h int) { e.Area.SetWidth(w); e.Area.SetHeight(h); e.render() }
 func (e *Editor) selectionRange() (int, int, bool) {
 	if e.Flavor == "traditional" && e.Selecting && e.Mode == "ENTRY" {
-		a, b := e.SelectionStart, e.Pos
+		a, b := e.clampPos(e.SelectionStart), e.clampPos(e.Pos)
 		if a > b {
 			a, b = b, a
 		}
@@ -96,19 +258,24 @@ func (e *Editor) selectionRange() (int, int, bool) {
 	if e.Mode != "VISUAL" && e.Mode != "VISUAL_LINE" {
 		return 0, 0, false
 	}
-	a, b := e.VisualStart, e.Pos
+	a, b := e.clampPos(e.VisualStart), e.clampPos(e.Pos)
 	if a > b {
 		a, b = b, a
 	}
 	if e.Mode == "VISUAL_LINE" {
 		return e.lineStart(a), e.nextLine(b), true
 	}
-	return a, min(len(e.Text), b+1), true
+	return a, e.stepForward(b), true
 }
 func (e *Editor) render() {
-	// Bubbles sanitizes tab input. Keep the original runes in Text, expanding tabs
-	// only for the display model. Visual brackets are display-only selection
-	// markers and remain visible even when this pane loses focus.
+	// Bubbles sanitizes tabs, turns every CR into LF and drops other control
+	// characters and U+FFFD. Keep the original runes in Text and change only the
+	// display model: expand tabs, omit CRLF carriage returns and show other
+	// dropped runes as one-cell placeholders (displayRune). Textarea rows and
+	// columns then match Text, and cursor-only moves hit the unchanged-display
+	// fast path. Visual brackets are display-only selection markers and remain
+	// visible even when this pane loses focus.
+	e.Pos = e.clampPos(e.Pos)
 	var b strings.Builder
 	displayRow, displayCol := 0, 0
 	targetRow, targetCol := 0, 0
@@ -125,18 +292,21 @@ func (e *Editor) render() {
 		if i == e.Pos {
 			targetRow, targetCol = displayRow, displayCol
 		}
-		if r == '\t' {
+		if e.isCRLF(i) {
+			continue
+		}
+		switch r {
+		case '\t':
 			n := 4 - displayCol%4
 			b.WriteString(strings.Repeat(" ", n))
 			displayCol += n
-		} else {
+		case '\n':
 			b.WriteRune(r)
-			if r == '\n' {
-				displayRow++
-				displayCol = 0
-			} else {
-				displayCol++
-			}
+			displayRow++
+			displayCol = 0
+		default:
+			b.WriteRune(displayRune(r))
+			displayCol++
 		}
 	}
 	if selected && selectA == len(e.Text) {
@@ -150,34 +320,101 @@ func (e *Editor) render() {
 	if e.Pos == len(e.Text) {
 		targetRow, targetCol = displayRow, displayCol
 	}
-	// SetValue resets the widget's viewport to the top, so skip it when only the
-	// cursor moved. Otherwise restore the previous top row before moving to the
-	// cursor. Either way the view scrolls only as far as the cursor requires.
-	if display := b.String(); e.Area.Value() != display {
-		top := e.Area.ScrollYOffset()
-		e.Area.SetValue(display)
-		// The widget refreshes viewport content lazily in View. Refresh it before
-		// moving so large pastes and resized soft wraps keep the cursor visible.
-		e.Area.View()
-		e.Area.MoveToBegin()
-		for e.Area.ScrollYOffset() < top && e.Area.Line() < e.Area.LineCount()-1 {
-			e.Area.CursorEnd()
-			e.Area.CursorDown()
+	display, first := displayWindow(b.String(), displayRow+1, targetRow, e.Area.Height())
+	targetRow -= first
+	top, height := e.Area.ScrollYOffset(), e.Area.Height()
+	windowShift := first - e.displayFirst
+	reload := windowShift != 0 || e.Area.Value() != display
+	e.displayFirst = first
+	if reload {
+		if windowShift > 0 {
+			top = max(0, top-e.wrappedPrefixHeight(windowShift))
 		}
+		e.Area.SetValue(display)
+		e.Area.View()
+		if windowShift < 0 {
+			top += e.wrappedPrefixHeight(-windowShift)
+		}
+		e.Area.MoveToBegin()
+		// Keep intermediate line-edge moves from scrolling past a soft wrap.
+		// Restore the real height after placing the cursor.
+		e.Area.SetHeight(height + len(display) + 1)
 	}
-	// CursorUp/Down traverse screen rows, which can include soft wraps, and can
-	// stall inside a wrapped line. Step whole logical rows from a line edge.
+	rowStart := 0
 	for e.Area.Line() > targetRow {
 		e.Area.CursorStart()
 		e.Area.CursorUp()
 	}
 	for e.Area.Line() < targetRow {
+		if reload {
+			rowStart += e.Area.LineInfo().Height
+		}
 		e.Area.CursorEnd()
 		e.Area.CursorDown()
 	}
 	e.Area.SetCursorColumn(targetCol)
-	e.Area.View()
-	e.Area.SetHeight(e.Area.Height())
+	if reload {
+		row := rowStart + e.Area.LineInfo().RowOffset
+		// Keep the previous top exactly, including within a wrapped line.
+		e.Area.SetHeight(max(1, min(height, row-top+1)))
+	}
+	e.Area.SetHeight(height)
+}
+
+// displayWindow bounds the display widget's input while keeping the complete
+// buffer editable. Bubbles truncates at 10,000 logical lines regardless of
+// MaxHeight. Overlapping windows leave room to scroll in either direction.
+func displayWindow(display string, rows, target, height int) (string, int) {
+	span := min(10000, max(512, 4*height))
+	if rows <= span {
+		return display, 0
+	}
+	stride := span / 4
+	first := min(max(0, target/stride*stride-stride), rows-span)
+	for range first {
+		_, display, _ = strings.Cut(display, "\n")
+	}
+	if first+span < rows {
+		rest := display
+		for range span {
+			_, rest, _ = strings.Cut(rest, "\n")
+		}
+		display = display[:len(display)-len(rest)-1]
+	}
+	return display, first
+}
+
+// wrappedPrefixHeight translates the viewport offset between overlapping
+// windows. It moves the widget cursor, so call it only while reloading.
+func (e *Editor) wrappedPrefixHeight(rows int) int {
+	e.Area.MoveToBegin()
+	rows = min(rows, e.Area.LineCount())
+	height := 0
+	for i := range rows {
+		height += e.Area.LineInfo().Height
+		if i+1 < rows {
+			e.Area.CursorEnd()
+			e.Area.CursorDown()
+		}
+	}
+	return height
+}
+
+// displayRune returns a printable, single-cell stand-in for a rune the
+// textarea sanitizer would drop or treat as a line break, and r otherwise.
+// C0 controls, including a bare CR, use the Unicode control pictures (␛, ␌,
+// ␍); DEL uses ␡; C1 controls and U+FFFD use ␦. Tab and LF are handled by
+// the caller.
+func displayRune(r rune) rune {
+	switch {
+	case r < 0x20:
+		return 0x2400 + r
+	case r == 0x7f:
+		return '␡'
+	case r == utf8.RuneError || unicode.IsControl(r):
+		return '␦'
+	}
+	return r
 }
 func (e *Editor) beginInsert() {
 	e.beginInsertFrom(e.snapshot())
@@ -224,10 +461,10 @@ func (e *Editor) Escape() {
 		if e.Flavor == "traditional" {
 			e.Mode = "COMMAND"
 		} else if e.Pos > e.lineStart(e.Pos) {
-			e.Pos--
+			e.Pos = e.stepBackward(e.Pos)
 		}
-	} else if e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" {
-		e.Mode = "NORMAL"
+	} else if e.inVisual() {
+		e.leaveVisual()
 	}
 	e.Prefix = ""
 	e.Count = 0
@@ -242,8 +479,10 @@ func (e *Editor) insert(s string) {
 		}
 		e.Selecting = false
 	}
+	e.Pos = e.clampPos(e.Pos)
 	r := []rune(s)
 	e.Text = append(append(append([]rune{}, e.Text[:e.Pos]...), r...), e.Text[e.Pos:]...)
+	e.rev++
 	e.Pos += len(r)
 	e.render()
 }
@@ -261,10 +500,9 @@ func (e *Editor) backspace() {
 		}
 		e.Selecting = false
 	}
+	e.Pos = e.clampPos(e.Pos)
 	if e.Pos > 0 {
-		e.Text = append(e.Text[:e.Pos-1], e.Text[e.Pos:]...)
-		e.Pos--
-		e.render()
+		e.deleteRange(e.stepBackward(e.Pos), e.Pos)
 	}
 }
 func (e *Editor) deleteRange(a, b int) {
@@ -279,27 +517,47 @@ func (e *Editor) deleteRange(a, b int) {
 		a, b = b, a
 	}
 	e.Text = append(e.Text[:a], e.Text[b:]...)
-	e.Pos = a
+	e.rev++
+	e.Pos = e.clampPos(a)
 	e.render()
 }
+
+// deleteOperatorRange also removes the preceding break when deleting whole
+// lines through an unterminated EOF. The register keeps the selected text.
+func (e *Editor) deleteOperatorRange(a, b int, linewise bool) {
+	if linewise && b == len(e.Text) && a > 0 && a < b && e.Text[b-1] != '\n' {
+		a = e.prevBreakStart(a)
+	}
+	e.deleteRange(a, b)
+	if linewise {
+		e.Pos = e.firstNonblank(e.lineStart(min(e.Pos, e.lastLine())))
+		e.render()
+	}
+}
+
 func (e *Editor) lineStart(p int) int {
+	p = e.boundPos(p)
 	for p > 0 && e.Text[p-1] != '\n' {
 		p--
 	}
 	return p
 }
 func (e *Editor) lineEnd(p int) int {
+	p = e.boundPos(p)
+	if e.isCRLFSecond(p) {
+		return p - 1
+	}
 	for p < len(e.Text) && e.Text[p] != '\n' {
 		p++
+	}
+	if p > 0 && p < len(e.Text) && e.Text[p-1] == '\r' {
+		p--
 	}
 	return p
 }
 func (e *Editor) nextLine(p int) int {
 	end := e.lineEnd(p)
-	if end >= len(e.Text) {
-		return len(e.Text)
-	}
-	return end + 1
+	return end + e.lineBreakLenAt(end)
 }
 func (e *Editor) prevLine(p int) int {
 	start := e.lineStart(p)
@@ -319,12 +577,20 @@ func wordClass(r rune) int {
 	}
 }
 
-func (e *Editor) nextWord(p int) int {
+// bigWordClass treats every non-blank run as one WORD, for W, B and E.
+func bigWordClass(r rune) int {
+	if unicode.IsSpace(r) {
+		return 0
+	}
+	return 1
+}
+
+func (e *Editor) nextWord(p int, class func(rune) int) int {
 	if p == len(e.Text) {
 		return p
 	}
-	kind := wordClass(e.Text[p])
-	for p < len(e.Text) && wordClass(e.Text[p]) == kind {
+	kind := class(e.Text[p])
+	for p < len(e.Text) && class(e.Text[p]) == kind {
 		p++
 	}
 	for p < len(e.Text) && unicode.IsSpace(e.Text[p]) {
@@ -333,7 +599,7 @@ func (e *Editor) nextWord(p int) int {
 	return p
 }
 
-func (e *Editor) prevWord(p int) int {
+func (e *Editor) prevWord(p int, class func(rune) int) int {
 	if p == 0 {
 		return 0
 	}
@@ -341,25 +607,128 @@ func (e *Editor) prevWord(p int) int {
 	for p > 0 && unicode.IsSpace(e.Text[p]) {
 		p--
 	}
-	kind := wordClass(e.Text[p])
-	for p > 0 && wordClass(e.Text[p-1]) == kind {
+	kind := class(e.Text[p])
+	for p > 0 && class(e.Text[p-1]) == kind {
 		p--
 	}
 	return p
 }
 
-func (e *Editor) endWord(p int) int {
+func (e *Editor) endWord(p int, class func(rune) int) int {
 	for p < len(e.Text) && unicode.IsSpace(e.Text[p]) {
 		p++
 	}
 	if p == len(e.Text) {
 		return p
 	}
-	kind := wordClass(e.Text[p])
-	for p+1 < len(e.Text) && wordClass(e.Text[p+1]) == kind {
+	kind := class(e.Text[p])
+	for p+1 < len(e.Text) && class(e.Text[p+1]) == kind {
 		p++
 	}
 	return p
+}
+
+// wordMotionClass returns the class function for a word motion key.
+func wordMotionClass(key string) func(rune) int {
+	if key == "W" || key == "B" || key == "E" {
+		return bigWordClass
+	}
+	return wordClass
+}
+
+func (e *Editor) emptyLine(p int) bool { return p >= len(e.Text) || e.lineEnd(p) == e.lineStart(p) }
+
+// paragraphForward implements }: the next empty line after the current
+// paragraph, or the end of the last line when no empty line follows.
+func (e *Editor) paragraphForward(pos int, operator bool) int {
+	l := e.lineStart(pos)
+	for l < len(e.Text) && e.emptyLine(l) {
+		l = e.nextLine(l)
+	}
+	for l < len(e.Text) && !e.emptyLine(l) {
+		l = e.nextLine(l)
+	}
+	if l < len(e.Text) {
+		return l
+	}
+	last := e.lastLine()
+	end := e.lineEnd(last)
+	if e.Flavor == "vim" && e.Mode != "INSERT" && !operator && end > last {
+		end--
+	}
+	return end
+}
+
+// paragraphBackward implements {: the empty line before the current
+// paragraph, or the start of the note.
+func (e *Editor) paragraphBackward(pos int) int {
+	l := e.lineStart(pos)
+	for l > 0 && e.emptyLine(l) {
+		l = e.prevLine(l)
+	}
+	for l > 0 && !e.emptyLine(l) {
+		l = e.prevLine(l)
+	}
+	return l
+}
+
+// findChar implements f, F, t and T within the cursor's line. kind is the
+// command letter, and repeat is set for ; and , so a repeated t or T skips
+// the character it stopped in front of. It reports false when the line has
+// fewer than count matches.
+func (e *Editor) findChar(kind byte, ch rune, count int, from int, repeat bool) (int, bool) {
+	start, end := e.lineStart(from), e.lineEnd(from)
+	forward := kind == 'f' || kind == 't'
+	step := 1
+	if !forward {
+		step = -1
+	}
+	p := from + step
+	if repeat && (kind == 't' || kind == 'T') {
+		p += step
+	}
+	for ; p >= start && p < end; p += step {
+		if e.Text[p] == ch {
+			count--
+			if count == 0 {
+				switch kind {
+				case 't':
+					return p - 1, true
+				case 'T':
+					return p + 1, true
+				}
+				return p, true
+			}
+		}
+	}
+	return from, false
+}
+
+// findMotion resolves "f"+char style motions and ; or , against the last one.
+// It returns the find kind, the target and whether the character was found.
+func (e *Editor) findMotion(motion string, count int, from int) (byte, int, bool) {
+	repeat := motion == ";" || motion == ","
+	if repeat {
+		if e.lastFind == "" {
+			return 0, from, false
+		}
+		last := e.lastFind
+		if motion == "," {
+			flip := map[byte]byte{'f': 'F', 'F': 'f', 't': 'T', 'T': 't'}
+			last = string(flip[last[0]]) + last[1:]
+		}
+		motion = last
+	}
+	if !isFindMotion(motion) {
+		return 0, from, false
+	}
+	ch, _ := utf8.DecodeRuneInString(motion[1:])
+	target, ok := e.findChar(motion[0], ch, max(1, count), from, repeat)
+	return motion[0], target, ok
+}
+
+func isFindMotion(motion string) bool {
+	return len(motion) > 1 && strings.ContainsRune("fFtT", rune(motion[0]))
 }
 
 func (e *Editor) firstNonblank(start int) int {
@@ -419,21 +788,37 @@ func (e *Editor) motion(key string, count int, operator bool) int {
 			pos--
 		}
 		return pos
+	case "_":
+		for i := 1; i < count && e.lineStart(pos) < last; i++ {
+			pos = e.nextLine(pos)
+		}
+		return e.firstNonblank(e.lineStart(pos))
+	case "|":
+		// Columns count characters; a tab is one column.
+		start, end := e.lineStart(pos), e.lineEnd(pos)
+		if vim && !operator && end > start {
+			end--
+		}
+		return min(start+count-1, end)
+	}
+	if isFindMotion(key) || key == ";" || key == "," {
+		_, target, _ := e.findMotion(key, count, pos)
+		return target
 	}
 	for i := 0; i < count; i++ {
 		before := pos
 		switch key {
 		case "h", "left":
 			if pos > 0 && (!vim || pos > e.lineStart(pos)) {
-				pos--
+				pos = e.stepBackward(pos)
 			}
 		case "l", "right":
 			if vim {
 				if end := e.lineEnd(pos); pos < end-1 || operator && pos < end {
-					pos++
+					pos = e.stepForward(pos)
 				}
 			} else if pos < len(e.Text) {
-				pos++
+				pos = e.stepForward(pos)
 			}
 		case "j", "down", "k", "up":
 			start := e.lineStart(pos)
@@ -451,15 +836,15 @@ func (e *Editor) motion(key string, count int, operator bool) int {
 				end--
 			}
 			pos = min(to+pos-start, end)
-		case "w":
-			pos = e.nextWord(pos)
+		case "w", "W":
+			pos = e.nextWord(pos, wordMotionClass(key))
 			if vim && !operator && pos == len(e.Text) {
 				pos = max(last, e.lineEnd(last)-1)
 			}
-		case "b":
-			pos = e.prevWord(pos)
-		case "e":
-			pos = e.endWord(min(pos+1, len(e.Text)))
+		case "b", "B":
+			pos = e.prevWord(pos, wordMotionClass(key))
+		case "e", "E":
+			pos = e.endWord(min(pos+1, len(e.Text)), wordMotionClass(key))
 			if vim && !operator && pos == len(e.Text) {
 				pos = max(last, e.lineEnd(last)-1)
 			}
@@ -467,6 +852,18 @@ func (e *Editor) motion(key string, count int, operator bool) int {
 			pos = e.lineStart(pos)
 		case "^":
 			pos = e.firstNonblank(e.lineStart(pos))
+		case "}":
+			pos = e.paragraphForward(pos, operator)
+		case "{":
+			pos = e.paragraphBackward(pos)
+		case "+", "enter":
+			if e.lineStart(pos) < last {
+				pos = e.firstNonblank(e.nextLine(pos))
+			}
+		case "-":
+			if start := e.lineStart(pos); start > 0 {
+				pos = e.firstNonblank(e.prevLine(start))
+			}
 		}
 		if pos == before {
 			break
@@ -497,11 +894,41 @@ func (e *Editor) RedoEdit() {
 	e.Undo = append(e.Undo, e.snapshot())
 	e.replaceText(s.Text, s.Pos)
 }
-func (e *Editor) operation(op, motion string, count int) {
-	before := e.snapshot()
-	a, b := e.Pos, e.Pos
-	linewise := motion == op || motion == "j" || motion == "k" || motion == "G"
-	if linewise {
+
+// lineStartAt returns the start of 1-based line n, or the last line.
+func (e *Editor) lineStartAt(n int) int {
+	last := e.lastLine()
+	pos := 0
+	for i := 1; i < n && pos < last; i++ {
+		pos = e.nextLine(pos)
+	}
+	return pos
+}
+
+// linesCovering widens [a, b) to whole lines. An exclusive end at the start
+// of a line leaves that line out, as Vim does for motions such as }.
+func (e *Editor) linesCovering(a, b int) (int, int) {
+	lastChar := a
+	if b > a {
+		lastChar = e.stepBackward(b)
+	}
+	return e.lineStart(a), e.nextLine(e.lineStart(lastChar))
+}
+
+// operatorRange returns the text an operator covers with motion. ok is false
+// for an unknown motion or a character search that found nothing.
+func (e *Editor) operatorRange(op, motion string, count int) (a, b int, linewise, ok bool) {
+	switch motion {
+	case "+", "enter":
+		motion = "j"
+	case "-":
+		motion = "k"
+	case "_":
+		motion = op
+	}
+	a, b = e.Pos, e.Pos
+	switch motion {
+	case op, "j", "k", "G", "gg":
 		a = e.lineStart(e.Pos)
 		switch motion {
 		case "k":
@@ -511,6 +938,9 @@ func (e *Editor) operation(op, motion string, count int) {
 			}
 		case "G":
 			b = len(e.Text)
+		case "gg":
+			target := e.lineStartAt(count)
+			a, b = min(a, target), e.nextLine(max(a, target))
 		default:
 			lines := count
 			if motion == "j" {
@@ -521,27 +951,52 @@ func (e *Editor) operation(op, motion string, count int) {
 				b = e.nextLine(b)
 			}
 		}
-	} else {
-		switch motion {
-		case "h", "l", "w", "b", "e", "0", "^", "$":
-			b = e.motion(motion, count, true)
-			if motion == "e" && b < len(e.Text) {
-				b++
+		return a, b, true, true
+	case "h", "l", "w", "W", "b", "B", "e", "E", "0", "^", "$", "{", "}", "|":
+		b = e.motion(motion, count, true)
+		if (motion == "e" || motion == "E") && b < len(e.Text) {
+			b++
+		}
+		if (motion == "w" || motion == "W") && a < len(e.Text) && !unicode.IsSpace(e.Text[a]) {
+			if count == 1 && op == "c" {
+				b = min(e.endWord(a, wordMotionClass(motion))+1, len(e.Text))
+			} else {
+				lastWord := e.motion(motion, count-1, true)
+				b = min(b, e.lineEnd(lastWord))
 			}
-			if motion == "w" && a < len(e.Text) && !unicode.IsSpace(e.Text[a]) {
-				if count == 1 && op == "c" {
-					b = min(e.endWord(a)+1, len(e.Text))
-				} else {
-					lastWord := e.motion("w", count-1, true)
-					b = min(b, e.lineEnd(lastWord))
-				}
-			}
-		default:
-			return
+		}
+	default:
+		kind, target, found := e.findMotion(motion, count, e.Pos)
+		if !found {
+			return 0, 0, false, false
+		}
+		b = target
+		if kind == 'f' || kind == 't' {
+			b = target + 1 // forward searches include the target
 		}
 	}
 	if a > b {
 		a, b = b, a
+	}
+	return a, b, false, true
+}
+
+func (e *Editor) operation(op, motion string, count int) {
+	before := e.snapshot()
+	a, b, linewise, ok := e.operatorRange(op, motion, count)
+	if !ok {
+		return
+	}
+	if op == ">" || op == "<" {
+		if !linewise {
+			a, b = e.linesCovering(a, b)
+		}
+		e.shiftLines(a, b, op == ">", 1)
+		e.Pos = e.firstNonblank(e.lineStart(a))
+		e.render()
+		e.pushUndo(before)
+		e.lastEdit, e.lastCount = op+motion, count
+		return
 	}
 	if a == b {
 		if op == "c" {
@@ -554,21 +1009,20 @@ func (e *Editor) operation(op, motion string, count int) {
 	e.Register = string(e.Text[a:b])
 	e.RegisterLine = linewise
 	if op == "d" || op == "c" {
-		if linewise && op == "d" && b == len(e.Text) && a > 0 && e.Text[b-1] != '\n' {
-			a--
-		}
-		e.deleteRange(a, b)
-		if linewise && op == "d" {
-			e.Pos = e.firstNonblank(e.lineStart(min(e.Pos, e.lastLine())))
-			e.render()
+		if op == "d" {
+			e.deleteOperatorRange(a, b, linewise)
+		} else {
+			e.deleteRange(a, b)
 		}
 		e.lastEdit = op + motion
 		e.lastCount = count
 		if op == "c" {
-			if e.RegisterLine && strings.HasSuffix(e.Register, "\n") {
-				e.insert("\n")
-				e.Pos = a
-				e.render()
+			if e.RegisterLine {
+				if suffix := trailingNewline(e.Register); suffix != "" {
+					e.insert(suffix)
+					e.Pos = a
+					e.render()
+				}
 			}
 			e.pendingChangeMotion = motion
 			e.pendingChangeCount = count
@@ -578,9 +1032,91 @@ func (e *Editor) operation(op, motion string, count int) {
 		}
 	}
 }
+
+// shiftWidth is one indent level for >, < and their Visual forms. Two spaces
+// nest a Markdown list item under "- ".
+const shiftWidth = "  "
+
+// shiftLines indents (right) or unindents each non-empty line in the
+// line-aligned range [a, b) by times levels. Unindenting removes a leading tab
+// or up to len(shiftWidth) spaces per level. It reports whether text changed.
+func (e *Editor) shiftLines(a, b int, right bool, times int) bool {
+	var out []rune
+	changed := false
+	for p := a; p < b && p < len(e.Text); {
+		start, end, next := p, e.lineEnd(p), e.nextLine(p)
+		line := e.Text[start:next]
+		switch {
+		case right && end > start:
+			out = append(out, []rune(strings.Repeat(shiftWidth, times))...)
+			changed = true
+		case !right:
+			cut := 0
+			for range times {
+				if cut < len(line) && line[cut] == '\t' {
+					cut++
+					continue
+				}
+				for n := 0; n < len(shiftWidth) && cut < len(line) && line[cut] == ' '; n++ {
+					cut++
+				}
+			}
+			line = line[cut:]
+			changed = changed || cut > 0
+		}
+		out = append(out, line...)
+		if next == p {
+			break
+		}
+		p = next
+	}
+	if !changed {
+		return false
+	}
+	b = min(b, len(e.Text))
+	e.Text = append(append(append([]rune{}, e.Text[:a]...), out...), e.Text[b:]...)
+	e.rev++
+	return true
+}
+
+// joinLines implements J: join count lines (at least two) at the cursor. Each
+// join removes the line break and the next line's indent and adds one space,
+// except after trailing whitespace, before ")" or with an empty line.
+func (e *Editor) joinLines(count int) bool {
+	changed := false
+	for i := 1; i < max(2, count); i++ {
+		end := e.lineEnd(e.Pos)
+		n := e.lineBreakLenAt(end)
+		if n == 0 || end+n >= len(e.Text) {
+			break // no following line; a final newline is not one
+		}
+		q := end + n
+		for q < len(e.Text) && (e.Text[q] == ' ' || e.Text[q] == '\t') {
+			q++
+		}
+		sep := " "
+		if end == e.lineStart(end) || e.Text[end-1] == ' ' || e.Text[end-1] == '\t' || q == e.lineEnd(q) || e.Text[q] == ')' {
+			sep = ""
+		}
+		e.Text = append(append(append([]rune{}, e.Text[:end]...), []rune(sep)...), e.Text[q:]...)
+		e.rev++
+		e.Pos = end
+		changed = true
+	}
+	if end := e.lineEnd(e.Pos); e.Pos == end && end > e.lineStart(end) {
+		e.Pos = e.stepBackward(end)
+	}
+	return changed
+}
+
 func (e *Editor) repeatSelectionRange(count int, linewise bool) (int, int) {
 	if !linewise {
-		return e.Pos, min(len(e.Text), e.Pos+count)
+		a := e.clampPos(e.Pos)
+		b := a
+		for i := 0; i < count && b < len(e.Text); i++ {
+			b = e.stepForward(b)
+		}
+		return a, b
 	}
 	a := e.lineStart(e.Pos)
 	b := a
@@ -590,7 +1126,7 @@ func (e *Editor) repeatSelectionRange(count int, linewise bool) (int, int) {
 	return a, b
 }
 func (e *Editor) handleNormal(k string) bool {
-	if e.Prefix != "r" && len(k) == 1 && (k[0] >= '1' && k[0] <= '9' || k[0] == '0' && e.Count > 0) {
+	if !e.AwaitingChar() && len(k) == 1 && (k[0] >= '1' && k[0] <= '9' || k[0] == '0' && e.Count > 0) {
 		e.Count = min(e.Count*10+int(k[0]-'0'), 1_000_000)
 		return false
 	}
@@ -604,19 +1140,64 @@ func (e *Editor) handleNormal(k string) bool {
 		prefix := e.Prefix
 		e.Prefix = ""
 		if prefix == "g" {
-			if k == "g" {
+			switch k {
+			case "g":
 				e.jumpLine(max(1, e.PendingCount))
+			case "v":
+				if !e.inVisual() {
+					e.reselectVisual()
+				}
 			}
 			e.PendingCount = 0
 			return false
 		}
-		if prefix == "d" || prefix == "c" || prefix == "y" {
-			e.operation(prefix, k, min(count*max(1, e.PendingCount), len(e.Text)+1))
+		if isOperator(prefix) {
+			total := min(count*max(1, e.PendingCount), len(e.Text)+1)
+			if k == "g" || k == "f" || k == "F" || k == "t" || k == "T" {
+				// gg and character searches take one more key.
+				e.Prefix, e.PendingCount = prefix+k, total
+				return false
+			}
+			e.operation(prefix, k, total)
 			e.PendingCount = 0
 			return true
 		}
+		if len(prefix) == 2 && isOperator(prefix[:1]) {
+			op, sub := prefix[:1], prefix[1:]
+			total := min(count*max(1, e.PendingCount), len(e.Text)+1)
+			e.PendingCount = 0
+			if sub == "g" {
+				if k == "g" {
+					e.operation(op, "gg", total)
+					return true
+				}
+				return false
+			}
+			if ch, ok := findKeyRune(k); ok {
+				e.lastFind = sub + string(ch)
+				e.operation(op, e.lastFind, total)
+				return true
+			}
+			return false
+		}
+		if prefix == "f" || prefix == "F" || prefix == "t" || prefix == "T" {
+			n := max(1, e.PendingCount)
+			e.PendingCount = 0
+			if ch, ok := findKeyRune(k); ok {
+				e.lastFind = prefix + string(ch)
+				e.move(e.lastFind, n)
+			}
+			return false
+		}
 		if prefix == "r" && k == "space" {
 			k = " "
+		}
+		if prefix == "r" && e.inVisual() {
+			e.PendingCount = 0
+			if replacement := []rune(k); len(replacement) == 1 {
+				return e.visualReplace(replacement[0])
+			}
+			return false
 		}
 		if replacement := []rune(k); prefix == "r" && len(replacement) == 1 {
 			end := e.Pos + max(1, e.PendingCount)
@@ -625,6 +1206,7 @@ func (e *Editor) handleNormal(k string) bool {
 				for pos := e.Pos; pos < end; pos++ {
 					e.Text[pos] = replacement[0]
 				}
+				e.rev++
 				e.Pos = end - 1
 				e.pushUndo(before)
 				e.lastEdit = "r" + k
@@ -635,50 +1217,43 @@ func (e *Editor) handleNormal(k string) bool {
 		e.PendingCount = 0
 		return false
 	}
-	if e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" {
-		if k == "y" || k == "d" || k == "c" {
-			a, b, _ := e.selectionRange()
-			linewise := e.Mode == "VISUAL_LINE"
-			length := b - a
-			if linewise {
-				length = 0
-				for p := a; p < b; p = e.nextLine(p) {
-					length++
-				}
-			}
-			e.Register = string(e.Text[a:b])
-			e.RegisterLine = linewise
-			before := e.snapshot()
-			e.Mode = "NORMAL"
-			if k != "y" {
-				e.deleteRange(a, b)
-				if k == "d" {
-					e.repeatChangeCount = length
-					e.repeatChangeLine = linewise
-					e.lastEdit = "visual-delete"
-					e.pushUndo(before)
-				}
-			}
-			if k == "c" {
-				if linewise {
-					e.insert("\n")
-					e.Pos = a
-				}
-				e.pendingChangeMotion = "visual"
-				e.pendingChangeCount = length
-				e.pendingChangeLine = linewise
-				e.beginInsertFrom(before)
-			}
-			e.render()
-			return k != "y"
+	if e.inVisual() {
+		if handled, changed := e.handleVisual(k, count); handled {
+			return changed
 		}
 	}
 	switch k {
-	case "g", "d", "c", "y":
+	case "g", "d", "c", "y", ">", "<", "f", "F", "t", "T":
 		e.Prefix = k
 		e.PendingCount = count
-	case "h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "0", "^", "$", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
+	case "h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "W", "B", "E", "0", "^", "$", "{", "}", "+", "-", "_", "|", "enter", ";", ",", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
 		e.move(k, count)
+	case "X":
+		e.operation("d", "h", count)
+	case "s":
+		e.operation("c", "l", count)
+	case "S":
+		e.operation("c", "c", count)
+	case "~":
+		if start, end := e.Pos, e.lineEnd(e.Pos); start < end {
+			before := e.snapshot()
+			stop := min(end, start+count)
+			e.applyCase("~", start, stop)
+			e.Pos = stop
+			if e.Pos == end && end > e.lineStart(end) {
+				e.Pos = e.stepBackward(end)
+			}
+			e.render()
+			e.pushUndo(before)
+			e.lastEdit, e.lastCount = "~", count
+		}
+	case "J":
+		before := e.snapshot()
+		if e.joinLines(count) {
+			e.pushUndo(before)
+			e.lastEdit, e.lastCount = "J", count
+		}
+		e.render()
 	case "G":
 		line := 0
 		if hadCount {
@@ -708,14 +1283,18 @@ func (e *Editor) handleNormal(k string) bool {
 		e.beginInsert()
 	case "o":
 		before := e.snapshot()
+		nl := e.newlineFor(e.Pos)
 		e.Pos = e.lineEnd(e.Pos)
-		e.insert("\n")
+		e.insert(nl)
 		e.beginInsertFrom(before)
 	case "O":
 		before := e.snapshot()
-		e.Pos = e.lineStart(e.Pos)
-		e.insert("\n")
-		e.Pos--
+		nl := e.newlineFor(e.Pos)
+		start := e.lineStart(e.Pos)
+		e.Pos = start
+		e.insert(nl)
+		e.Pos = start
+		e.render()
 		e.beginInsertFrom(before)
 	case "x":
 		before := e.snapshot()
@@ -736,18 +1315,26 @@ func (e *Editor) handleNormal(k string) bool {
 			text := e.Register
 			// Limit repeat counts to the maximum editor size.
 			count = min(count, max(1, maxEditable/len(text)))
+			nl := e.newlineFor(e.Pos)
+			prepended := false
 			if e.RegisterLine {
 				if k == "p" {
 					e.Pos = e.nextLine(e.Pos)
 				} else {
 					e.Pos = e.lineStart(e.Pos)
 				}
-				if !strings.HasSuffix(text, "\n") && (e.Pos < len(e.Text) || count > 1) {
-					text += "\n"
+				if !strings.HasSuffix(text, "\n") {
+					if e.Pos < len(e.Text) || e.Pos > 0 && e.Text[e.Pos-1] == '\n' {
+						text = strings.Repeat(text+nl, count)
+					} else if count > 1 {
+						text = strings.Repeat(text+nl, count-1) + text
+					}
+				} else {
+					text = strings.Repeat(text, count)
 				}
-				text = strings.Repeat(text, count)
 				if e.Pos == len(e.Text) && e.Pos > 0 && e.Text[e.Pos-1] != '\n' {
-					text = "\n" + text
+					text = nl + strings.TrimSuffix(text, trailingNewline(text))
+					prepended = true
 				}
 			} else {
 				if k == "p" && e.Pos < e.lineEnd(e.Pos) {
@@ -758,12 +1345,12 @@ func (e *Editor) handleNormal(k string) bool {
 			start := e.Pos
 			e.insert(text)
 			if e.RegisterLine {
-				if strings.HasPrefix(text, "\n") && start > 0 && e.Text[start-1] != '\n' {
-					start++
+				if prepended {
+					start += len([]rune(nl))
 				}
 				e.Pos = e.firstNonblank(start)
 			} else if e.Pos > start {
-				e.Pos--
+				e.Pos = e.stepBackward(e.Pos)
 			}
 			e.render()
 			e.pushUndo(before)
@@ -789,9 +1376,13 @@ func (e *Editor) handleNormal(k string) bool {
 				if motion == "visual" {
 					before := e.snapshot()
 					a, b := e.repeatSelectionRange(n, e.repeatChangeLine)
-					e.deleteRange(a, b)
+					suffix := ""
 					if e.repeatChangeLine {
-						e.insert("\n")
+						suffix = trailingNewline(string(e.Text[a:b]))
+					}
+					e.deleteRange(a, b)
+					if suffix != "" {
+						e.insert(suffix)
 						e.Pos = a
 					}
 					e.pendingChangeMotion = "visual"
@@ -802,29 +1393,56 @@ func (e *Editor) handleNormal(k string) bool {
 					e.operation("c", motion, n)
 				}
 				if e.Mode == "INSERT" || e.Mode == "ENTRY" {
-					e.insert(inserted)
+					e.insert(normalizeNewlines(inserted, e.newlineFor(e.Pos)))
 					e.Escape()
 				}
+			} else if op, ok := strings.CutPrefix(last, "visual-case:"); ok {
+				before := e.snapshot()
+				a, b := e.repeatSelectionRange(e.repeatChangeCount, e.repeatChangeLine)
+				e.applyCase(op, a, b)
+				e.Pos = a
+				e.render()
+				e.pushUndo(before)
+			} else if rep, ok := strings.CutPrefix(last, "visual-r:"); ok {
+				before := e.snapshot()
+				a, b := e.repeatSelectionRange(e.repeatChangeCount, e.repeatChangeLine)
+				e.applyReplace([]rune(rep)[0], a, b)
+				e.Pos = a
+				e.render()
+				e.pushUndo(before)
+			} else if op, ok := strings.CutPrefix(last, "visual-shift:"); ok {
+				before := e.snapshot()
+				a, b := e.repeatSelectionRange(e.repeatChangeCount, true)
+				e.shiftLines(a, b, op == ">", max(1, e.lastCount))
+				e.Pos = e.firstNonblank(a)
+				e.render()
+				e.pushUndo(before)
 			} else if last == "visual-delete" {
 				before := e.snapshot()
 				a, b := e.repeatSelectionRange(e.repeatChangeCount, e.repeatChangeLine)
 				if a < b {
 					e.Register = string(e.Text[a:b])
 					e.RegisterLine = e.repeatChangeLine
-					e.deleteRange(a, b)
+					e.deleteOperatorRange(a, b, e.repeatChangeLine)
 					e.pushUndo(before)
 				}
 			} else if strings.HasPrefix(last, "insert:") {
-				e.insertWithUndo(strings.TrimPrefix(last, "insert:"))
+				e.insertWithUndo(normalizeNewlines(strings.TrimPrefix(last, "insert:"), e.newlineFor(e.Pos)))
 			} else {
 				if !hadCount {
 					count = max(1, e.lastCount)
 				}
-				e.Count = count
-				if len(last) > 1 && strings.ContainsRune("dcyr", rune(last[0])) {
-					e.handleNormal(last[:1])
+				switch {
+				case len(last) > 1 && isOperator(last[:1]):
+					// Operators replay their recorded motion, which may be more than
+					// one key (gg, f, t) or a ; or , relative to the last search.
+					e.operation(last[:1], last[1:], min(count, len(e.Text)+1))
+				case len(last) > 1 && last[0] == 'r':
+					e.Count = count
+					e.handleNormal("r")
 					e.handleNormal(last[1:])
-				} else {
+				default:
+					e.Count = count
 					e.handleNormal(last)
 				}
 			}
@@ -832,6 +1450,388 @@ func (e *Editor) handleNormal(k string) bool {
 	}
 	return false
 }
+func (e *Editor) inVisual() bool { return e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" }
+
+func isOperator(k string) bool { return k == "d" || k == "c" || k == "y" || k == ">" || k == "<" }
+
+// AwaitingChar reports whether the next key is a literal character for r, f,
+// F, t or T (also after an operator), so the model must pass it through
+// instead of treating it as a command such as / or :.
+func (e *Editor) AwaitingChar() bool {
+	p := e.Prefix
+	if len(p) == 2 && isOperator(p[:1]) {
+		p = p[1:]
+	}
+	return p == "r" || p == "f" || p == "F" || p == "t" || p == "T"
+}
+
+// findKeyRune returns the character a key types after f, t or r.
+func findKeyRune(k string) (rune, bool) {
+	switch k {
+	case "space":
+		return ' ', true
+	case "tab":
+		return '\t', true
+	}
+	if r := []rune(k); len(r) == 1 {
+		return r[0], true
+	}
+	return 0, false
+}
+
+// lineCol returns p's 0-based line and column.
+func (e *Editor) lineCol(p int) (int, int) {
+	start := e.lineStart(p)
+	line := 0
+	for _, r := range e.Text[:start] {
+		if r == '\n' {
+			line++
+		}
+	}
+	return line, p - start
+}
+
+// posAt returns the position of line and column, clamped to the note.
+func (e *Editor) posAt(line, col int) int {
+	start := e.lineStartAt(line + 1)
+	end := e.lineEnd(start)
+	if end > start {
+		end = e.stepBackward(end)
+	}
+	return min(start+col, end)
+}
+
+// reselectVisual implements gv.
+func (e *Editor) reselectVisual() {
+	v := e.lastVisual
+	if !v.set {
+		return
+	}
+	e.VisualStart = e.posAt(v.startLine, v.startCol)
+	e.Pos = e.posAt(v.endLine, v.endCol)
+	e.Mode = v.mode
+	e.render()
+}
+
+// leaveVisual remembers the selection for gv and returns to the flavor's
+// command mode: Normal for Vim and Command for Traditional.
+func (e *Editor) leaveVisual() {
+	sl, sc := e.lineCol(e.clampPos(e.VisualStart))
+	el, ec := e.lineCol(e.clampPos(e.Pos))
+	e.lastVisual = visualMark{sl, sc, el, ec, e.Mode, true}
+	e.Mode = "NORMAL"
+	if e.Flavor == "traditional" {
+		e.Mode = "COMMAND"
+	}
+}
+
+// selectionLength counts a selection in the units that dot-repeat uses: lines
+// for a linewise selection, otherwise characters with a CRLF counted once.
+func (e *Editor) selectionLength(a, b int, linewise bool) int {
+	n := 0
+	step := e.stepForward
+	if linewise {
+		step = e.nextLine
+	}
+	for p := a; p < b; p = step(p) {
+		n++
+	}
+	return n
+}
+
+// handleVisual applies the Visual-mode meaning of k to the selection. Motions
+// and counts are not handled here, so they move the cursor as in Normal mode.
+// Any other key is ignored: before, Normal-mode commands such as u, x or p
+// edited the buffer with the selection still active, and its anchor then
+// pointed into the old text.
+func (e *Editor) handleVisual(k string, count int) (handled, changed bool) {
+	switch k {
+	case "x":
+		k = "d"
+	case "s":
+		k = "c"
+	case "X", "D":
+		e.Mode, k = "VISUAL_LINE", "d"
+	case "Y":
+		e.Mode, k = "VISUAL_LINE", "y"
+	case "C", "S", "R":
+		e.Mode, k = "VISUAL_LINE", "c"
+	}
+	switch k {
+	case "y", "d", "c":
+		return true, e.visualOperator(k)
+	case "u", "U", "~":
+		return true, e.visualCase(k)
+	case "p", "P":
+		return true, e.visualPut(k, count)
+	case "J":
+		a, b, _ := e.selectionRange()
+		a, b = e.linesCovering(a, b)
+		lines := e.selectionLength(a, b, true)
+		before := e.snapshot()
+		e.leaveVisual()
+		e.Pos = a
+		changed := e.joinLines(max(2, lines))
+		e.render()
+		e.pushUndo(before)
+		if changed {
+			e.lastEdit, e.lastCount = "J", max(2, lines)
+		}
+		return true, changed
+	case ">", "<":
+		a, b, _ := e.selectionRange()
+		a, b = e.linesCovering(a, b)
+		before := e.snapshot()
+		e.repeatChangeCount, e.repeatChangeLine = e.selectionLength(a, b, true), true
+		e.leaveVisual()
+		changed := e.shiftLines(a, b, k == ">", count)
+		e.Pos = e.firstNonblank(a)
+		e.render()
+		e.pushUndo(before)
+		e.lastEdit, e.lastCount = "visual-shift:"+k, count
+		return true, changed
+	case "r":
+		e.Prefix = k
+		return true, false
+	case "o", "O":
+		e.VisualStart, e.Pos = e.clampPos(e.Pos), e.clampPos(e.VisualStart)
+		e.render()
+		return true, false
+	case "v", "V":
+		mode := "VISUAL"
+		if k == "V" {
+			mode = "VISUAL_LINE"
+		}
+		if e.Mode == mode {
+			e.leaveVisual()
+		} else {
+			e.Mode = mode
+		}
+		e.render()
+		return true, false
+	case "g", "G", "h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "W", "B", "E", "0", "^", "$",
+		"{", "}", "+", "-", "_", "|", "enter", "f", "F", "t", "T", ";", ",", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
+		return false, false
+	}
+	return true, false
+}
+
+func (e *Editor) visualOperator(k string) bool {
+	a, b, _ := e.selectionRange()
+	linewise := e.Mode == "VISUAL_LINE"
+	length := e.selectionLength(a, b, linewise)
+	e.Register = string(e.Text[a:b])
+	e.RegisterLine = linewise
+	before := e.snapshot()
+	e.leaveVisual()
+	if k == "d" {
+		e.deleteOperatorRange(a, b, linewise)
+		e.repeatChangeCount = length
+		e.repeatChangeLine = linewise
+		e.lastEdit = "visual-delete"
+		e.pushUndo(before)
+	}
+	if k == "c" {
+		e.deleteRange(a, b)
+		if linewise {
+			if suffix := trailingNewline(e.Register); suffix != "" {
+				e.insert(suffix)
+				e.Pos = a
+			}
+		}
+		e.pendingChangeMotion = "visual"
+		e.pendingChangeCount = length
+		e.pendingChangeLine = linewise
+		e.beginInsertFrom(before)
+	}
+	e.render()
+	return k != "y"
+}
+
+// applyCase lowercases (u), uppercases (U) or toggles (~) the case of each
+// rune in [a, b). It reports whether any rune changed.
+func (e *Editor) applyCase(op string, a, b int) bool {
+	changed := false
+	for i := a; i < b && i < len(e.Text); i++ {
+		r := e.Text[i]
+		switch {
+		case op == "u":
+			r = unicode.ToLower(r)
+		case op == "U":
+			r = unicode.ToUpper(r)
+		case unicode.IsUpper(r):
+			r = unicode.ToLower(r)
+		case unicode.IsLower(r):
+			r = unicode.ToUpper(r)
+		}
+		if r != e.Text[i] {
+			e.Text[i] = r
+			changed = true
+		}
+	}
+	if changed {
+		e.rev++
+	}
+	return changed
+}
+
+// applyReplace replaces each rune in [a, b) with r, leaving line breaks
+// (LF and both runes of a CRLF) in place. It reports whether any rune changed.
+func (e *Editor) applyReplace(r rune, a, b int) bool {
+	changed := false
+	for i := a; i < b && i < len(e.Text); i++ {
+		if e.Text[i] == '\n' || e.isCRLF(i) {
+			continue
+		}
+		if e.Text[i] != r {
+			e.Text[i] = r
+			changed = true
+		}
+	}
+	if changed {
+		e.rev++
+	}
+	return changed
+}
+
+func (e *Editor) visualCase(op string) bool {
+	a, b, _ := e.selectionRange()
+	linewise := e.Mode == "VISUAL_LINE"
+	before := e.snapshot()
+	e.repeatChangeCount, e.repeatChangeLine = e.selectionLength(a, b, linewise), linewise
+	e.leaveVisual()
+	changed := e.applyCase(op, a, b)
+	e.Pos = a
+	e.render()
+	e.pushUndo(before)
+	e.lastEdit = "visual-case:" + op
+	return changed
+}
+
+func (e *Editor) visualReplace(r rune) bool {
+	a, b, _ := e.selectionRange()
+	linewise := e.Mode == "VISUAL_LINE"
+	before := e.snapshot()
+	e.repeatChangeCount, e.repeatChangeLine = e.selectionLength(a, b, linewise), linewise
+	e.leaveVisual()
+	changed := e.applyReplace(r, a, b)
+	e.Pos = a
+	e.render()
+	e.pushUndo(before)
+	e.lastEdit = "visual-r:" + string(r)
+	return changed
+}
+
+// visualPut replaces the selection with the register. A linewise register
+// pasted over a characterwise selection goes on its own lines, and
+// characterwise text pasted over whole lines becomes its own line, as in Vim.
+// p leaves the replaced text in the register; P keeps the register.
+func (e *Editor) visualPut(k string, count int) bool {
+	if e.Register == "" {
+		return false
+	}
+	a, b, _ := e.selectionRange()
+	linewise := e.Mode == "VISUAL_LINE"
+	before := e.snapshot()
+	reg, regLine := e.Register, e.RegisterLine
+	replaced := string(e.Text[a:b])
+	nl := e.newlineFor(a)
+	count = min(max(1, count), max(1, maxEditable/len(reg)))
+	e.leaveVisual()
+	e.deleteRange(a, b)
+	if regLine && trailingNewline(reg) == "" {
+		reg += nl
+	}
+	text := strings.Repeat(reg, count)
+	cursor := a
+	switch {
+	case regLine && linewise:
+		// Keep a missing final newline when the replaced lines ended the note.
+		if trailingNewline(replaced) == "" {
+			text = strings.TrimSuffix(text, trailingNewline(text))
+		}
+	case regLine:
+		text = nl + text
+		cursor = a + len([]rune(nl))
+	case linewise:
+		text += trailingNewline(replaced)
+	}
+	e.Pos = a
+	e.insert(text)
+	switch {
+	case regLine:
+		e.Pos = e.firstNonblank(cursor)
+	case linewise:
+		e.Pos = a
+	default:
+		e.Pos = e.stepBackward(e.Pos)
+	}
+	e.render()
+	e.pushUndo(before)
+	if k == "p" {
+		e.Register, e.RegisterLine = replaced, linewise
+	}
+	e.lastEdit = ""
+	return true
+}
+
+// insertDeleteStart returns where Insert-mode Ctrl+W (previous word) or
+// Ctrl+U (back to the indent, then to the line start) deletes from. At the
+// start of a line both delete the line break, joining it to the line above.
+func (e *Editor) insertDeleteStart(key string) int {
+	p := e.clampPos(e.Pos)
+	start := e.lineStart(p)
+	if p == start {
+		return e.stepBackward(p)
+	}
+	if key == "ctrl+u" {
+		if indent := e.firstNonblank(start); p > indent {
+			return indent
+		}
+		return start
+	}
+	for p > start && (e.Text[p-1] == ' ' || e.Text[p-1] == '\t') {
+		p--
+	}
+	if p > start {
+		kind := wordClass(e.Text[p-1])
+		for p > start && wordClass(e.Text[p-1]) == kind {
+			p--
+		}
+	}
+	return p
+}
+
+// SearchWord returns the keyword under or after the cursor on its line, as
+// Vim's * and # use it, with its start. Without a keyword it falls back to the
+// next run of other non-blank characters.
+func (e *Editor) SearchWord() (string, int) {
+	start, end := e.lineStart(e.Pos), e.lineEnd(e.Pos)
+	p := e.clampPos(e.Pos)
+	for p < end && wordClass(e.Text[p]) != 1 {
+		p++
+	}
+	class := 1
+	if p == end {
+		p = e.clampPos(e.Pos)
+		for p < end && unicode.IsSpace(e.Text[p]) {
+			p++
+		}
+		if p == end {
+			return "", e.Pos
+		}
+		class = wordClass(e.Text[p])
+	}
+	a, b := p, p
+	for a > start && wordClass(e.Text[a-1]) == class {
+		a--
+	}
+	for b < end && wordClass(e.Text[b]) == class {
+		b++
+	}
+	return string(e.Text[a:b]), a
+}
+
 func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 	key := keyName(k)
 	if key == "esc" {
@@ -866,7 +1866,7 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 			e.insert("\t")
 			return true
 		case "enter":
-			e.insert("\n")
+			e.insert(e.newlineFor(e.insertPos()))
 			return true
 		case "backspace":
 			e.backspace()
@@ -877,7 +1877,7 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 					e.deleteRange(a, b)
 				}
 			} else if e.Pos < len(e.Text) {
-				e.deleteRange(e.Pos, e.Pos+1)
+				e.deleteRange(e.Pos, e.stepForward(e.Pos))
 			}
 			return true
 		case "home":
@@ -885,6 +1885,13 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 			return false
 		case "end":
 			e.move("$", 1)
+			return false
+		}
+		if e.Flavor == "vim" && (key == "ctrl+w" || key == "ctrl+u") {
+			if a := e.insertDeleteStart(key); a < e.Pos {
+				e.deleteRange(a, e.Pos)
+				return true
+			}
 			return false
 		}
 		if e.Flavor == "traditional" {
@@ -910,7 +1917,7 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 			}
 		}
 		if len(k.Text) > 0 {
-			e.insert(k.Text)
+			e.Paste(k.Text)
 			return true
 		}
 		if key == "left" || key == "right" || key == "up" || key == "down" {
@@ -934,7 +1941,7 @@ func (e *Editor) SetFlavor(flavor string) {
 	}
 	pos := e.Pos
 	e.Escape()
-	e.Pos = pos
+	e.Pos = e.clampPos(pos)
 	e.Flavor = flavor
 	e.Mode = "NORMAL"
 	if flavor == "traditional" {

@@ -673,3 +673,96 @@ func TestConflictStopsAutomaticRetry(t *testing.T) {
 		t.Fatal("automatic retry started while conflict unresolved")
 	}
 }
+func TestTUICRLFEditPasteUndoAndSave(t *testing.T) {
+	m := modelFixture(t, "vim")
+	orig := "# CRLF Title\r\n\r\nBody line\r\n"
+	path := filepath.Join(m.Store.Repo, "crlf.md")
+	if err := os.WriteFile(path, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.open("crlf.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	// Reproduces the exact P0 scenario: open CRLF note, type A!, save.
+	press(m, 'a', "A", tea.ModShift)
+	press(m, '!', "!", 0)
+	press(m, tea.KeyEsc, "", 0)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# CRLF Title!\r\n\r\nBody line\r\n"; string(got) != want {
+		t.Fatalf("saved CRLF after A! = %q, want %q", got, want)
+	}
+	// Navigate to line 3, delete last rune with $ x, then paste multi-line text.
+	press(m, 'j', "j", 0)
+	press(m, 'j', "j", 0)
+	press(m, '$', "$", 0)
+	press(m, 'x', "x", 0)
+	press(m, 'a', "A", tea.ModShift)
+	m.Update(tea.PasteMsg{Content: "\nextra\rline"})
+	press(m, tea.KeyEsc, "", 0)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# CRLF Title!\r\n\r\nBody lin\r\nextra\r\nline\r\n"; string(got) != want {
+		t.Fatalf("saved CRLF after x and paste = %q, want %q", got, want)
+	}
+	// Undo all three edits and save back to the exact original bytes.
+	press(m, 'u', "u", 0)
+	press(m, 'u', "u", 0)
+	press(m, 'u', "u", 0)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != orig {
+		t.Fatalf("saved CRLF after undo = %q, want %q", got, orig)
+	}
+	// In-note search positions the cursor on the matching CRLF display row.
+	m.NoteSearch = "Body"
+	m.match(true)
+	if m.Editor.Area.Line() != 2 || m.Editor.Text[m.Editor.Pos] != 'B' {
+		t.Fatalf("CRLF in-note search landed on row %d rune %q", m.Editor.Area.Line(), m.Editor.Text[m.Editor.Pos])
+	}
+}
+func TestTUIMixedAndUnterminatedCRLFSave(t *testing.T) {
+	m := modelFixture(t, "vim")
+	orig := "# Mixed\r\nLF line\nCRLF tail"
+	path := filepath.Join(m.Store.Repo, "mixed.md")
+	if err := os.WriteFile(path, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.open("mixed.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	press(m, 'a', "A", tea.ModShift)
+	press(m, '!', "!", 0)
+	press(m, tea.KeyEsc, "", 0)
+	press(m, 'G', "G", 0)
+	press(m, 'a', "A", tea.ModShift)
+	press(m, '.', ".", 0)
+	press(m, tea.KeyEsc, "", 0)
+	if err := m.save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# Mixed!\r\nLF line\nCRLF tail."; string(got) != want {
+		t.Fatalf("saved mixed/unterminated note = %q, want %q", got, want)
+	}
+}

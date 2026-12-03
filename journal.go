@@ -11,16 +11,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/naterator/notes/internal/newline"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
 )
-
-func journalNewline(b []byte) string {
-	if bytes.Contains(b, []byte("\r\n")) {
-		return "\r\n"
-	}
-	return "\n"
-}
 
 // journalSection finds top-level Markdown headings. Offsets point to the
 // original bytes, so an append leaves unrelated Markdown intact.
@@ -150,7 +144,7 @@ func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, 
 	}
 	heading := "## " + strings.ToUpper(section[:1]) + section[1:]
 	err = s.Mutate(ctx, note.ID, func(b []byte) ([]byte, error) {
-		newline := journalNewline(b)
+		newline := newline.Detect(b)
 		var entry strings.Builder
 		entry.Grow(len(body) + len(tagList)*24 + 32)
 		entry.WriteString("- ")
