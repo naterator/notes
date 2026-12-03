@@ -12,6 +12,7 @@ import (
 )
 
 func TestSyncPinsPushRevisionWhenSameBranchCommitArrivesAfterMerge(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -78,6 +79,7 @@ func TestSyncPinsPushRevisionWhenSameBranchCommitArrivesAfterMerge(t *testing.T)
 }
 
 func TestSyncRejectsCommitArrivingImmediatelyAfterMerge(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {

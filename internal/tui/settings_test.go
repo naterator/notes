@@ -1,9 +1,12 @@
+//go:build !plan9
+
 package tui
 
 import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -166,7 +169,7 @@ func TestSettingsPreservesConfigSymlink(t *testing.T) {
 	}
 }
 func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
-	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo", "update.repository": "example/notes"}
+	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
 	for key, value := range values {
 		t.Run(key, func(t *testing.T) {
 			m := settingsFixture(t, "vim")
@@ -452,8 +455,8 @@ func TestSettingsCommandEntryAndBindingScopes(t *testing.T) {
 }
 
 func TestSettingsWriteFailureRetainsDraftAndRuntime(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permission checks are not reliable on this platform or as root")
 	}
 	m := settingsFixture(t, "vim")
 	settingsCmd(t, m, m.openSettings(false))

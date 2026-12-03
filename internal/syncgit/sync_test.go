@@ -166,6 +166,7 @@ func TestSyncRequiresDedicatedRepoOriginAndIdentity(t *testing.T) {
 	}
 }
 func TestEditDuringPushRemainsPending(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")

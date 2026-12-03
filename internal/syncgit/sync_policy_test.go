@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -54,6 +53,7 @@ func TestSyncSkipsApprovedUntrackedJunkButBlocksAttachments(t *testing.T) {
 }
 
 func TestSyncDoesNotCommitAfterStagedDiffDeadlineAndRetries(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -113,6 +113,7 @@ func TestSyncDoesNotCommitAfterStagedDiffDeadlineAndRetries(t *testing.T) {
 }
 
 func TestRunUsesContextDeadlineAndDoesNotReadTerminalInput(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	bin := t.TempDir()
 	probe := filepath.Join(bin, "git")
@@ -140,6 +141,7 @@ func TestRunUsesContextDeadlineAndDoesNotReadTerminalInput(t *testing.T) {
 }
 
 func TestRunKillsAHelperAfterGitLeaderExits(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	bin := t.TempDir()
 	probe := filepath.Join(bin, "git")
@@ -181,7 +183,7 @@ func TestRunKillsAHelperAfterGitLeaderExits(t *testing.T) {
 	}
 	killDeadline := time.Now().Add(time.Second)
 	for time.Now().Before(killDeadline) {
-		if err := syscall.Kill(pid, 0); err != nil {
+		if err := probeProcessAlive(pid); err != nil {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -196,14 +198,14 @@ func TestSnapshotPathsRejectsSymlinksAndFIFOsWithoutReadingThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(base, "target.md"), filepath.Join(base, "link.md")); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	if _, err := client.snapshotPaths([]string{"link.md"}); err == nil || !strings.Contains(err.Error(), "non-regular") {
 		t.Fatalf("symlink snapshot was accepted: %v", err)
 	}
 	fifo := filepath.Join(base, "pipe.md")
-	if err := syscall.Mkfifo(fifo, 0600); err != nil {
-		t.Fatal(err)
+	if err := makeSnapshotFIFO(fifo); err != nil {
+		t.Skipf("FIFOs unavailable: %v", err)
 	}
 	start := time.Now()
 	if _, err := client.snapshotPaths([]string{"pipe.md"}); err == nil || !strings.Contains(err.Error(), "non-regular") {

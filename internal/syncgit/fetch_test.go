@@ -51,6 +51,7 @@ func TestSyncCannotDeleteRemoteBranchFromUnbornHEAD(t *testing.T) {
 }
 
 func TestFetchPinsObjectAndFirstPushSetsUpstream(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	base := t.TempDir()
 	remote := filepath.Join(base, "origin.git")
@@ -94,6 +95,7 @@ func TestFetchPinsObjectAndFirstPushSetsUpstream(t *testing.T) {
 }
 
 func TestSyncPreservesDifferentBlobStagedAtSamePath(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	base := t.TempDir()
 	origin := filepath.Join(base, "origin.git")

@@ -15,7 +15,7 @@
 
 ## Install
 
-This downloads the latest binary for your Mac or Linux machine (amd64 or arm64).
+This downloads the latest binary for macOS or Linux on amd64 or arm64.
 
 ```sh
 curl -fLo notes "https://github.com/naterator/notes/releases/latest/download/notes-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
@@ -23,11 +23,19 @@ chmod +x notes
 sudo mv notes /usr/local/bin/
 ```
 
-The Linux release build now targets Ubuntu 22.04 or newer on amd64 and arm64. It uses `CGO_ENABLED=0`, so the binary has no system libc or dynamic-loader dependency. The release workflow runs each binary in an Ubuntu 22.04 container and checks Git sync and the HTTPS updater before upload. Git sync needs `git`, and HTTPS needs trusted CA certificates. This build policy takes effect with the first release after 1.1.2.
+The release workflow builds the following binaries. Choose `notes-OS-ARCH` or the matching archive. On Windows, extract `notes.exe` from the ZIP or rename the raw `.exe` to `notes.exe`. Each binary and archive has a SHA-256 sidecar. [Downloads](https://github.com/naterator/notes/releases/latest)
+
+| OS | Architectures |
+| --- | --- |
+| macOS, Windows, FreeBSD, NetBSD, OpenBSD | amd64, arm64 |
+| Linux | amd64, arm64, ARMv7 |
+| DragonFly BSD, illumos, Plan 9, Solaris | amd64 |
+
+The Linux binaries are static. The release workflow tests amd64 and arm64 on Ubuntu 22.04 with Git and trusted CA certificates installed. The Plan 9 build is CLI-only.
 
 ## Build from source
 
-You’ll need Git and Go 1.27.1 or newer.
+You’ll need Git and Go 1.27.4 or newer.
 
 ```sh
 git clone https://github.com/naterator/notes.git
@@ -136,8 +144,18 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 - Manual and automatic Git commands use `git.timeout` (30 seconds per command by default) and run without interactive prompts. Configure credentials in advance, for example with an SSH agent.
 - Sync leaves untracked `.DS_Store`, `Thumbs.db`, `desktop.ini`, Vim swap files (`.swp`, `.swo`, `.swn`), Emacs lock files (`.#name`), and backup files ending in `~` on disk. To keep an attachment locally, ignore it in Git. To share it, commit it yourself. Staged work, changed tracked attachments, and unresolved Git state still require your attention before sync.
 
-## Updates and license
+## Updates
 
-- `notes update --check` checks GitHub without changing the binary. `notes update` installs a newer release; a development build needs `--version X.Y.Z` (or `vX.Y.Z`) to install one explicitly.
-- Releases contain one binary per supported OS/architecture, named `notes-OS-ARCH`. Before it replaces your binary, the updater checks the download against the SHA-256 digest in GitHub’s asset metadata. That catches a corrupt download. You still need to trust the release account.
+`notes update --check` (or `--dry-run`) checks [naterator/notes releases](https://github.com/naterator/notes/releases) without changing the binary. `notes update` installs a newer release. A development build needs `--version X.Y.Z` (or `vX.Y.Z`) to install a specific release.
+
+Before replacing the binary, Notes checks the downloaded asset’s SHA-256 and verifies GitHub’s signed release attestation against the repository, tag, and asset. Older releases without an attestation can still be downloaded manually. Use the same account or permissions you used to install Notes.
+
+## Build and release checks
+
+Run `make ci` for the local checks. Run `bash scripts/build.sh` to build and package the release targets into `dist/`.
+
+Tag the commit that passed CI on `main` with a signed, annotated version tag. The draft workflow builds and checks the assets before attaching them to a GitHub release draft. Enable release immutability so GitHub signs the release and its assets. Publish the draft with Latest disabled, then mark it Latest once the published verification passes. [Draft workflow](.github/workflows/release.yml) · [Published verification](.github/workflows/release-verify.yml) · [GitHub’s release immutability settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
+
+## License
+
 - Source is BSD 3-Clause licensed; see [LICENSE](LICENSE). Color palettes: [Catppuccin](https://catppuccin.com/palette/), [Nord](https://www.nordtheme.com/docs/colors-and-palettes/), [Gruvbox](https://github.com/morhetz/gruvbox), and [Solarized](https://ethanschoonover.com/solarized/).

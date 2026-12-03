@@ -6,8 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -22,7 +22,10 @@ func TestListReturnsHealthyNotesAndScanIssues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Repo, "work", "bad.md"), []byte{0xff, 0xfe}, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(s.Repo, "work", "pipe.md"), 0600); err != nil {
+	if err := makeFIFO(filepath.Join(s.Repo, "work", "pipe.md")); err != nil {
+		if errors.Is(err, errFIFOUnsupported) {
+			t.Skip("FIFO tests are unavailable on this platform")
+		}
 		t.Fatal(err)
 	}
 
@@ -80,6 +83,9 @@ func TestListPropagatesCancellation(t *testing.T) {
 }
 
 func TestListRetainsSiblingsWhenSubdirectoryCannotBeRead(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permission checks are not reliable on this platform or as root")
+	}
 	s := fixture(t)
 	if err := os.MkdirAll(s.Repo, 0700); err != nil {
 		t.Fatal(err)

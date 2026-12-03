@@ -16,12 +16,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/naterator/notes/internal/category"
 	"github.com/naterator/notes/internal/repolock"
@@ -337,63 +334,41 @@ func (s *Store) openParent(rel, kind string) (*os.Root, string, error) {
 	return parent, parts[len(parts)-1], nil
 }
 
-func (s *Store) openParentFD(rel, kind string) (*os.File, string, error) {
+func (s *Store) openParentFD(rel, kind string) (*os.Root, string, error) {
 	return s.openParentFDWithCreate(rel, kind, false)
 }
 
-func (s *Store) openParentFDCreate(rel, kind string) (*os.File, string, error) {
+func (s *Store) openParentFDCreate(rel, kind string) (*os.Root, string, error) {
 	return s.openParentFDWithCreate(rel, kind, true)
 }
 
-func (s *Store) openParentFDWithCreate(rel, kind string, create bool) (*os.File, string, error) {
+func (s *Store) openParentFDWithCreate(rel, kind string, create bool) (*os.Root, string, error) {
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	if len(parts) == 0 || parts[len(parts)-1] == "" {
 		return nil, "", fmt.Errorf("invalid %s path: %s", kind, rel)
 	}
-	fd, err := unix.Open(s.Repo, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, "", err
-	}
-	parent := os.NewFile(uintptr(fd), s.Repo)
-	for _, part := range parts[:len(parts)-1] {
-		nextFD, err := unix.Openat(int(parent.Fd()), part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-		if errors.Is(err, unix.ENOENT) && create {
-			err = unix.Mkdirat(int(parent.Fd()), part, 0700)
-			if errors.Is(err, unix.EEXIST) {
-				err = nil
-			}
-			if err == nil {
-				nextFD, err = unix.Openat(int(parent.Fd()), part, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
-			}
-		}
-		if err != nil {
-			parent.Close()
+	if create {
+		if err := os.MkdirAll(filepath.Join(s.Repo, filepath.FromSlash(filepath.Dir(rel))), 0700); err != nil {
 			return nil, "", err
 		}
-		parent.Close()
-		parent = os.NewFile(uintptr(nextFD), part)
+	}
+	parent, _, err := s.openParent(rel, kind)
+	if err != nil {
+		return nil, "", err
 	}
 	return parent, parts[len(parts)-1], nil
 }
 
-func openAt(parent *os.File, name string, flags int, perm fs.FileMode) (*os.File, error) {
-	fd, err := unix.Openat(int(parent.Fd()), name, flags, uint32(perm.Perm()))
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), name), nil
+func openAt(parent *os.Root, name string, flags int, perm fs.FileMode) (*os.File, error) {
+	return parent.OpenFile(name, flags, perm.Perm())
 }
 
-func statAt(parent *os.File, name string) (unix.Stat_t, error) {
-	var stat unix.Stat_t
-	if err := unix.Fstatat(int(parent.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		return unix.Stat_t{}, err
-	}
-	return stat, nil
+func statAt(parent *os.Root, name string) (fs.FileInfo, error) {
+	return parent.Lstat(name)
 }
 
-func sameStat(a, b unix.Stat_t) bool {
-	return a.Dev == b.Dev && a.Ino == b.Ino && a.Mode&unix.S_IFMT == b.Mode&unix.S_IFMT
+func sameStat(a, b fs.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Mode().Type() == b.Mode().Type()
 }
 
 func readOpenedRegular(f *os.File, kind string) ([]byte, fs.FileInfo, error) {
@@ -416,31 +391,26 @@ func readRegularFile(f *os.File, kind string) ([]byte, fs.FileInfo, error) {
 	return body, fi, err
 }
 
-func openRegularAt(parent *os.File, name, kind string) (*os.File, unix.Stat_t, fs.FileInfo, error) {
-	f, err := openAt(parent, name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+func openRegularAt(parent *os.Root, name, kind string) (*os.File, fs.FileInfo, fs.FileInfo, error) {
+	f, err := openAt(parent, name, notebookReadFlags(), 0)
 	if err != nil {
-		return nil, unix.Stat_t{}, nil, err
+		return nil, nil, nil, err
 	}
-	var stat unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &stat); err != nil {
-		f.Close()
-		return nil, unix.Stat_t{}, nil, err
-	}
-	fi, err := f.Stat()
+	stat, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, unix.Stat_t{}, nil, err
+		return nil, nil, nil, err
 	}
-	if !fi.Mode().IsRegular() {
+	if !stat.Mode().IsRegular() {
 		f.Close()
-		return nil, unix.Stat_t{}, nil, fmt.Errorf("not a regular %s: %s", kind, name)
+		return nil, nil, nil, fmt.Errorf("not a regular %s: %s", kind, name)
 	}
-	return f, stat, fi, nil
+	return f, stat, stat, nil
 }
 
-func sourceReadChanged(f *os.File, expectedStat unix.Stat_t, expectedInfo fs.FileInfo, expected []byte) error {
-	var stat unix.Stat_t
-	if err := unix.Fstat(int(f.Fd()), &stat); err != nil {
+func sourceReadChanged(f *os.File, expectedStat, expectedInfo fs.FileInfo, expected []byte) error {
+	stat, err := f.Stat()
+	if err != nil {
 		return err
 	}
 	if !sameStat(expectedStat, stat) {
@@ -456,10 +426,10 @@ func sourceReadChanged(f *os.File, expectedStat unix.Stat_t, expectedInfo fs.Fil
 	return nil
 }
 
-func removeOwnedLink(parent *os.File, name string, expected unix.Stat_t) {
+func removeOwnedLink(parent *os.Root, name string, expected fs.FileInfo) {
 	stat, err := statAt(parent, name)
 	if err == nil && sameStat(expected, stat) {
-		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
+		_ = parent.Remove(name)
 	}
 }
 
@@ -474,7 +444,7 @@ func readNotebookLeaf(parent *os.Root, name, kind string) ([]byte, fs.FileInfo, 
 	if !fi.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("not a regular %s: %s", kind, name)
 	}
-	f, err := parent.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	f, err := parent.OpenFile(name, notebookReadFlags(), 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -665,7 +635,7 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 	}
 	var body []byte
 	if o.Template != "" {
-		f, openErr := os.OpenFile(o.Template, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		f, openErr := openExternalRead(o.Template)
 		if openErr != nil {
 			return Note{}, openErr
 		}
@@ -728,26 +698,26 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 		return Note{}, err
 	}
 	defer parent.Close()
-	f, err := openAt(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if errors.Is(err, unix.EEXIST) && o.Path == "" {
+	f, err := openAt(parent, name, notebookCreateFlags(), 0600)
+	if errors.Is(err, os.ErrExist) && o.Path == "" {
 		var suffix [3]byte
 		if _, e := rand.Read(suffix[:]); e != nil {
 			return Note{}, e
 		}
 		rel = strings.TrimSuffix(rel, ".md") + "-" + hex.EncodeToString(suffix[:]) + ".md"
 		name = filepath.Base(rel)
-		f, err = openAt(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+		f, err = openAt(parent, name, notebookCreateFlags(), 0600)
 	}
 	if err != nil {
 		return Note{}, err
 	}
 	if _, err = f.WriteString(content); err != nil {
 		_ = f.Close()
-		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
+		_ = parent.Remove(name)
 		return Note{}, err
 	}
 	if err = f.Close(); err != nil {
-		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
+		_ = parent.Remove(name)
 		return Note{}, err
 	}
 	return s.Read(context.WithoutCancel(ctx), rel)
@@ -937,7 +907,7 @@ func (s *Store) Move(ctx context.Context, src, dst string) (Note, error) {
 	if err != nil {
 		return Note{}, err
 	}
-	if sourceStat.Mode&unix.S_IFMT != unix.S_IFREG {
+	if !sourceStat.Mode().IsRegular() {
 		return Note{}, fmt.Errorf("not a regular source: %s", srcRel)
 	}
 	sourceFile, openedSourceStat, _, err := openRegularAt(srcParent, srcName, "source")
@@ -973,7 +943,7 @@ func (s *Store) Move(ctx context.Context, src, dst string) (Note, error) {
 	if err := sourceReadChanged(sourceFile, sourceStat, sourceInfo, content); err != nil {
 		return Note{}, err
 	}
-	if err = unix.Linkat(int(srcParent.Fd()), srcName, int(dstParent.Fd()), dstName, 0); err != nil {
+	if err = os.Link(filepath.Join(srcParent.Name(), srcName), filepath.Join(dstParent.Name(), dstName)); err != nil {
 		return Note{}, err
 	}
 	linkedStat, statErr := statAt(dstParent, dstName)
@@ -995,7 +965,7 @@ func (s *Store) Move(ctx context.Context, src, dst string) (Note, error) {
 		removeOwnedLink(dstParent, dstName, sourceStat)
 		return Note{}, err
 	}
-	if err = unix.Unlinkat(int(srcParent.Fd()), srcName, 0); err != nil {
+	if err = srcParent.Remove(srcName); err != nil {
 		removeOwnedLink(dstParent, dstName, sourceStat)
 		return Note{}, err
 	}

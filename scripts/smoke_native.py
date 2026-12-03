@@ -1,19 +1,25 @@
-"""Exercise a native binary end to end against a temporary Git remote and PTY."""
+"""Exercise a native binary against a temporary Git remote and, on Unix, a PTY."""
 
-import fcntl
+from __future__ import annotations
+
 import json
 import os
-import pty
 import re
-import select
-import signal
-import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
 from pathlib import Path
+
+HAS_PTY = os.name == "posix"
+
+if HAS_PTY:
+    import fcntl
+    import pty
+    import select
+    import signal
+    import struct
+    import termios
 
 SETTINGS_HOME = "Settings · Esc close".encode()
 
@@ -136,7 +142,7 @@ def main() -> int:
         base = Path(temp)
         config = base / "config.toml"
         editor = base / "editor.py"
-        editor.write_text('import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.write_text(p.read_text() + "\\nExternal editor #edited\\n")\n')
+        editor.write_text('import pathlib, sys\np = pathlib.Path(sys.argv[-1])\np.write_bytes(p.read_bytes() + b"\\nExternal editor #edited\\n")\n')
         config.write_text('editor = ' + json.dumps([sys.executable, str(editor)]) + '\n[git]\nauto_sync = false\n[tui]\neditor_mode = "vim"\n')
         repo = base / "repo"
         remote = base / "remote.git"
@@ -145,17 +151,28 @@ def main() -> int:
             env.pop(key, None)
         (base / "home").mkdir()
         env["HOME"] = str(base / "home")
+        env["USERPROFILE"] = str(base / "home")
         env["XDG_CONFIG_HOME"] = str(base / "config-home")
         env["XDG_STATE_HOME"] = str(base / "state")
         env["NO_COLOR"] = "1"
         env["TERM"] = "xterm-256color"
         env["GIT_CONFIG_NOSYSTEM"] = "1"
-        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        git_config = base / "git-config"
+        git_config.write_text("[core]\n\tautocrlf = false\n")
+        env["GIT_CONFIG_GLOBAL"] = str(git_config)
+
         def git(*args: str) -> bytes:
             return subprocess.run(["git", *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env).stdout
 
-        def notes(*args: str) -> bytes:
-            return subprocess.run([binary, "--config", str(config), "--repo", str(repo), *args], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env).stdout
+        def notes(*args: str, data: bytes | None = None) -> bytes:
+            return subprocess.run([binary, "--config", str(config), "--repo", str(repo), *args], input=data, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env).stdout
+
+        def check_sync(expected: bytes) -> None:
+            notes("sync")
+            if expected not in git("--git-dir", str(remote), "show", "main:smoke.md"):
+                raise RuntimeError("synced note did not reach origin")
+            if b"Completed action" not in git("--git-dir", str(remote), "show", "main:journal/2026/09/2026-09-28.md"):
+                raise RuntimeError("synced journal did not reach origin")
 
         pipe_repo = base / "pipe-repo"
         pipe_repo.mkdir()
@@ -181,20 +198,26 @@ def main() -> int:
         version = json.loads(subprocess.run([binary, "version", "--json"], check=True, stdout=subprocess.PIPE, env=env).stdout)
         if env.get("RELEASE_TAG") and version.get("version") != env["RELEASE_TAG"]:
             raise RuntimeError(f"binary version mismatch: {version!r}")
+        if env.get("RELEASE_COMMIT") and version.get("commit") != env["RELEASE_COMMIT"]:
+            raise RuntimeError(f"binary commit mismatch: {version!r}")
         notes("config", "render")
         path = Path(notes("new", "Smoke", "--path", "smoke.md", "--tag", "demo").decode().strip())
         if not path.is_file() or b"# Smoke" not in notes("show", "smoke.md"):
             raise RuntimeError("note creation or show failed")
         if notes("list") != (str(path) + "\n").encode():
             raise RuntimeError("piped list output changed")
-        listed = terminal_output([binary, "--config", str(config), "--repo", str(repo), "l"], env)
-        if listed != ("base: " + str(repo) + "/\nsmoke.md\n").encode():
-            raise RuntimeError(f"interactive list output: {listed!r}")
-        delete_path = Path(notes("new", "Delete check", "--path", "work/a spaced note.md").decode().strip())
-        listed = terminal_output([binary, "--config", str(config), "--repo", str(repo), "list", "--category", "work"], env)
-        if listed != ("base: " + str(repo) + "/\nwork/a spaced note.md\n").encode():
-            raise RuntimeError(f"nested interactive list output: {listed!r}")
-        notes("delete", listed.splitlines()[1].decode(), "--yes")
+        if HAS_PTY:
+            listed = terminal_output([binary, "--config", str(config), "--repo", str(repo), "l"], env)
+            if listed != ("base: " + str(repo) + "/\nsmoke.md\n").encode():
+                raise RuntimeError(f"interactive list output: {listed!r}")
+        relative_path = "work/a spaced note.md"
+        delete_path = Path(notes("new", "Delete check", "--path", relative_path).decode().strip())
+        if HAS_PTY:
+            listed = terminal_output([binary, "--config", str(config), "--repo", str(repo), "list", "--category", "work"], env)
+            if listed != ("base: " + str(repo) + "/\n" + relative_path + "\n").encode():
+                raise RuntimeError(f"nested interactive list output: {listed!r}")
+            relative_path = listed.splitlines()[1].decode()
+        notes("delete", relative_path, "--yes")
         if delete_path.exists():
             raise RuntimeError("delete did not accept the displayed relative note path")
         notes("journal", "add", "Completed action", "--date", "2026-09-28", "--section", "actions")
@@ -203,6 +226,18 @@ def main() -> int:
         notes("edit", "smoke.md")
         if b"External editor #edited" not in notes("show", "smoke.md"):
             raise RuntimeError("external editor change was not saved")
+        if not HAS_PTY:
+            markdown = b"# Portable smoke\n\nExact edit #work/project\n"
+            if notes("edit", "smoke.md", "--stdin", data=markdown) or notes("show", "smoke.md") != markdown:
+                raise RuntimeError("edit --stdin failed to replace exact Markdown")
+            if notes("list", "--tag-prefix", "work", "--relative") != b"smoke.md\n":
+                raise RuntimeError("hierarchical tag filter failed")
+            notes("config", "set", "theme", "nord")
+            if notes("config", "get", "theme").strip() != b"nord":
+                raise RuntimeError("saved settings did not round-trip")
+            check_sync(b"Exact edit #work/project")
+            print("native CLI and Git smoke passed")
+            return 0
         tui_config = base / "tui-config.toml"
         tui_config.write_text('[git]\nauto_sync = false\n[tui]\neditor_mode = "vim"\n')
         no_editor_env = env.copy()
@@ -228,20 +263,18 @@ def main() -> int:
         # Exercise normal-mode navigation through long, wrapped Markdown and
         # compare exact document bytes across the CLI and the editor.
         markdown = b"# Jump\n" + ((b"wrapped " * 35) + b"\n") * 34 + b"  BOTTOM\n"
-        replacement = subprocess.run(
-            [binary, "--config", str(config), "--repo", str(repo), "edit", "smoke.md", "--stdin"],
-            input=markdown, stdout=subprocess.PIPE, check=True, env=env,
-        )
-        if replacement.stdout or notes("show", "smoke.md") != markdown:
+        if notes("edit", "smoke.md", "--stdin", data=markdown) or notes("show", "smoke.md") != markdown:
             raise RuntimeError("edit --stdin failed to replace exact Markdown")
-        drive_tui(binary, config, repo, env, (
+        output = drive_tui(binary, config, repo, env, (
             (b"G", b"BOTTOM"), b"r", b"2", b"r", b"?", b"u", b"u",
-            b"A", b" reached", b"\x1b", b"g", b"g",
-            b"A", b" via TUI", b"\x1b", b"\x07", b"s", b"\x07", b"q",
+            (b"A", b"INSERT"), (b" reached", b"reached"), (b"\x1b", b"NORMAL"),
+            b"g", (b"g", b"# Jump"), (b"A", b"INSERT"), (b" via TUI", b"via TUI"),
+            (b"\x1b", b"NORMAL"), b"\x07", (b"s", b"Saved smoke.md"), b"\x07", b"q",
         ))
         saved = notes("show", "smoke.md")
         if saved != markdown.replace(b"# Jump", b"# Jump via TUI").replace(b"BOTTOM", b"BOTTOM reached"):
-            raise RuntimeError("G or gg edited the wrong logical line")
+            changed = [line for line in saved.splitlines() if line != b"wrapped " * 35]
+            raise RuntimeError(f"G or gg edited the wrong logical line: {changed[:8]!r}; tail: {output[-1200:]!r}")
         if notes("find", "BOTTOM reached", "--note", "smoke.md", "--matches", "--relative") != b"smoke.md:36:  BOTTOM reached\n":
             raise RuntimeError("single-note search did not read back the TUI edit")
         if notes("list", "--untagged", "--relative") != b"smoke.md\n":
@@ -315,11 +348,9 @@ def main() -> int:
         for theme in themes:
             notes("config", "set", "theme", theme)
             drive_tui(binary, config, repo, color_env, (b"\x07", b"q"))
-        notes("sync")
-        if b"via TUI" not in git("--git-dir", str(remote), "show", "main:smoke.md") or b"traditional" not in git("--git-dir", str(remote), "show", "main:smoke.md"):
-            raise RuntimeError("synced note did not reach origin")
-        if b"Completed action" not in git("--git-dir", str(remote), "show", "main:journal/2026/09/2026-09-28.md"):
-            raise RuntimeError("synced journal did not reach origin")
+        check_sync(b"via TUI")
+        if b"traditional" not in git("--git-dir", str(remote), "show", "main:smoke.md"):
+            raise RuntimeError("traditional TUI edit did not reach origin")
     print("native end-to-end smoke passed")
     return 0
 

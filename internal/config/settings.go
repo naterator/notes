@@ -30,7 +30,6 @@ func Settings() []Setting {
 		{"git.max_interval", "Maximum sync interval", "Git sync", "Positive duration, for example 5m", "duration", "Next automatic due check", nil},
 		{"git.timeout", "Git timeout", "Git sync", "Positive duration, for example 30s", "duration", "Next Git operation", nil},
 		{"repo", "Notes repository", "Advanced", "Path; relative paths resolve beside this config file. No notes are moved", "path", "Next launch; active repository stays open", nil},
-		{"update.repository", "Update repository", "Advanced", "GitHub owner/repo, e.g. naterator/notes", "string", "Next notes update invocation", nil},
 	}
 }
 

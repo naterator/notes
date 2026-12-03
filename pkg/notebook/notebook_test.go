@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -46,7 +47,10 @@ func TestNonRegularMarkdownFailsBeforeReading(t *testing.T) {
 	if err := os.MkdirAll(s.Repo, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(s.Repo, "pipe.md"), 0600); err != nil {
+	if err := makeFIFO(filepath.Join(s.Repo, "pipe.md")); err != nil {
+		if errors.Is(err, errFIFOUnsupported) {
+			t.Skip("FIFO tests are unavailable on this platform")
+		}
 		t.Fatal(err)
 	}
 	if _, err := s.Read(context.Background(), "pipe.md"); err == nil || !strings.Contains(err.Error(), "not a regular note") {
@@ -135,8 +139,8 @@ func TestDeleteRejectsExternalChange(t *testing.T) {
 	}
 }
 func TestSaveFailurePreservesOriginal(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can write through read-only directory permissions")
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("directory permission checks are not reliable on this platform or as root")
 	}
 	s := fixture(t)
 	n, err := s.Create(context.Background(), NewOptions{Title: "Original", Path: "original.md"})

@@ -9,8 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func TestCreateUsesDestinationCategoryTemplate(t *testing.T) {
@@ -293,7 +291,7 @@ func TestPinnedParentSurvivesPathReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err := openAt(parent, name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	f, err := openAt(parent, name, os.O_RDONLY, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

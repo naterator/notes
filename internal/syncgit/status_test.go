@@ -72,6 +72,7 @@ func TestStatusReportsLocalFactsWhenSyncIsBlocked(t *testing.T) {
 }
 
 func TestStatusPropagatesPerCommandDeadline(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")
@@ -140,7 +141,7 @@ func TestSyncReceiptsUseCanonicalRepositoryIdentity(t *testing.T) {
 	}
 	alias := filepath.Join(base, "a-alias")
 	if err := os.Symlink(a.Store.Repo, alias); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	aliasClient := Client{Store: notebook.New(alias, state), Timeout: a.Timeout}
 	aliasStatus, err := aliasClient.Status(context.Background())
@@ -160,6 +161,7 @@ func TestSyncReceiptsUseCanonicalRepositoryIdentity(t *testing.T) {
 }
 
 func TestSyncCommitOnlyPreservesIndependentIndexChange(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -216,6 +218,7 @@ func TestSyncCommitOnlyPreservesIndependentIndexChange(t *testing.T) {
 }
 
 func TestSyncLeavesSameNoteEditPendingAcrossCommit(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	realGit, err := exec.LookPath("git")
 	if err != nil {

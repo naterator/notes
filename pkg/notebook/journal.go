@@ -11,8 +11,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/naterator/notes/internal/newline"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
@@ -104,8 +102,8 @@ func (s *Store) EnsureJournal(ctx context.Context, date, tz string, now time.Tim
 		return Note{}, err
 	}
 	defer parent.Close()
-	f, err := openAt(parent, name, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if errors.Is(err, unix.EEXIST) {
+	f, err := openAt(parent, name, notebookCreateFlags(), 0600)
+	if errors.Is(err, os.ErrExist) {
 		return s.Read(ctx, rel)
 	}
 	if err != nil {
@@ -114,11 +112,11 @@ func (s *Store) EnsureJournal(ctx context.Context, date, tz string, now time.Tim
 	body := "# " + date + "\n\nTags: #journal\n\n## Activities\n\n## Actions\n\n## Notes\n\n"
 	if _, err = f.WriteString(body); err != nil {
 		_ = f.Close()
-		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
+		_ = parent.Remove(name)
 		return Note{}, err
 	}
 	if err = f.Close(); err != nil {
-		_ = unix.Unlinkat(int(parent.Fd()), name, 0)
+		_ = parent.Remove(name)
 		return Note{}, err
 	}
 	return s.Read(context.WithoutCancel(ctx), rel)

@@ -1,6 +1,7 @@
 package syncgit
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 )
 
 func TestSyncAllowsWritesDuringDelayedFetchAndPush(t *testing.T) {
+	skipPOSIXShell(t)
 	gitIsolation(t)
 	base := t.TempDir()
 	remote := filepath.Join(base, "remote.git")
@@ -31,34 +33,53 @@ func TestSyncAllowsWritesDuringDelayedFetchAndPush(t *testing.T) {
 	}
 
 	marker := filepath.Join(base, "ssh.log")
+	fetchGate := filepath.Join(base, "release-fetch")
+	pushGate := filepath.Join(base, "release-push")
 	ssh := filepath.Join(base, "delayed-ssh")
-	if err := os.WriteFile(ssh, []byte("#!/bin/sh\ncommand=\nfor arg do\ncase \"$arg\" in\ngit-upload-pack*|git-receive-pack*) command=\"$arg\";;\nesac\ndone\nprintf '%s\\n' \"$command\" >> \"$NOTES_SSH_MARKER\"\nif [ -z \"$command\" ]; then exit 1; fi\nsleep 1\nexec sh -c \"$command\"\n"), 0700); err != nil {
+	script := `#!/bin/sh
+for arg do
+  case "$arg" in
+    git-upload-pack*) gate=$NOTES_SSH_FETCH_GATE ;;
+    git-receive-pack*) gate=$NOTES_SSH_PUSH_GATE ;;
+    *) continue ;;
+  esac
+  printf '%s\n' "$arg" >> "$NOTES_SSH_MARKER"
+  while [ ! -f "$gate" ]; do sleep 0.02; done
+  exec sh -c "$arg"
+done
+exit 1
+`
+	if err := os.WriteFile(ssh, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("NOTES_SSH_MARKER", marker)
+	t.Setenv("NOTES_SSH_FETCH_GATE", fetchGate)
+	t.Setenv("NOTES_SSH_PUSH_GATE", pushGate)
 	t.Setenv("GIT_SSH_COMMAND", ssh)
 	git(t, "-C", c.Store.Repo, "remote", "set-url", "origin", "ssh://notes"+remote)
+	c.Timeout = 30 * time.Second
 
 	firstDone := make(chan error, 1)
 	go func() { firstDone <- c.Sync(t.Context(), "", true) }()
-	waitForSSHCommand(t, marker, "git-upload-pack", 1)
-	start := time.Now()
-	note, err := c.Store.Read(t.Context(), "one.md")
+	waitForSSHCommand(t, marker, "git-upload-pack", firstDone)
+	fetchWrite, cancelFetchWrite := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelFetchWrite()
+	note, err := c.Store.Read(fetchWrite, "one.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Store.Save(t.Context(), note.ID, note.Revision(), []byte("# changed once\n")); err != nil {
+	if err := c.Store.Save(fetchWrite, note.ID, note.Revision(), []byte("# changed once\n")); err != nil {
 		t.Fatalf("save during delayed fetch: %v", err)
 	}
-	note, err = c.Store.Read(t.Context(), "one.md")
+	note, err = c.Store.Read(fetchWrite, "one.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Store.Save(t.Context(), note.ID, note.Revision(), []byte("# changed twice\n")); err != nil {
+	if err := c.Store.Save(fetchWrite, note.ID, note.Revision(), []byte("# changed twice\n")); err != nil {
 		t.Fatalf("second save during delayed fetch: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 700*time.Millisecond {
-		t.Fatalf("note saves waited for remote fetch: %s", elapsed)
+	if err := os.WriteFile(fetchGate, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
 	if err := <-firstDone; err == nil || !strings.Contains(err.Error(), "note files changed during remote check") {
 		t.Fatalf("fetch race did not preserve local edits: %v", err)
@@ -66,33 +87,18 @@ func TestSyncAllowsWritesDuringDelayedFetchAndPush(t *testing.T) {
 
 	secondDone := make(chan error, 1)
 	go func() { secondDone <- c.Sync(t.Context(), "", true) }()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		data, _ := os.ReadFile(marker)
-		if strings.Count(string(data), "git-receive-pack") >= 1 {
-			break
-		}
-		select {
-		case err := <-secondDone:
-			t.Fatalf("retry ended before push: %v (log %q)", err, data)
-		default:
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if data, _ := os.ReadFile(marker); strings.Count(string(data), "git-receive-pack") < 1 {
-		select {
-		case err := <-secondDone:
-			t.Fatalf("retry ended before push: %v (log %q)", err, data)
-		default:
-			t.Fatalf("timed out waiting for git-receive-pack (log %q)", data)
-		}
-	}
-	note, err = c.Store.Read(t.Context(), "one.md")
+	waitForSSHCommand(t, marker, "git-receive-pack", secondDone)
+	pushWrite, cancelPushWrite := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelPushWrite()
+	note, err = c.Store.Read(pushWrite, "one.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Store.Save(t.Context(), note.ID, note.Revision(), []byte("# changed during push\n")); err != nil {
+	if err := c.Store.Save(pushWrite, note.ID, note.Revision(), []byte("# changed during push\n")); err != nil {
 		t.Fatalf("save during delayed push: %v", err)
+	}
+	if err := os.WriteFile(pushGate, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
 	if err := <-secondDone; err == nil || !strings.Contains(err.Error(), "push succeeded but new local edits remain pending") {
 		t.Fatalf("push race did not preserve local edits: %v", err)
@@ -109,16 +115,23 @@ func TestSyncAllowsWritesDuringDelayedFetchAndPush(t *testing.T) {
 	}
 }
 
-func waitForSSHCommand(t *testing.T, marker, command string, count int) {
+func waitForSSHCommand(t *testing.T, marker, command string, done <-chan error) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
 		data, _ := os.ReadFile(marker)
-		if strings.Count(string(data), command) >= count {
+		if strings.Contains(string(data), command) {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case err := <-done:
+			t.Fatalf("sync ended before %s: %v (log %q)", command, err, data)
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s (log %q)", command, data)
+		case <-poll.C:
+		}
 	}
-	data, _ := os.ReadFile(marker)
-	t.Fatalf("timed out waiting for %s (log %q)", command, data)
 }

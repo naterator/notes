@@ -1,4 +1,4 @@
-//go:build !race
+//go:build !plan9 && !race
 
 package tui
 

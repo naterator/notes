@@ -228,28 +228,25 @@ func (a *App) miscCommands() {
 		}
 		return tui.Run(cmd.Context(), c, s, start, a.In, a.Out)
 	}})
-	var check bool
+	var check, dryRun bool
 	var releaseVersion string
 	u := &cobra.Command{Use: "update", Short: "Check and install GitHub releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if !check && Version == "dev" && releaseVersion == "" {
+		checkOnly := check || dryRun
+		if !checkOnly && releaseVersion == "" && !update.ValidVersion(Version) {
 			return usage("development binary requires --version for replacement")
 		}
 		if cmd.Flags().Changed("version") && !update.ValidVersion(releaseVersion) {
 			return usage("--version must be MAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH")
 		}
-		c, e := a.config()
-		if e != nil {
-			return e
-		}
 		client := update.Client{}
-		result, release, e := client.Check(cmd.Context(), c.Update.Repository, Version, releaseVersion)
+		result, release, e := client.Check(cmd.Context(), Version, releaseVersion)
 		if e != nil {
 			return e
 		}
 		if _, e = fmt.Fprintf(a.Out, "current: %s\nlatest: %s\navailable: %t\n", termtext.Line(result.Current), termtext.Line(result.Latest), result.Available); e != nil {
 			return e
 		}
-		if check || !result.Available {
+		if checkOnly || !result.Available {
 			return nil
 		}
 
@@ -260,6 +257,7 @@ func (a *App) miscCommands() {
 		return e
 	}}
 	u.Flags().BoolVar(&check, "check", false, "check without replacing binary")
+	u.Flags().BoolVar(&dryRun, "dry-run", false, "alias for --check")
 	u.Flags().StringVar(&releaseVersion, "version", "", "install one release tag")
 	a.Root.AddCommand(u)
 }

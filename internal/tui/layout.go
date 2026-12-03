@@ -1,3 +1,5 @@
+//go:build !plan9
+
 package tui
 
 // Two columns approximate the visual width of one terminal row.

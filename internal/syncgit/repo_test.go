@@ -106,7 +106,7 @@ func TestCheckRepoAcceptsGitWorktreeMarkerAndSymlinkedPath(t *testing.T) {
 	git(t, "-C", actual, "worktree", "add", "-b", "notes-worktree", worktree)
 	alias := filepath.Join(base, "alias")
 	if err := os.Symlink(worktree, alias); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	client := Client{Store: notebook.New(alias, filepath.Join(base, "state"))}
 	if err := client.CheckRepo(t.Context()); err != nil {

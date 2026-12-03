@@ -81,15 +81,25 @@ func TestDevelopmentUpdateCheck(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"tag_name":"1.2.3"}`))}, nil
 	})
 	cfg := filepath.Join(t.TempDir(), "config.toml")
-	for _, args := range [][]string{{"update"}, {"update", "--check", "--version", "bad"}} {
-		out, err := run(t, "", append([]string{"--config", cfg}, args...)...)
-		if ExitCode(err) != 2 || out != "" || requests != 0 {
-			t.Fatalf("invalid update: exit %d, %d requests, stdout %q", ExitCode(err), requests, out)
+	if err := os.WriteFile(cfg, []byte("[broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	originalVersion := Version
+	t.Cleanup(func() { Version = originalVersion })
+	for _, version := range []string{"dev", "dev-abc123"} {
+		Version = version
+		for _, args := range [][]string{{"update"}, {"update", "--check", "--version", "bad"}} {
+			out, err := run(t, "", append([]string{"--config", cfg}, args...)...)
+			if ExitCode(err) != 2 || out != "" || requests != 0 {
+				t.Fatalf("invalid update: exit %d, %d requests, stdout %q", ExitCode(err), requests, out)
+			}
 		}
 	}
-	var stdout bytes.Buffer
-	err := New(strings.NewReader(""), &stdout, io.Discard).Execute(context.Background(), []string{"--config", cfg, "update", "--check"})
-	if err != nil || requests != 1 || !strings.Contains(stdout.String(), "latest: 1.2.3") {
-		t.Fatalf("check: %v, %d requests, stdout %q", err, requests, stdout.String())
+	for i, flag := range []string{"--check", "--dry-run"} {
+		var stdout bytes.Buffer
+		err := New(strings.NewReader(""), &stdout, io.Discard).Execute(context.Background(), []string{"--config", cfg, "update", flag})
+		if err != nil || requests != i+1 || !strings.Contains(stdout.String(), "latest: 1.2.3") {
+			t.Fatalf("%s: %v, %d requests, stdout %q", flag, err, requests, stdout.String())
+		}
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/naterator/notes/internal/repolock"
@@ -212,27 +211,11 @@ func (g Client) runEnv(ctx context.Context, overrides map[string]string, _ bool,
 	ctx, cancel = context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", g.Store.Repo}, args...)...)
-	// Kill the whole process group on cancellation. Git may leave an SSH or
-	// credential helper holding the output pipes after its own process exits.
-	// Without a process group those descendants can outlive the configured
-	// deadline and keep the TUI command waiting.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		pid := cmd.Process.Pid
-		err := syscall.Kill(-pid, syscall.SIGTERM)
-		// Give Git's lockfile cleanup and signal handlers a short grace
-		// period, then terminate any helper that ignored the cancellation.
-		time.AfterFunc(250*time.Millisecond, func() {
-			// The session leader may have exited while a helper still owns
-			// stdout or stderr. A negative PID addresses the whole process
-			// group even after its leader has gone away.
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
-		})
-		return err
-	}
+	// Platform helpers cancel Git and, where supported, its process group.
+	// Git may leave an SSH or credential helper holding output pipes after
+	// its own process exits, so WaitDelay bounds any descendants that remain.
+	configureGitCommand(cmd)
+	cmd.Cancel = func() error { return cancelGitCommand(cmd) }
 	cmd.WaitDelay = 500 * time.Millisecond
 	// Every Git operation is noninteractive. In particular, helpers called by
 	// the TUI must never consume terminal input while they are running in a
@@ -557,10 +540,10 @@ func (g Client) snapshotPaths(paths []string) (map[string][32]byte, error) {
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("non-regular note %q blocks sync", path)
 		}
-		// O_NOFOLLOW prevents a replacement symlink from escaping the
-		// notebook. O_NONBLOCK makes a replacement FIFO fail closed instead of
-		// waiting for a writer while the store lock is held.
-		f, err := os.OpenFile(fullPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		// Platform-specific opening preserves the Unix no-follow/non-blocking
+		// behavior and performs a post-open identity check where those flags
+		// are unavailable.
+		f, err := openSnapshotFile(fullPath, info)
 		if errors.Is(err, os.ErrNotExist) {
 			result[path] = [32]byte{}
 			continue

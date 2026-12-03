@@ -1,14 +1,11 @@
 package repolock
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
-	"time"
 )
 
 // ID returns a short stable identifier for a repository. Symlink aliases of
@@ -41,40 +38,3 @@ func Path(stateDir, repo, prefix string) (string, error) {
 }
 
 // Acquire obtains an advisory repository lock while honoring cancellation.
-func Acquire(ctx context.Context, path string) (func(), error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-	if err != nil {
-		return nil, err
-	}
-	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			if err = ctx.Err(); err == nil {
-				return func() {
-					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-					_ = f.Close()
-				}, nil
-			}
-			_ = f.Close()
-			return nil, err
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			_ = f.Close()
-			return nil, err
-		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			_ = f.Close()
-			return nil, ctx.Err()
-		case <-timer.C:
-		}
-	}
-}

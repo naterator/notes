@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -113,13 +114,8 @@ func TestUnsetMissingKeyDoesNotCreateConfig(t *testing.T) {
 		t.Fatal("malformed TOML accepted")
 	}
 }
-func TestRepositoryAndEditorModeValidation(t *testing.T) {
+func TestEditorModeAndTimezoneValidation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	for _, value := range []string{"owner/repo\nmore", "owner/repo%2fextra", "owner//repo"} {
-		if err := Set(path, "update.repository", value); err == nil {
-			t.Fatalf("invalid release coordinates accepted: %q", value)
-		}
-	}
 	if err := Set(path, "tui.editor_mode", "unsupported"); err == nil {
 		t.Fatal("unknown TUI editor mode accepted")
 	}
@@ -128,5 +124,54 @@ func TestRepositoryAndEditorModeValidation(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("invalid settings created a config file: %v", err)
+	}
+}
+
+func TestLegacyUpdateRepository(t *testing.T) {
+	for name, legacy := range map[string]string{
+		"table":      "[update]\nrepository = \"example/fork\"\n",
+		"quoted key": "\"update.repository\" = \"example/fork\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			testLegacyUpdateRepository(t, legacy)
+		})
+	}
+}
+
+func testLegacyUpdateRepository(t *testing.T, legacy string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.toml")
+	oldConfig := "theme = \"nord\"\n" + legacy
+	if err := os.WriteFile(path, []byte(oldConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := Inspect(path, nil)
+	if err != nil || snapshot.Effective.Theme != "nord" {
+		t.Fatalf("inspect legacy config: %+v, %v", snapshot.Effective, err)
+	}
+	const key = "update.repository"
+	if _, ok := snapshot.Stored[key]; ok {
+		t.Fatal("deprecated setting appeared in the settings catalogue")
+	}
+	if _, err := Get(snapshot.Effective, key); err == nil {
+		t.Fatal("deprecated setting is still readable")
+	}
+	if err := Set(path, key, "example/fork"); err == nil {
+		t.Fatal("deprecated setting is still writable")
+	}
+	before, err := os.ReadFile(path)
+	if err != nil || string(before) != oldConfig {
+		t.Fatalf("reading or rejecting a setting modified the config: %s, %v", before, err)
+	}
+	if err := Set(path, "color", "never"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(after), "repository") || strings.Contains(string(after), "[update]") {
+		t.Fatalf("unexpected migrated config: %s, %v", after, err)
+	}
+	snapshot, err = Inspect(path, nil)
+	if err != nil || snapshot.Effective.Theme != "nord" || snapshot.Effective.Color != "never" {
+		t.Fatalf("migrating the config changed another setting: %+v, %v", snapshot.Effective, err)
 	}
 }

@@ -1,3 +1,5 @@
+//go:build aix || darwin || dragonfly || freebsd || illumos || linux || netbsd || openbsd || solaris
+
 package config
 
 import (
@@ -6,9 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/naterator/notes/internal/repolock"
 )
 
 func TestChangePreservesRelativeAndAbsoluteConfigSymlinks(t *testing.T) {
@@ -65,15 +68,11 @@ func TestChangeContextHonorsConfigLockCancellation(t *testing.T) {
 	if err := Set(path, "theme", "nord"); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, ".config.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	release, err := repolock.Acquire(t.Context(), filepath.Join(dir, ".config.lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	defer release()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	err = SetContext(ctx, path, "theme", "gruvbox-dark")

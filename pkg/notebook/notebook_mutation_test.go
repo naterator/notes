@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -151,7 +150,10 @@ func TestMutationRejectsNonRegularTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(s.Repo, "pipe.md")
-	if err := syscall.Mkfifo(path, 0600); err != nil {
+	if err := makeFIFO(path); err != nil {
+		if errors.Is(err, errFIFOUnsupported) {
+			t.Skip("FIFO tests are unavailable on this platform")
+		}
 		t.Fatal(err)
 	}
 	if err := s.Save(context.Background(), "pipe.md", [32]byte{}, []byte("replacement")); err == nil || !strings.Contains(err.Error(), "not a regular note") {
@@ -188,7 +190,10 @@ func TestImplicitTemplatesStayInsideNotebookAndAreRegular(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.Repo, ".template.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Mkfifo(filepath.Join(s.Repo, ".template.md"), 0600); err != nil {
+	if err := makeFIFO(filepath.Join(s.Repo, ".template.md")); err != nil {
+		if errors.Is(err, errFIFOUnsupported) {
+			t.Skip("FIFO tests are unavailable on this platform")
+		}
 		t.Fatal(err)
 	}
 	if _, err := s.Create(context.Background(), NewOptions{Title: "Pipe"}); err == nil || !strings.Contains(err.Error(), "not a regular template") {

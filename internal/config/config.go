@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +26,6 @@ type Config struct {
 	Journal         Journal    `toml:"journal" json:"journal"`
 	Git             Git        `toml:"git" json:"git"`
 	TUI             TUI        `toml:"tui" json:"tui"`
-	Update          Update     `toml:"update" json:"update"`
 	Path            string     `toml:"-" json:"-"`
 	StateDir        string     `toml:"-" json:"-"`
 	Launch          []Override `toml:"-" json:"-"`
@@ -51,11 +49,6 @@ type TUI struct {
 	AutosaveDelay string `toml:"autosave_delay" json:"autosave_delay"`
 	EditorMode    string `toml:"editor_mode" json:"editor_mode"`
 }
-type Update struct {
-	Repository string `toml:"repository" json:"repository"`
-}
-
-var githubRepository = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 func xdg(name, fallback string) string {
 	v := os.Getenv(name)
@@ -97,7 +90,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI: TUI{AutosaveDelay: "1s", EditorMode: "ask"}, Update: Update{Repository: "naterator/notes"},
+		TUI:  TUI{AutosaveDelay: "1s", EditorMode: "ask"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -200,11 +193,6 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("invalid tui.editor_mode %q", str)
 		}
 		c.TUI.EditorMode = str
-	case "update.repository":
-		if !githubRepository.MatchString(str) {
-			return fmt.Errorf("invalid GitHub repository %q", str)
-		}
-		c.Update.Repository = str
 	default:
 		return fmt.Errorf("unknown key %q", k)
 	}
@@ -321,8 +309,6 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.AutosaveDelay
 	case "tui.editor_mode":
 		return c.TUI.EditorMode
-	case "update.repository":
-		return c.Update.Repository
 	}
 	return nil
 }
@@ -337,6 +323,14 @@ func readRaw(path string) (map[string]any, error) {
 	var m map[string]any
 	if err = toml.Unmarshal(b, &m); err != nil {
 		return nil, err
+	}
+	// Older config files can still contain the release source setting.
+	delete(m, "update.repository")
+	if update, ok := m["update"].(map[string]any); ok {
+		delete(update, "repository")
+		if len(update) == 0 {
+			delete(m, "update")
+		}
 	}
 	return m, nil
 }

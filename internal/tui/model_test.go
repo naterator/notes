@@ -1,3 +1,5 @@
+//go:build !plan9
+
 package tui
 
 import (
@@ -390,7 +392,8 @@ func TestSaveFailureOffersRecoveryExit(t *testing.T) {
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
 	}
-	m.Editor.replaceText(strings.Repeat("x", maxEditable+1), maxEditable+1)
+	m.Editor.Text = []rune(strings.Repeat("x", maxEditable+1))
+	m.Editor.Pos = len(m.Editor.Text)
 	m.Dirty = true
 	if e := m.save(); e == nil || m.Overlay != "save-error" {
 		t.Fatalf("oversize save did not open recovery overlay: %v %q", e, m.Overlay)

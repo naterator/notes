@@ -25,7 +25,7 @@ func TestSettingCoverageAndThemeRoundTrips(t *testing.T) {
 		}
 		seen[d.Key] = true
 	}
-	if len(seen) != len(flat) || len(seen) != 12 {
+	if len(seen) != len(flat) || len(seen) != 11 {
 		t.Fatal("incomplete settings coverage")
 	}
 	for _, name := range theme.Names() {
@@ -100,7 +100,7 @@ func TestInspectionAndConditionalChanges(t *testing.T) {
 }
 func TestSettingValidationAtomicityAndNoMaterializedDefaults(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
-	values := map[string]string{"editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "false", "git.max_interval": "7m", "git.timeout": "5s", "tui.autosave_delay": "500ms", "tui.editor_mode": "traditional", "repo": "~/notes-test", "update.repository": "example/notes"}
+	values := map[string]string{"editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "false", "git.max_interval": "7m", "git.timeout": "5s", "tui.autosave_delay": "500ms", "tui.editor_mode": "traditional", "repo": "~/notes-test"}
 	for key, value := range values {
 		if err := Set(path, key, value); err != nil {
 			t.Fatalf("%s: %v", key, err)
@@ -114,7 +114,7 @@ func TestSettingValidationAtomicityAndNoMaterializedDefaults(t *testing.T) {
 		t.Fatal("saved defaults unexpectedly")
 	}
 	before, _ := os.ReadFile(path)
-	for key, value := range map[string]string{"editor": `[""]`, "default_category": "../escape", "journal.timezone": "invalid/zone", "git.max_interval": "0s", "git.timeout": "-1s", "tui.autosave_delay": "soon", "tui.editor_mode": "emacs", "repo": "", "update.repository": "https://example.invalid/notes"} {
+	for key, value := range map[string]string{"editor": `[""]`, "default_category": "../escape", "journal.timezone": "invalid/zone", "git.max_interval": "0s", "git.timeout": "-1s", "tui.autosave_delay": "soon", "tui.editor_mode": "emacs", "repo": ""} {
 		if err = Set(path, key, value); err == nil {
 			t.Fatalf("%s accepted invalid value", key)
 		}

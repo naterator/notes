@@ -1,5 +1,12 @@
 /notes
+/notes.exe
 /notes-smoke
 /stage/
 /dist/
+/bin/
+/notes-cover
+/cover.out
+/.cover/
+/coverage/
+/coverage-summary.txt
 __pycache__/

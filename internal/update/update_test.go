@@ -6,11 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -42,20 +44,20 @@ func TestCheckAndVerifiedReplacement(t *testing.T) {
 	}
 	downloadDir := t.TempDir()
 	t.Setenv("TMPDIR", downloadDir)
-	c := Client{HTTP: server.Client(), APIBase: server.URL, Executable: target, OS: "darwin", Arch: "arm64"}
-	result, release, err := c.Check(context.Background(), "naterator/notes", "v1.0.0", "")
+	c := Client{HTTP: server.Client(), APIBase: server.URL, Executable: target, OS: "darwin", Arch: "arm64", VerifyAsset: func(context.Context, Release, Asset, string) error { return nil }}
+	result, release, err := c.Check(context.Background(), "v1.0.0", "")
 	if err != nil || !result.Available {
 		t.Fatalf("check: %+v %v", result, err)
 	}
-	unchanged, _, err := c.Check(context.Background(), "naterator/notes", "v1.1.0", "")
+	unchanged, _, err := c.Check(context.Background(), "v1.1.0", "")
 	if err != nil || unchanged.Available {
 		t.Fatalf("same release should not update: %+v %v", unchanged, err)
 	}
-	selected, _, err := c.Check(context.Background(), "naterator/notes", "v2.0.0", "v1.1.0")
+	selected, _, err := c.Check(context.Background(), "v2.0.0", "v1.1.0")
 	if err != nil || !selected.Available {
 		t.Fatalf("explicit release was not selected: %+v %v", selected, err)
 	}
-	if _, _, err = c.Check(context.Background(), "naterator/notes", "v1.0.0", "../bad"); err == nil {
+	if _, _, err = c.Check(context.Background(), "v1.0.0", "../bad"); err == nil {
 		t.Fatal("invalid requested tag accepted")
 	}
 	bad = true
@@ -67,6 +69,15 @@ func TestCheckAndVerifiedReplacement(t *testing.T) {
 		t.Fatal("replacement occurred before verification")
 	}
 	bad = false
+	rejected := c
+	verifyErr := errors.New("untrusted release attestation")
+	rejected.VerifyAsset = func(context.Context, Release, Asset, string) error { return verifyErr }
+	if err = rejected.Install(context.Background(), release); !errors.Is(err, verifyErr) {
+		t.Fatalf("install error = %v, want attestation rejection", err)
+	}
+	if kept, err := os.ReadFile(target); err != nil || string(kept) != "original" {
+		t.Fatalf("attestation rejection changed installed executable: %q, %v", kept, err)
+	}
 	if err = c.Install(context.Background(), release); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +94,12 @@ func TestCheckAndVerifiedReplacement(t *testing.T) {
 			t.Fatalf("download staging directory was not removed: %s", entry.Name())
 		}
 	}
-	if os.Geteuid() != 0 {
+	for _, entry := range mustReadDir(t, filepath.Dir(target)) {
+		if strings.HasPrefix(entry.Name(), ".notes-update-") {
+			t.Fatalf("executable staging directory was not removed: %s", entry.Name())
+		}
+	}
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
 		lockedDir := filepath.Join(t.TempDir(), "read-only")
 		if err := os.Mkdir(lockedDir, 0700); err != nil {
 			t.Fatal(err)
@@ -116,6 +132,24 @@ func TestCheckAndVerifiedReplacement(t *testing.T) {
 	}
 }
 
+func TestInstallRejectsMutableReleaseBeforeDownload(t *testing.T) {
+	immutable := false
+	release := Release{Tag: "1.1.3", Immutable: &immutable}
+	err := (Client{}).Install(context.Background(), release)
+	if err == nil || !strings.Contains(err.Error(), "release \"1.1.3\" is mutable") {
+		t.Fatalf("install error = %v, want manual download guidance for a mutable release", err)
+	}
+}
+
+func mustReadDir(t *testing.T, path string) []os.DirEntry {
+	t.Helper()
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
 func TestUnprefixedReleaseTag(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/repos/naterator/notes/releases/latest" && r.URL.Path != "/repos/naterator/notes/releases/tags/1.0.0" {
@@ -127,16 +161,16 @@ func TestUnprefixedReleaseTag(t *testing.T) {
 	defer server.Close()
 	client := Client{HTTP: server.Client(), APIBase: server.URL}
 	for _, current := range []string{"1.0.0", "v1.0.0"} {
-		result, _, err := client.Check(context.Background(), "naterator/notes", current, "")
+		result, _, err := client.Check(context.Background(), current, "")
 		if err != nil || result.Available {
 			t.Fatalf("same release %q should not update: %+v %v", current, result, err)
 		}
 	}
-	result, release, err := client.Check(context.Background(), "naterator/notes", "v0.9.0", "1.0.0")
+	result, release, err := client.Check(context.Background(), "v0.9.0", "1.0.0")
 	if err != nil || !result.Available || release.Tag != "1.0.0" {
 		t.Fatalf("unprefixed release was not selected: %+v %+v %v", result, release, err)
 	}
-	result, release, err = client.Check(context.Background(), "naterator/notes", "v0.9.0", "v1.0.0")
+	result, release, err = client.Check(context.Background(), "v0.9.0", "v1.0.0")
 	if err != nil || !result.Available || release.Tag != "1.0.0" {
 		t.Fatalf("prefixed spelling did not fall back to the published tag: %+v %+v %v", result, release, err)
 	}
@@ -165,7 +199,7 @@ func TestExplicitReleaseRejectsWrongTag(t *testing.T) {
 	}))
 	defer server.Close()
 	client := Client{HTTP: server.Client(), APIBase: server.URL}
-	if _, _, err := client.Check(context.Background(), "naterator/notes", "1.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "instead of requested") {
+	if _, _, err := client.Check(context.Background(), "1.0.0", "1.0.0"); err == nil || !strings.Contains(err.Error(), "instead of requested") {
 		t.Fatalf("wrong explicit tag was accepted: %v", err)
 	}
 }
@@ -180,10 +214,10 @@ func TestReleaseErrorsAndUnsupportedTarget(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
 	c := Client{HTTP: server.Client(), APIBase: server.URL, OS: "darwin", Arch: "arm64"}
-	if _, _, err := c.Check(context.Background(), "naterator/notes", "v1.0.0", ""); err == nil || !strings.Contains(err.Error(), "404") {
+	if _, _, err := c.Check(context.Background(), "v1.0.0", ""); err == nil || !strings.Contains(err.Error(), "404") {
 		t.Fatalf("HTTP failure was not reported: %v", err)
 	}
-	c.OS = "windows"
+	c.OS = "aix"
 	if err := c.Install(context.Background(), Release{Tag: "v1.0.0"}); err == nil || !strings.Contains(err.Error(), "unsupported platform") {
 		t.Fatalf("unsupported platform was accepted: %v", err)
 	}
@@ -204,7 +238,7 @@ func TestBinaryDownloadIsBoundedOnDisk(t *testing.T) {
 	defer server.Close()
 	path := filepath.Join(t.TempDir(), "notes-linux-amd64")
 	client := Client{HTTP: server.Client()}
-	if err := client.downloadFile(context.Background(), server.URL, path); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := client.downloadAsset(context.Background(), server.URL, path); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("unbounded binary download: %v", err)
 	}
 	info, err := os.Stat(path)

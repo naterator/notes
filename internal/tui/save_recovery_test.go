@@ -1,3 +1,5 @@
+//go:build !plan9
+
 package tui
 
 import (
@@ -81,7 +83,10 @@ func dirtySaveModel(t *testing.T, content string) *Model {
 		t.Fatal(err)
 	}
 	m.focus("editor")
-	m.Editor.replaceText(content, len([]rune(content)))
+	// Save and recovery read the buffer directly. Rendering the oversized
+	// fixture would spend most of the race run wrapping a 2 MiB line.
+	m.Editor.Text = []rune(content)
+	m.Editor.Pos = len(m.Editor.Text)
 	m.Dirty = true
 	m.LastEdit = time.Now().Add(-time.Hour)
 	m.Config.TUI.AutosaveDelay = "1s"
