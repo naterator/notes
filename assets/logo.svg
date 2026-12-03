@@ -1,9 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="156" height="48" viewBox="0 0 156 48" role="img" aria-labelledby="title desc">
   <title id="title">notes</title>
-  <desc id="desc">A folded note with a hash mark on a dark square.</desc>
-  <rect x="4" y="4" width="120" height="120" rx="27" fill="#1e1e2e" stroke="#45475a" stroke-width="4"/>
-  <rect x="27" y="27" width="64" height="76" rx="8" transform="rotate(-8 59 65)" fill="#585b70"/>
-  <path d="M42 20h44l17 17v64a9 9 0 0 1-9 9H42a9 9 0 0 1-9-9V29a9 9 0 0 1 9-9Z" fill="#f5e0dc" stroke="#cba6f7" stroke-width="3" stroke-linejoin="round"/>
-  <path d="M86 20v13a4 4 0 0 0 4 4h13" fill="#fab387" stroke="#cba6f7" stroke-width="3" stroke-linejoin="round"/>
-  <path d="m59 47-7 42m24-42-7 42M45 61h38M42 77h38" transform="translate(6 -3)" fill="none" stroke="#45475a" stroke-width="6" stroke-linecap="round"/>
+  <desc id="desc">A lavender pixel wordmark with a tiny spiral notebook forming the o.</desc>
+  <rect x="1" y="1" width="154" height="46" rx="8" fill="#211f32" stroke="#54516d" stroke-width="2"/>
+  <g transform="translate(12 7) scale(3)" shape-rendering="crispEdges" fill="#d4c2ff">
+    <!-- n -->
+    <path d="M0 3h2v1h1V3h2v1h1v1h1v5H5V6H4V5H3v1H2v4H0z"/>
+    <!-- o: notebook cover, folded corner, and two binding rings -->
+    <path fill-rule="evenodd" d="M10 3h5v1h1v1h1v1h1v3h-1v1h-6V9h-1z M12 5v3h4V6h-2V5z"/>
+    <path fill="#fab387" d="M14 3h1v1h1v1h1v1h-3z"/>
+    <path fill="#89dcca" d="M9 5h2v1H9z M9 7h2v1H9z"/>
+    <!-- t -->
+    <path d="M22 1h2v2h2v2h-2v3h2v2h-3V9h-1V5h-2V3h2z"/>
+    <!-- e -->
+    <path fill-rule="evenodd" d="M29 3h5v1h1v3h-5v1h5v1h-1v1h-5V9h-1V4h1z M30 5v1h3V5z"/>
+    <!-- s -->
+    <path d="M38 3h6v2h-5v1h4v1h1v2h-1v1h-6V8h5V7h-4V6h-1V4h1z"/>
+  </g>
 </svg>

@@ -1,6 +1,4 @@
-<img src="assets/logo.svg" alt="notes logo" width="64" height="64">
-
-# notes
+# <img src="assets/logo.svg" alt="notes" width="364">
 
 [![CI](https://github.com/naterator/notes/actions/workflows/ci.yml/badge.svg)](https://github.com/naterator/notes/actions/workflows/ci.yml) [![Latest release](https://img.shields.io/github/v/release/naterator/notes?label=release&color=cba6f7)](https://github.com/naterator/notes/releases/latest)
 
