@@ -36,6 +36,7 @@ type Editor struct {
 	displayCache        string
 	displayCacheRev     uint64
 	displayCacheSet     bool
+	markdown            *markdownPreview
 	rev                 uint64
 	Prefix              string
 	Count               int
@@ -490,12 +491,8 @@ func selectionCell(area textarea.Model, lines []string, rowLimit, row, col int) 
 	}) - 1 - top
 	p := area.PositionAt(0, y)
 	line := []rune(lines[row])
-	// PositionAt counts cell widths one rune at a time. Use the same units
-	// here so a wide character or joined emoji does not shift the endpoint.
-	for _, r := range line[p.Col:col] {
-		x += ansi.StringWidth(string(r))
-	}
-	return x, y
+	// PositionAt works in grapheme cells, including joined emoji.
+	return ansi.StringWidth(string(line[p.Col:col])), y
 }
 
 // displayPosition maps a source rune offset into the sanitized display. It is

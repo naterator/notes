@@ -83,6 +83,19 @@ func TestConfigRenderAutosaveDelay(t *testing.T) {
 	check("1s")
 }
 
+func TestConfigMarkdownFormattingSetting(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if got, err := run(t, "", "--config", path, "config", "tui-markdown-formatting", "get"); err != nil || got != "true\n" {
+		t.Fatalf("default Markdown formatting: %q, %v", got, err)
+	}
+	if _, err := run(t, "", "--config", path, "config", "tui-markdown-formatting", "set", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "tui-markdown-formatting", "get"); err != nil || got != "false\n" {
+		t.Fatalf("saved Markdown formatting: %q, %v", got, err)
+	}
+}
+
 func TestTopLevelShortcuts(t *testing.T) {
 	a := New(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
 	for _, pair := range [][2]string{

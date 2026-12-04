@@ -9,7 +9,7 @@
 - The borderless TUI puts search up top, the editor on the left, and tags and notes on the right. Pick Traditional or Vim-style keys.
 - You can sync with Git automatically, pick a theme, and update the binary when you’re ready.
 
-![Notes terminal walkthrough showing note creation, search, the daily journal, and the restored tag tree](assets/demo.gif)
+![Notes terminal walkthrough showing note creation, live Markdown, search, the daily journal, and the restored tag tree](assets/demo.gif)
 
 [Replayable terminal recording](assets/demo.cast) · [Recording script](scripts/record_demo.py)
 
@@ -123,6 +123,7 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 - The search bar shows NOTES in a box. Terminals that confirm support for Kitty graphics with Unicode placeholders show the project logo in its place.
 - Open the TUI without a note and focus starts in the search box. `notes tui NOTE` and TUI-backed `notes edit NOTE` start with the editor focused. Braces mark the focused pane or field. The footer shows its mode. Both cues are visible without color.
 - `Ctrl+G` shows action keys: `n` new, `j` journal, `t` tags, `f` find in note, `a` all-notes search, `b` tree, `e` editor, `s` save, `y` sync, `r` refresh, `c` settings, `q` quit, `h` help. `Ctrl+S` and `Ctrl+Q` also work where the terminal passes them through.
+- Markdown formatting is on by default. The active line shows editable Markdown. Other lines render headings, emphasis, links, lists, checkboxes, quotes, tables, and code. Selections show the source, and notes larger than 256 KiB use source view throughout. Turn off **Markdown formatting** in TUI Settings or run `notes config tui-markdown-formatting set false` to show the original characters on every line. Run `:markdown` or choose **Toggle Markdown formatting** in the command palette to switch for the session.
 - `Tab` cycles search → tree → editor. While you’re typing in the editor, Tab inserts a tab character. Press `Esc` before using Tab to change focus. Shift+Tab cycles backward outside entry mode.
 - `?` opens help in command/navigation mode and types `?` during text entry. `Ctrl+G h` always opens help. `/` in the all-notes search opens search within the current note; `Ctrl+V` then `/` inserts a literal slash in the all-notes query. The query stays on one line. In Vim mode, Esc returns to search navigation and `u` restores the previous query edit. Traditional mode keeps its text-entry bindings.
 - Open the command palette with `Ctrl+P` or `:` in Vim Normal mode. Use `Ctrl+G p` anywhere, including Settings. The palette lists actions for the current pane, editor mode, or dialog. Search by action name, keyboard shortcut, or Vim command, then use the arrows and Enter to run a match. Exact Vim commands such as `:w` appear first. The right-hand columns show the primary shortcuts, and additional shortcuts for the selected action appear below the list. Esc returns to the current pane or dialog.

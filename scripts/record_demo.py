@@ -142,6 +142,18 @@ class Recording:
         self.key(b"s", "Saved ")
         self.hold(1.7)
 
+    def markdown_preview(self):
+        """Show source-preserving Markdown formatting, then return to source."""
+        self.mark("Preview Markdown formatting")
+        self.key(b":", "Find a command")
+        self.type("markdown", 0.06)
+        self.key(b"\r", "Showing Markdown source")
+        self.hold(1.2)
+        self.key(b":", "Find a command")
+        self.type("markdown", 0.06)
+        self.key(b"\r", "Markdown formatting enabled")
+        self.hold(1.2)
+
     def close(self):
         if self.proc.poll() is None:
             self.proc.kill()
@@ -179,7 +191,8 @@ def main():
             session.hold(1)
             session.mark("Create and tag notes")
             session.new_note("Weekend plans", "trip/plan ideas")
-            session.append("- Pick a trail\n- Pack lunch")
+            session.append("# Weekend plans\n\n- **Pick a trail**\n- [ ] Pack lunch\n\n[Trail map](https://example.test/map)")
+            session.markdown_preview()
             session.new_note("Gear checklist", "trip/gear")
             session.append("- Water bottle\n- Lightweight jacket")
             session.mark("Search and edit")
@@ -190,11 +203,9 @@ def main():
             session.key(b"\r", "weekend-plans.md")
             session.append("- Invite a friend")
             session.mark("Open the daily journal")
-            session.key(b"\x07")
-            session.key(b"a")
-            session.key(b"\x15")
-            session.key(b"\x07")
-            session.key(b"j", "## Activities")
+            session.key(b":", "Find a command")
+            session.type("journal")
+            session.key(b"\r", "Activities")
             session.hold(1)
             session.append("- Trail map is ready")
             session.mark("Restore the tag tree")

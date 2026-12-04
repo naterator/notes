@@ -322,6 +322,9 @@ func (m *Model) applySetting(resolved config.Config, key string) {
 	}
 	value, _ := config.Get(resolved, key)
 	_ = m.Config.Override(key, value)
+	if key == "tui.markdown_formatting" {
+		m.invertMarkdownFormatting = false
+	}
 	if key == "tui.editor_mode" && resolved.TUI.EditorMode != "ask" {
 		m.Flavor = resolved.TUI.EditorMode
 		if m.Editor != nil {

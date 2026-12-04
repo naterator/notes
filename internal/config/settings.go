@@ -24,6 +24,7 @@ func Settings() []Setting {
 		{"tui.editor_mode", "Editor keys", "Editing", "Vim or Traditional; ask selects keys on the next launch", "enum", "Switches to command mode; ask applies next launch", []string{"vim", "traditional", "ask"}},
 		{"tui.autosave_delay", "Autosave delay", "Editing", "Positive duration, for example 1s or 500ms", "duration", "Next autosave tick", nil},
 		{"tui.default", "TUI by default", "Startup", "Open the TUI when running notes by itself in a terminal", "bool", "Next terminal launch", []string{"true", "false"}},
+		{"tui.markdown_formatting", "Markdown formatting", "Editing", "Render inactive Markdown lines with formatting while keeping the active line editable. Disable this to show source characters everywhere", "bool", "Applies immediately. The active line remains editable", []string{"true", "false"}},
 		{"editor", "External editor", "Editing", `JSON argv, e.g. ["vim", "-n"]; [] uses VISUAL, EDITOR, then the note TUI`, "array", "Next external-editor invocation", nil},
 		{"default_category", "Default category", "Notes and journal", "Relative category, e.g. misc or projects/work; no hidden or parent components", "string", "Next New note dialog", nil},
 		{"journal.timezone", "Journal timezone", "Notes and journal", "local or an IANA zone such as America/Chicago", "string", "Next journal action", nil},

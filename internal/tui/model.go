@@ -71,6 +71,7 @@ var bindings = []Binding{
 	{"tab", "next-focus", "navigation", "Search → tree → editor", nil, 1},
 	{"shift+tab", "previous-focus", "navigation", "Move focus backward", nil, 1},
 	{"ctrl+g c", "settings", "all", "Configure Notes", []string{"settings", "config"}, 3},
+	{"markdown", "markdown", "command", "Toggle Markdown formatting", []string{"markdown"}, 3},
 	{"themes", "themes", "command", "Choose a theme", []string{"themes"}, 3},
 	{"ctrl+g n", "new", "all", "Create a note", []string{"new"}, 3},
 	{"ctrl+g j", "journal", "all", "Open today's journal", []string{"journal"}, 3},
@@ -144,6 +145,7 @@ type Model struct {
 	OverlayStack               []overlayFrame
 	Settings                   *settingsState
 	Flavor                     string
+	invertMarkdownFormatting   bool
 	Query, Prompt              textinput.Model
 	QueryVim                   *Editor
 	Fields                     []textinput.Model
@@ -1271,6 +1273,14 @@ func (m *Model) action(a string) tea.Cmd {
 		m.focus("tree")
 	case "editor":
 		m.focus("editor")
+	case "markdown":
+		if m.Editor != nil {
+			m.invertMarkdownFormatting = !m.invertMarkdownFormatting
+			m.Message = "Markdown formatting enabled"
+			if !m.markdownFormatting() {
+				m.Message = "Showing Markdown source"
+			}
+		}
 	case "save":
 		if e := m.save(); e != nil {
 			m.Message = termtext.Line(e.Error())

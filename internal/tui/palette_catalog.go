@@ -32,7 +32,7 @@ func commandGroup(action string) int {
 	switch action {
 	case "search", "tree", "editor":
 		return paletteNavigate
-	case "new", "journal", "tags", "find", "save", "goto-line", "line-number":
+	case "new", "journal", "tags", "find", "save", "markdown", "goto-line", "line-number":
 		return paletteNotes
 	case "sync", "refresh", "warnings":
 		return paletteNotebook
@@ -96,7 +96,7 @@ func (m *Model) appPaletteCommands(literal bool) []commandItem {
 		if len(b.Commands) == 0 {
 			continue
 		}
-		if m.Active == nil && (b.Action == "tags" || b.Action == "find" || b.Action == "save") {
+		if m.Active == nil && (b.Action == "tags" || b.Action == "find" || b.Action == "save" || b.Action == "markdown") {
 			continue
 		}
 		item := commandItem{action: b.Action, label: b.Description, aliases: b.Commands, group: commandGroup(b.Action)}

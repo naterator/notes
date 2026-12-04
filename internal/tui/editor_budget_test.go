@@ -18,12 +18,14 @@ func historyBytes(history []editorSnapshot) int {
 
 func TestEditorUndoHistoryHasByteBudget(t *testing.T) {
 	e := NewEditor("vim", "")
-	e.Text = []rune("z" + strings.Repeat("x", 1<<20-1))
+	// Keep the large snapshots without repeatedly wrapping a 1 MiB line.
+	body := strings.Repeat(strings.Repeat("x", 511)+"\n", 1<<11)[1:]
+	e.Text = []rune("z" + body)
 	e.Pos = len(e.Text)
 	for i := 0; i < 20; i++ {
 		// Keep each state large enough that the old entry-count-only limit
 		// would exceed the budget quickly.
-		e.pushUndo(editorSnapshot{Text: fmt.Sprintf("%c%s", 'a'+rune(i%26), strings.Repeat("x", 1<<20-1))})
+		e.pushUndo(editorSnapshot{Text: fmt.Sprintf("%c%s", 'a'+rune(i%26), body)})
 	}
 	if got := historyBytes(e.Undo); got > editorUndoBudget || got != e.undoBytes {
 		t.Fatalf("undo history exceeded byte budget: bytes=%d tracked=%d budget=%d entries=%d", got, e.undoBytes, editorUndoBudget, len(e.Undo))

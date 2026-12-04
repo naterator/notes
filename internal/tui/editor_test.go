@@ -173,6 +173,7 @@ func TestVimVisualSelectionReversesSelectedCells(t *testing.T) {
 		anchor, head, width    int
 	}{
 		{"backward", "one two three", "VISUAL", "two", 6, 4, 30},
+		{"joined emoji", "a👩‍💻bc", "VISUAL", "👩‍💻b", 1, 4, 30},
 		{"wide tab and CRLF", "a\t界é\r\nnext", "VISUAL", "界é", 1, 3, 30},
 		{"wrapped linewise", "alpha beta gamma δέλτα\r\nSECOND\r\nlast", "VISUAL_LINE", "alphabetagammaδέλτα", 0, 0, 12},
 	} {

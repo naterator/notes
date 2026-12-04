@@ -46,9 +46,10 @@ func (g Git) CommandTimeout() time.Duration {
 }
 
 type TUI struct {
-	Default       bool   `toml:"default" json:"default"`
-	AutosaveDelay string `toml:"autosave_delay" json:"autosave_delay"`
-	EditorMode    string `toml:"editor_mode" json:"editor_mode"`
+	Default            bool   `toml:"default" json:"default"`
+	AutosaveDelay      string `toml:"autosave_delay" json:"autosave_delay"`
+	EditorMode         string `toml:"editor_mode" json:"editor_mode"`
+	MarkdownFormatting bool   `toml:"markdown_formatting" json:"markdown_formatting"`
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
 	// They remain part of the effective configuration so CLI inspection can
 	// report the last tree state without making them editable preferences.
@@ -96,7 +97,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", MarkdownFormatting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -205,6 +206,12 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("invalid tui.editor_mode %q", str)
 		}
 		c.TUI.EditorMode = str
+	case "tui.markdown_formatting":
+		b, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("tui.markdown_formatting must be boolean")
+		}
+		c.TUI.MarkdownFormatting = b
 	case "tui.tree_expanded":
 		str, ok := value.(string)
 		if !ok {
@@ -242,7 +249,7 @@ func (c *Config) Override(key string, value any) error {
 
 func ParseValue(key, text string) (any, error) {
 	switch key {
-	case "git.auto_sync", "tui.default":
+	case "git.auto_sync", "tui.default", "tui.markdown_formatting":
 		return strconv.ParseBool(text)
 	case "editor":
 		var a []string
@@ -401,6 +408,8 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.Default
 	case "tui.editor_mode":
 		return c.TUI.EditorMode
+	case "tui.markdown_formatting":
+		return c.TUI.MarkdownFormatting
 	}
 	return nil
 }

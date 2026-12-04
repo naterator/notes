@@ -339,7 +339,11 @@ func (m *Model) View() tea.View {
 		if m.SyncRunning {
 			title += " [SYNCING]"
 		}
-		content = m.Editor.view()
+		if m.markdownFormatting() {
+			content = m.Editor.markdownView(m.markdownStyles())
+		} else {
+			content = m.Editor.view()
+		}
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)
