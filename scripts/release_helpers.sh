@@ -1,6 +1,6 @@
 #!/bin/sh
 
-# Wait for the push-triggered CI workflow for an exact source commit.
+# Wait for CI on main for an exact source commit.
 release_wait_for_ci() {
   if [ "$#" -ne 2 ]; then
     echo "usage: release_wait_for_ci <repository> <commit>" >&2
@@ -8,6 +8,18 @@ release_wait_for_ci() {
   fi
   release_repository=$1
   release_commit=$2
+  release_ci_event=${RELEASE_CI_EVENT:-push}
+  case "$release_ci_event" in
+    push) ;;
+    workflow_dispatch)
+      if ! release_commit_verified=$(gh api "repos/$release_repository/commits/$release_commit" \
+        --jq '.commit.verification.verified') || [ "$release_commit_verified" != true ]; then
+        echo "::error::Manually dispatched CI requires a verified signature on commit $release_commit."
+        return 1
+      fi
+      ;;
+    *) echo "::error::Unsupported CI trigger $release_ci_event."; return 2 ;;
+  esac
   release_timeout_seconds=${RELEASE_CI_TIMEOUT_SECONDS:-1740}
   release_poll_seconds=${RELEASE_CI_POLL_SECONDS:-15}
   release_max_attempts=${RELEASE_CI_MAX_ATTEMPTS:-}
@@ -16,13 +28,13 @@ release_wait_for_ci() {
   while [ "$(date +%s)" -lt "$release_deadline" ]; do
     release_attempt=$((release_attempt + 1))
     if ! release_run=$(gh api --method GET "repos/$release_repository/actions/workflows/ci.yml/runs" \
-      -f event=push -f head_sha="$release_commit" -F per_page=1 \
+      -f event="$release_ci_event" -f branch=main -f head_sha="$release_commit" -F per_page=1 \
       --jq '.workflow_runs[0] // empty | [.status, (.conclusion // "pending"), .html_url] | @tsv'); then
       echo "::error::Unable to query CI runs for $release_commit."
       return 1
     fi
     if [ -z "$release_run" ]; then
-      echo "Waiting for a push-triggered CI run for $release_commit."
+      echo "Waiting for a $release_ci_event CI run on main for $release_commit."
     else
       release_old_ifs=$IFS
       IFS="$(printf '\t')"

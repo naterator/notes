@@ -157,6 +157,8 @@ Run `make ci` for the local checks. Run `bash scripts/build.sh` to build and pac
 
 Tag the commit that passed CI on `main` with a signed, annotated version tag. The draft workflow builds and checks the assets before attaching them to a GitHub release draft. Enable release immutability so GitHub signs the release and its assets. Publish the draft with Latest disabled, then mark it Latest once the published verification passes. [Draft workflow](.github/workflows/release.yml) · [Published verification](.github/workflows/release-verify.yml) · [GitHub’s release immutability settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
 
+If GitHub misses a push trigger, dispatch CI on `main` and wait for it to pass on the signed release commit. Then dispatch **Draft release assets** with `use_manual_ci` enabled.
+
 ## License
 
 - Source is BSD 3-Clause licensed; see [LICENSE](LICENSE). Color palettes: [Catppuccin](https://catppuccin.com/palette/), [Nord](https://www.nordtheme.com/docs/colors-and-palettes/), [Gruvbox](https://github.com/morhetz/gruvbox), and [Solarized](https://ethanschoonover.com/solarized/).

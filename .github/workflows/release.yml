@@ -11,6 +11,10 @@ on:
         description: Existing version tag to build into a draft release
         required: true
         type: string
+      use_manual_ci:
+        description: Use manually dispatched CI on main after a missed push trigger
+        default: false
+        type: boolean
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -74,6 +78,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_COMMIT: ${{ steps.source.outputs.commit }}
+          RELEASE_CI_EVENT: ${{ inputs.use_manual_ci && 'workflow_dispatch' || 'push' }}
         run: |
           . .release-workflow/scripts/release_helpers.sh
           release_wait_for_ci "$GITHUB_REPOSITORY" "$RELEASE_COMMIT"
