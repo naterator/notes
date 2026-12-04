@@ -30,7 +30,7 @@ func logoGray(gray uint8, field color.RGBA) color.RGBA {
 // terminal fills edge to edge in any font; line and block glyphs leave gaps
 // wherever a font does not fill the line height.
 // Without color, a plain ASCII box stands in.
-func (m *Model) textLogo() string {
+func (m *Model) textLogo(level float64) string {
 	pad := strings.Repeat(" ", (textLogoWidth-len("NOTES"))/2)
 	if !m.colored() {
 		rule := "+" + strings.Repeat("-", textLogoWidth-2) + "+"
@@ -40,8 +40,13 @@ func (m *Model) textLogo() string {
 	ink := badge.Bold()
 	if m.fixedColor() {
 		field := color.RGBAModel.Convert(lipgloss.Color(m.fieldBackground())).(color.RGBA)
-		badge = ansi.Style{}.BackgroundColor(logoGray(logoFaceGray, field))
-		ink = badge.Bold().ForegroundColor(logoGray(logoInkGray, field))
+		badgeColor := dimPaneRGBA(logoGray(logoFaceGray, field), level)
+		inkColor := dimPaneRGBA(logoGray(logoInkGray, field), level)
+		badge = ansi.Style{}.BackgroundColor(badgeColor)
+		ink = badge.Bold().ForegroundColor(inkColor)
+	} else if level < 1 {
+		badge = badge.Faint()
+		ink = ink.Faint()
 	}
 	blank := badge.String() + strings.Repeat(" ", textLogoWidth) + ansi.ResetStyle
 	return blank + "\n" + ink.String() + pad + "NOTES" + pad + ansi.ResetStyle + "\n" + blank

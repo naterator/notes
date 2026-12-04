@@ -48,7 +48,10 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 						for _, line := range lines {
 							a, b := strings.Index(line, "question.md"), strings.Index(line, "Tags / notes")
 							if a >= 0 && b > a {
-								columns[1], columns[2] = lipgloss.Width(line[:a]), lipgloss.Width(line[:b])
+								// The sidebar moves with its width. Its heading
+								// should stay put relative to the sidebar itself.
+								columns[1] = lipgloss.Width(line[:a])
+								columns[2] = lipgloss.Width(line[:b]) - m.layout().editorWidth
 								if marked := strings.Contains(line, "{question.md}"); marked != (focus == "editor") {
 									t.Fatalf("editor marker incorrect with %s focused", focus)
 								}

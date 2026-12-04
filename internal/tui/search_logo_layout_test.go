@@ -27,7 +27,7 @@ func TestSearchLogoPaddingAndQueryViewport(t *testing.T) {
 		height := m.searchBarHeight()
 		// Screen row 0 is the frame margin. The badge has one blank card row
 		// above and below it, matching the two-column right inset.
-		for i, want := range strings.Split(ansi.Strip(m.textLogo()), "\n") {
+		for i, want := range strings.Split(ansi.Strip(m.textLogo(1)), "\n") {
 			if got := ansi.Cut(screen[2+i], start, right); got != want+"  " {
 				t.Fatalf("logo row %d at %v: got %q, want %q and two spaces", i, size, got, want)
 			}

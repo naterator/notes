@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/theme"
 )
 
@@ -58,29 +59,93 @@ func (m *Model) textStyle(fg, bg string) lipgloss.Style {
 	}
 	return s
 }
+
+// paneColor scales fixed palette colors while leaving terminal-native colors
+// to the terminal's own faint attribute.
+func paneColor(value string, brightness float64) color.Color {
+	full := lipgloss.Color(value)
+	if brightness >= 1 || value == "" {
+		return full
+	}
+	return dimPaneRGBA(color.RGBAModel.Convert(full).(color.RGBA), brightness)
+}
+
+func dimPaneRGBA(value color.RGBA, brightness float64) color.RGBA {
+	value.R = uint8(float64(value.R) * brightness)
+	value.G = uint8(float64(value.G) * brightness)
+	value.B = uint8(float64(value.B) * brightness)
+	return value
+}
+
+func (m *Model) paneStyle(fg, bg string, brightness float64) lipgloss.Style {
+	if brightness >= 1 {
+		return m.textStyle(fg, bg)
+	}
+	s := lipgloss.NewStyle()
+	if !m.colored() {
+		return s
+	}
+	if !m.fixedColor() {
+		return s.Faint(true)
+	}
+	if fg != "" {
+		s = s.Foreground(paneColor(fg, brightness))
+	}
+	if bg != "" {
+		s = s.Background(paneColor(bg, brightness))
+	}
+	return s
+}
+
+func (m *Model) paneResetStyle(background string, brightness float64) string {
+	if !m.colored() {
+		return ""
+	}
+	if m.fixedColor() {
+		return ansi.Style{}.
+			ForegroundColor(paneColor(m.palette().Text, brightness)).
+			BackgroundColor(paneColor(background, brightness)).String()
+	}
+	if brightness < 1 {
+		return ansi.Style{}.Faint().String()
+	}
+	return ""
+}
+
 func (m *Model) selectedStyle() lipgloss.Style {
+	return m.selectedPaneStyle(1)
+}
+
+func (m *Model) selectedPaneStyle(brightness float64) lipgloss.Style {
 	p := m.palette()
 	if m.schemeName() == "terminal-native" && m.colored() {
-		return lipgloss.NewStyle().Reverse(true)
+		s := lipgloss.NewStyle().Reverse(true)
+		if brightness < 1 {
+			s = s.Faint(true)
+		}
+		return s
 	}
-	return m.textStyle(p.SelectionText, p.Selection)
+	return m.paneStyle(p.SelectionText, p.Selection, brightness)
 }
 func (m *Model) styleInput(input *textinput.Model, background string) {
+	m.styleInputAt(input, background, 1)
+}
+
+func (m *Model) styleInputAt(input *textinput.Model, background string, brightness float64) {
 	p := m.palette()
-	normal := m.textStyle(p.Text, background)
-	muted := m.textStyle(p.Muted, background)
-	accent := m.textStyle(p.Accent, background)
+	normal := m.paneStyle(p.Text, background, brightness)
+	muted := m.paneStyle(p.Muted, background, brightness)
+	accent := m.paneStyle(p.Accent, background, brightness)
 	state := textinput.StyleState{Text: normal, Placeholder: muted, Suggestion: muted, Prompt: accent}
 	var cursor color.Color
 	if m.fixedColor() {
-		cursor = lipgloss.Color(p.Accent)
+		cursor = paneColor(p.Accent, brightness)
 	}
 	input.SetStyles(textinput.Styles{Focused: state, Blurred: state, Cursor: textinput.CursorStyle{Color: cursor}})
 }
 func (m *Model) refreshStyles() {
 	p := m.palette()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
-	m.styleInput(&m.Query, m.fieldBackground())
 	m.styleInput(&m.Prompt, panel)
 	if m.Overlay == "command" {
 		m.styleInput(&m.CommandPrompt, panel)

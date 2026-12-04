@@ -319,14 +319,15 @@ def main() -> int:
         if b"via TUI" not in saved:
             raise RuntimeError(f"TUI save did not persist: {saved[:150]!r}; terminal tail: {output[-600:]!r}")
         # Exercise normal-mode navigation through long, wrapped Markdown and
-        # compare exact document bytes across the CLI and the editor.
+        # compare exact document bytes across the CLI and the editor. The
+        # terminal may paint typed words in pieces as the cursor advances.
         markdown = b"# Jump\n" + ((b"wrapped " * 35) + b"\n") * 34 + b"  BOTTOM\n"
         if notes("edit", "smoke.md", "--stdin", data=markdown) or notes("show", "smoke.md") != markdown:
             raise RuntimeError("edit --stdin failed to replace exact Markdown")
         output = drive_tui(binary, config, repo, env, (
             (b"G", b"BOTTOM"), b"r", b"2", b"r", b"?", b"u", b"u",
-            (b"A", b"INSERT"), (b" reached", b"reached"), (b"\x1b", b"NORMAL"),
-            b"g", (b"g", b"# Jump"), (b"A", b"INSERT"), (b" via TUI", b"via TUI"),
+            (b"A", b"INSERT"), b" reached", (b"\x1b", b"NORMAL"),
+            b"g", (b"g", b"# Jump"), (b"A", b"INSERT"), b" via TUI",
             (b"\x1b", b"NORMAL"), b"\x07", (b"s", b"Saved smoke.md"), b"\x07", b"q",
         ))
         saved = notes("show", "smoke.md")

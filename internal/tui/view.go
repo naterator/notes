@@ -37,24 +37,32 @@ func focusLabel(label string, focused bool) string {
 }
 
 func (m *Model) paneTitle(title string, width int, focused bool, background string) string {
+	return m.paneTitleAt(title, width, focused, background, 1)
+}
+
+func (m *Model) paneTitleAt(title string, width int, focused bool, background string, brightness float64) string {
 	title = termtext.Line(title)
-	style := m.textStyle(m.palette().Text, background)
+	style := m.paneStyle(m.palette().Text, background, brightness)
 	if m.colored() {
 		style = style.Bold(true)
 	}
 	if focused && m.fixedColor() {
-		style = style.Foreground(lipgloss.Color(m.palette().Accent))
+		style = style.Foreground(paneColor(m.palette().Accent, brightness))
 	}
 	return style.Render(focusLabel(clipText(title, width-2), focused))
 }
 
 func (m *Model) block(content string, width, height int, background string) string {
+	return m.blockAt(content, width, height, background, 1)
+}
+
+func (m *Model) blockAt(content string, width, height int, background string, brightness float64) string {
 	if !m.colored() {
 		content = ansi.Strip(content)
-	} else if m.fixedColor() {
-		// Nested widgets reset SGR after their text. Restore this block's
-		// colors so subsequent spaces do not expose the terminal background.
-		base := ansi.Style{}.ForegroundColor(lipgloss.Color(m.palette().Text)).BackgroundColor(lipgloss.Color(background)).String()
+	} else if base := m.paneResetStyle(background, brightness); base != "" {
+		// Nested widgets reset SGR after their text. Restore this pane's
+		// colors (and transient brightness) so subsequent spaces do not expose
+		// the terminal background or pop back to full brightness.
 		content = strings.NewReplacer(ansi.ResetStyle, ansi.ResetStyle+base, "\x1b[0m", "\x1b[0m"+base).Replace(content)
 	}
 	lines := strings.Split(content, "\n")
@@ -64,7 +72,7 @@ func (m *Model) block(content string, width, height int, background string) stri
 	for i := range lines {
 		lines[i] = clipText(lines[i], width)
 	}
-	return m.textStyle(m.palette().Text, background).Width(width).Height(height).Render(strings.Join(lines, "\n"))
+	return m.paneStyle(m.palette().Text, background, brightness).Width(width).Height(height).Render(strings.Join(lines, "\n"))
 }
 
 // protectTrailingBackground keeps the final cell of each colored frame
@@ -89,11 +97,15 @@ func (m *Model) protectTrailingBackground(content string) string {
 }
 
 func (m *Model) paddedBlock(content string, width, height int, background string) string {
+	return m.paddedBlockAt(content, width, height, background, 1)
+}
+
+func (m *Model) paddedBlockAt(content string, width, height int, background string, brightness float64) string {
 	lines := strings.Split(content, "\n")
 	for i := range lines {
 		lines[i] = "  " + clipText(lines[i], width-4) + "  "
 	}
-	return m.block(strings.Join(lines, "\n"), width, height, background)
+	return m.blockAt(strings.Join(lines, "\n"), width, height, background, brightness)
 }
 
 func inputView(input *textinput.Model, width int) string {
@@ -126,15 +138,11 @@ func clipText(value string, width int) string {
 	}
 	return ansi.Truncate(value, max(0, width), "…")
 }
-func (m *Model) treeView(height, width int) string {
+func (m *Model) treeView(height, width int, level float64) string {
 	if len(m.Rows) == 0 {
 		return "(no notes)"
 	}
-	start := 0
-	if m.Selected >= height {
-		start = m.Selected - height + 1
-	}
-	end := min(len(m.Rows), start+height)
+	start, end := m.treeViewport(height)
 	lines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		r := m.Rows[i]
@@ -145,7 +153,7 @@ func (m *Model) treeView(height, width int) string {
 		line := prefix + termtext.Line(r.Label)
 		line = clipText(line, width)
 		if i == m.Selected {
-			line = m.selectedStyle().Width(width).Render(line)
+			line = m.selectedPaneStyle(level).Width(width).Render(line)
 		}
 		lines = append(lines, line)
 	}
@@ -278,21 +286,22 @@ func scanWarningLines(issues []notebook.ScanIssue) []string {
 	}
 	return lines
 }
-func (m *Model) searchBar(width int, field string) string {
+func (m *Model) searchBar(width int, field string, level float64) string {
 	// The native image includes its margins; the text badge needs them added.
 	logo, rightPadding := m.nativeLogo(), 0
 	if logo == "" {
-		logo, rightPadding = "\n"+m.textLogo(), logoRightPadding
+		logo, rightPadding = "\n"+m.textLogo(level), logoRightPadding
 	}
 	height := m.searchBarHeight()
 	leftWidth := width - lipgloss.Width(logo) - rightPadding
 	textWidth := leftWidth - 4 // paddedBlock leaves two columns on each side.
-	title := m.paneTitle("Search all notes", textWidth, m.Focus == "search", field)
+	m.styleInputAt(&m.Query, field, level)
+	title := m.paneTitleAt("Search all notes", textWidth, m.Focus == "search", field, level)
 	// Like the other panes, a taller card leaves a blank row under the title.
 	gap := strings.Repeat("\n", height-3)
-	left := m.paddedBlock("\n"+title+gap+inputView(&m.Query, textWidth), leftWidth, height, field)
+	left := m.paddedBlockAt("\n"+title+gap+inputView(&m.Query, textWidth), leftWidth, height, field, level)
 	row := lipgloss.JoinHorizontal(lipgloss.Top, left, logo)
-	return m.block(row, width, height, field)
+	return m.blockAt(row, width, height, field, level)
 }
 
 func (m *Model) View() tea.View {
@@ -312,11 +321,12 @@ func (m *Model) View() tea.View {
 	}
 	l := m.layout()
 	p := m.palette()
+	appearance := m.paneAppearance()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
 	field := m.fieldBackground()
-	search := m.searchBar(l.width, field)
-	sidebarContent := "\n" + m.paneTitle("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel) + "\n\n" + m.treeView(l.bodyHeight-4, l.sidebarWidth-4)
-	sidebar := m.paddedBlock(sidebarContent, l.sidebarWidth, l.bodyHeight, panel)
+	search := m.searchBar(l.width, field, appearance.searchBrightness)
+	sidebarContent := "\n" + m.paneTitleAt("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel, appearance.sidebarBrightness) + "\n\n" + m.treeView(l.bodyHeight-4, l.sidebarWidth-4, appearance.sidebarBrightness)
+	sidebar := m.paddedBlockAt(sidebarContent, l.sidebarWidth, l.bodyHeight, panel, appearance.sidebarBrightness)
 	content := m.textStyle(p.Muted, canvas).Render("Open a note from the sidebar\nCtrl+G n creates a new note")
 	title := "Note editor"
 	if m.Active != nil {
@@ -419,6 +429,8 @@ func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, 
 	if e != nil {
 		return e
 	}
+	m.animatePanes = !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
+	m.sizeEditor()
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
 	_, e = p.Run()
 	if m.ExitMessage != "" {

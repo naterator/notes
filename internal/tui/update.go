@@ -18,6 +18,11 @@ import (
 )
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	return model, tea.Batch(cmd, m.updatePaneTransition(msg))
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case tea.ColorProfileMsg:
 		if v.Profile >= colorprofile.ANSI256 {
@@ -40,7 +45,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.Width, m.Height = v.Width, v.Height
 		m.Prompt.SetWidth(max(20, v.Width-12))
-		m.sizeEditor()
 		if m.Settings != nil {
 			m.Settings.Input.SetWidth(max(10, min(v.Width-12, 84)))
 			m.Settings.Filter.SetWidth(max(10, min(v.Width-26, 70)))

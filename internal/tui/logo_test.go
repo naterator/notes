@@ -50,13 +50,13 @@ func TestLogoImageGeometry(t *testing.T) {
 func TestTextLogoIsNotesOnABadge(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Color = "never"
-	if got := m.textLogo(); got != "+-----------+\n|   NOTES   |\n+-----------+" {
+	if got := m.textLogo(1); got != "+-----------+\n|   NOTES   |\n+-----------+" {
 		t.Fatalf("monochrome logo %q", got)
 	}
 	m.Config.Color = "always"
 	for _, scheme := range []string{"default", "blueprint", "terminal-native"} {
 		m.Config.Theme = scheme
-		logo := m.textLogo()
+		logo := m.textLogo(1)
 		if got := ansi.Strip(logo); got != "             \n    NOTES    \n             " {
 			t.Fatalf("%s: badge %q", scheme, got)
 		}
@@ -78,7 +78,7 @@ func TestTextLogoUsesImageGrays(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Color = "always"
 	screen := uv.NewScreenBuffer(textLogoWidth, textLogoHeight)
-	uv.NewStyledString(m.textLogo()).Draw(&screen, screen.Bounds())
+	uv.NewStyledString(m.textLogo(1)).Draw(&screen, screen.Bounds())
 	field := color.RGBAModel.Convert(lipgloss.Color(m.fieldBackground())).(color.RGBA)
 	n := screen.CellAt(4, 1)
 	if n.Content != "N" || color.RGBAModel.Convert(n.Style.Fg) != logoGray(logoInkGray, field) ||

@@ -172,6 +172,8 @@ type Model struct {
 	SyncBlocked                bool
 	SyncPending                bool
 	searchHeight               int
+	animatePanes               bool
+	paneTransition             paneTransition
 	cellPixels, logoPixels     [2]int // terminal cell size, and the size the logo was drawn for
 	logoCols                   int
 	logoPhase                  logoPhase
