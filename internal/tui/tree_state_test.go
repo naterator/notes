@@ -66,6 +66,23 @@ func TestTreeStateSeparatesSyntheticAndRealCollisions(t *testing.T) {
 	if row := m.Rows[m.Selected]; !row.Root || row.Key != actualTagKey("all") {
 		t.Fatalf("real all row not highlighted: index=%d row=%+v", m.Selected, row)
 	}
+
+	c.TUI.TreeSelected = untaggedGroupKey
+	m, err = NewModel(context.Background(), c, base.Store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := m.Rows[m.Selected]; !row.Root || row.Key != untaggedGroupKey {
+		t.Fatalf("untagged group not highlighted: index=%d row=%+v", m.Selected, row)
+	}
+	if m.Selected+1 == len(m.Rows) || m.Rows[m.Selected+1].ID != "question.md" {
+		t.Fatal("restored untagged group does not show the untagged note")
+	}
+	for _, row := range m.Rows {
+		if !row.Root && row.ID != "question.md" {
+			t.Fatalf("restored untagged filter shows tagged note %q", row.ID)
+		}
+	}
 }
 
 func TestTreeStateIgnoresStalePathsAndHonorsEmptyExpansion(t *testing.T) {

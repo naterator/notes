@@ -58,6 +58,10 @@ func TestSaveTreeStateMissingConfigAndEmptyExpansion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before = append([]byte("# Keep this comment when the tree state matches.\n"), before...)
+	if err := os.WriteFile(path, before, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := SaveTreeState(context.Background(), path, "", "group:untagged"); err != nil {
 		t.Fatal(err)
 	}
