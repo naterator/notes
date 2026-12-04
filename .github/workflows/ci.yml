@@ -203,8 +203,12 @@ jobs:
       - name: Summarize CI jobs and durations
         env:
           GH_TOKEN: ${{ github.token }}
+          CI_NEEDS: ${{ toJSON(needs) }}
         run: |
-          gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs > "$RUNNER_TEMP/ci-jobs.json"
+          if ! gh run view "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --json jobs > "$RUNNER_TEMP/ci-jobs.json"; then
+            echo '::warning::GitHub job timings are unavailable. Showing the workflow results.'
+            printf '{}\n' > "$RUNNER_TEMP/ci-jobs.json"
+          fi
           python3 - "$RUNNER_TEMP/ci-jobs.json" <<'PY'
           import json
           import os
@@ -212,16 +216,20 @@ jobs:
           from pathlib import Path
 
           data = json.loads(Path(os.environ["RUNNER_TEMP"], "ci-jobs.json").read_text())
+          jobs = data.get("jobs") or [
+              {"name": name, "conclusion": dependency["result"]}
+              for name, dependency in json.loads(os.environ["CI_NEEDS"]).items()
+          ]
           lines = ["### CI job summary", "", "| Job | Result | Duration |", "| --- | --- | ---: |"]
-          for job in data.get("jobs", []):
+          for job in jobs:
               started = job.get("startedAt")
               completed = job.get("completedAt")
-              seconds = 0
+              duration = "—"
               if started and completed:
                   begin = datetime.fromisoformat(started.replace("Z", "+00:00"))
                   end = datetime.fromisoformat(completed.replace("Z", "+00:00"))
-                  seconds = int((end - begin).total_seconds())
-              minutes, remainder = divmod(seconds, 60)
-              lines.append(f"| {job['name']} | {job.get('conclusion') or 'in progress'} | {minutes}m {remainder:02d}s |")
+                  minutes, seconds = divmod(int((end - begin).total_seconds()), 60)
+                  duration = f"{minutes}m {seconds:02d}s"
+              lines.append(f"| {job['name']} | {job.get('conclusion') or 'in progress'} | {duration} |")
           Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text("\n".join(lines) + "\n")
           PY
