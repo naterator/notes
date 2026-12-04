@@ -24,9 +24,10 @@ if HAS_PTY:
 SETTINGS_HOME = "Settings · Esc close".encode()
 
 
-def focus_markers(label: str) -> tuple[bytes, bytes]:
+def focus_markers(label: str) -> tuple[bytes, ...]:
+    # Match the opening brace because an editor title may have a status suffix.
     # Published verification also accepts tags recorded before the marker changed.
-    return f"> {label}".encode(), f"{label} [FOCUS]".encode()
+    return ("{" + label).encode(), f"> {label}".encode(), f"{label} [FOCUS]".encode()
 
 
 def has_marker(output: bytes | bytearray, marker: bytes | tuple[bytes, ...]) -> bool:

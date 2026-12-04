@@ -89,12 +89,19 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	if m.Focus != "search" || m.SearchMode != "INPUT" {
 		t.Fatalf("startup: %s %s", m.Focus, m.SearchMode)
 	}
-	if !strings.Contains(m.View().Content, "> Search all notes") {
+	view := m.View().Content
+	if !strings.Contains(view, "{Search all notes}") {
 		t.Fatal("no visible focus")
+	}
+	if !strings.Contains(view, "Type to search") {
+		t.Fatal("empty search lacks its input prompt")
 	}
 	press(m, '?', "?", 0)
 	if m.Overlay != "" || m.Query.Value() != "?" {
 		t.Fatalf("? in entry: overlay %q query %q", m.Overlay, m.Query.Value())
+	}
+	if strings.Contains(m.View().Content, "Type to search") {
+		t.Fatal("search placeholder remained after typing")
 	}
 	press(m, tea.KeyEsc, "", 0)
 	press(m, '?', "?", 0)
@@ -106,14 +113,14 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	if m.Focus != "tree" {
 		t.Fatal(m.Focus)
 	}
-	if !strings.Contains(m.View().Content, "> Tags / notes") {
+	if !strings.Contains(m.View().Content, "{Tags / notes}") {
 		t.Fatal("Tab did not move the visible marker to the tree")
 	}
 	press(m, tea.KeyTab, "", 0)
 	if m.Focus != "editor" {
 		t.Fatal(m.Focus)
 	}
-	if !strings.Contains(m.View().Content, "> Note editor") {
+	if !strings.Contains(m.View().Content, "{Note editor}") {
 		t.Fatal("Tab did not move the visible marker to the editor")
 	}
 	if e := m.open("question.md"); e != nil {

@@ -28,7 +28,13 @@ func (m *Model) panel(title, body string, width, height int, focused bool) strin
 	return m.paddedBlock(content, width, height, background)
 }
 
-const focusMarker = "> "
+// Give the braces and their inactive spaces the same display width.
+func focusLabel(label string, focused bool) string {
+	if focused {
+		return "{" + label + "}"
+	}
+	return " " + label + " "
+}
 
 func (m *Model) paneTitle(title string, width int, focused bool, background string) string {
 	title = termtext.Line(title)
@@ -36,14 +42,10 @@ func (m *Model) paneTitle(title string, width int, focused bool, background stri
 	if m.colored() {
 		style = style.Bold(true)
 	}
-	if focused {
-		label := focusMarker + clipText(title, width-lipgloss.Width(focusMarker))
-		if m.fixedColor() {
-			style = style.Foreground(lipgloss.Color(m.palette().Accent))
-		}
-		return style.Render(label)
+	if focused && m.fixedColor() {
+		style = style.Foreground(lipgloss.Color(m.palette().Accent))
 	}
-	return style.Render(clipText(title, width))
+	return style.Render(focusLabel(clipText(title, width-2), focused))
 }
 
 func (m *Model) block(content string, width, height int, background string) string {
@@ -232,11 +234,7 @@ func (m *Model) overlayView() string {
 	case "new":
 		title = "New note"
 		for i, f := range m.Fields {
-			prefix := "  "
-			if i == m.Field {
-				prefix = focusMarker
-			}
-			label := prefix + f.Placeholder + ": "
+			label := focusLabel(f.Placeholder, i == m.Field) + " "
 			body += label + inputView(&m.Fields[i], inner-lipgloss.Width(label)) + "\n"
 		}
 		body += "\nTab next field · Enter advance/create · Esc cancel"

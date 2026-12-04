@@ -80,7 +80,7 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 			if m.Overlay != "settings" || m.Settings.Focus != "filter" {
 				t.Fatal("settings shortcut failed")
 			}
-			if !strings.Contains(m.View().Content, "> Filter:") {
+			if !strings.Contains(m.View().Content, "{Filter}") {
 				t.Fatal("settings filter lacks its focus marker")
 			}
 			m.Update(tea.PasteMsg{Content: "?/ : カフェ"})
@@ -91,7 +91,7 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 			if m.Settings.Focus != "list" || m.Focus != "editor" {
 				t.Fatal("Tab escaped modal")
 			}
-			if !strings.Contains(m.View().Content, "> List · Filter:") {
+			if !strings.Contains(m.View().Content, "{List} ·  Filter ") {
 				t.Fatal("Tab did not move the visible marker to the settings list")
 			}
 			press(m, '?', "?", 0)
@@ -391,7 +391,7 @@ func TestSettingsViewsFitAndPlainWidgets(t *testing.T) {
 					} else if key != "" {
 						title = settingFor(key).Label
 					}
-					if !strings.Contains(ansi.Strip(v), "> "+title) {
+					if !strings.Contains(ansi.Strip(v), "{"+title) {
 						t.Fatalf("missing focus marker on %s", title)
 					}
 					if key != "" {

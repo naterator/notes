@@ -294,7 +294,7 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 		return nil, e
 	}
 	q := textinput.New()
-	q.Placeholder = "Search all notes"
+	q.Placeholder = "Type to search"
 	q.SetWidth(60)
 	q.Focus()
 	p := textinput.New()

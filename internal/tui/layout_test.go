@@ -25,7 +25,8 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", mode, scheme, size[0], size[1]), func(t *testing.T) {
 					m.Config.Theme, m.Config.Color = scheme, "always"
 					m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-					for _, focus := range []string{"search", "tree", "editor"} {
+					var titleColumns [3]int
+					for i, focus := range []string{"search", "tree", "editor"} {
 						m.focus(focus)
 						v := m.View().Content
 						plain := ansi.Strip(v)
@@ -36,27 +37,33 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 							t.Fatal("box borders returned")
 						}
 						lines := strings.Split(plain, "\n")
-						if !strings.Contains(lines[2], "Search all notes") {
+						searchColumn := strings.Index(lines[2], "Search all notes")
+						if searchColumn < 0 {
 							t.Fatal("search is not at the top")
 						}
-						if marked := strings.Contains(lines[2], "> Search all notes"); marked != (focus == "search") {
+						if marked := strings.Contains(lines[2], "{Search all notes}"); marked != (focus == "search") {
 							t.Fatalf("search marker incorrect with %s focused", focus)
 						}
-						found := false
+						columns := [3]int{lipgloss.Width(lines[2][:searchColumn]), -1, -1}
 						for _, line := range lines {
 							a, b := strings.Index(line, "question.md"), strings.Index(line, "Tags / notes")
 							if a >= 0 && b > a {
-								found = true
-								if marked := strings.Contains(line, "> question.md"); marked != (focus == "editor") {
+								columns[1], columns[2] = lipgloss.Width(line[:a]), lipgloss.Width(line[:b])
+								if marked := strings.Contains(line, "{question.md}"); marked != (focus == "editor") {
 									t.Fatalf("editor marker incorrect with %s focused", focus)
 								}
-								if marked := strings.Contains(line, "> Tags / notes"); marked != (focus == "tree") {
+								if marked := strings.Contains(line, "{Tags / notes}"); marked != (focus == "tree") {
 									t.Fatalf("tree marker incorrect with %s focused", focus)
 								}
 							}
 						}
-						if !found {
+						if columns[1] < 0 {
 							t.Fatal("editor and right-hand sidebar headings are not aligned")
+						}
+						if i == 0 {
+							titleColumns = columns
+						} else if columns != titleColumns {
+							t.Fatalf("pane headings moved with %s focused: got columns %v, want %v", focus, columns, titleColumns)
 						}
 						if !strings.Contains(lines[size[1]-2], "Ctrl+G n New") || !strings.Contains(lines[size[1]-3], m.modeLabel()) {
 							t.Fatal("editor pushed status or shortcuts below the terminal")
