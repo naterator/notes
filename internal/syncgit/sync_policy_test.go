@@ -72,7 +72,24 @@ func TestSyncDoesNotCommitAfterStagedDiffDeadlineAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(shimDir, "git")
-	shimBody := "#!/bin/sh\nrepo=$2\nshift 2\nif [ \"$1\" = diff ] && [ \"$2\" = --cached ] && [ \"$3\" = --quiet ] && [ -f \"$NOTES_DIFF_STATE/armed\" ]; then\nrm -f \"$NOTES_DIFF_STATE/armed\"\nif [ \"$NOTES_DIFF_MODE\" = timeout ]; then sleep 2; exit 2; fi\nfi\n\"$NOTES_REAL_GIT\" -C \"$repo\" \"$@\"\nstatus=$?\nif [ \"$1\" = add ] && [ $status -eq 0 ]; then touch \"$NOTES_DIFF_STATE/armed\"; fi\nexit $status\n"
+	shimBody := `#!/bin/sh
+repo=$2
+shift 2
+if [ "$1" = diff ] && [ "$2" = --cached ] && [ "$3" = --quiet ] && [ -f "$NOTES_DIFF_STATE/armed" ]; then
+    rm -f "$NOTES_DIFF_STATE/armed"
+    if [ "$NOTES_DIFF_MODE" = timeout ]; then
+        touch "$NOTES_DIFF_STATE/diff-started"
+        exec sleep 3
+    fi
+fi
+if [ "$1" = reset ] && [ "$NOTES_DIFF_MODE" = timeout ] && [ -f "$NOTES_DIFF_STATE/diff-started" ]; then
+    sleep 0.6
+fi
+"$NOTES_REAL_GIT" -C "$repo" "$@"
+status=$?
+if [ "$1" = add ] && [ "$status" -eq 0 ]; then touch "$NOTES_DIFF_STATE/armed"; fi
+exit "$status"
+`
 	if err := os.WriteFile(shim, []byte(shimBody), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -80,10 +97,13 @@ func TestSyncDoesNotCommitAfterStagedDiffDeadlineAndRetries(t *testing.T) {
 	t.Setenv("NOTES_REAL_GIT", realGit)
 	t.Setenv("NOTES_DIFF_STATE", stateDir)
 	t.Setenv("NOTES_DIFF_MODE", "timeout")
-	client.Timeout = 50 * time.Millisecond
+	client.Timeout = 500 * time.Millisecond
 	err = client.Sync(t.Context(), "", false)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("staged diff deadline was not reported: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "diff-started")); err != nil {
+		t.Fatalf("Git did not reach the staged diff: %v", err)
 	}
 	status, err := exec.Command(realGit, "-C", client.Store.Repo, "status", "--porcelain=v1").CombinedOutput()
 	if err != nil {

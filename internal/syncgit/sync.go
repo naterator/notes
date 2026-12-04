@@ -962,6 +962,10 @@ func (g Client) resetStaged(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	// Roll back the index even when a short Git deadline interrupted staging.
+	if g.Timeout > 0 {
+		g.Timeout = max(g.Timeout, time.Second)
+	}
 	cleanupCtx, cancel := g.cleanupContext(ctx)
 	defer cancel()
 	args := []string{"reset", "--mixed", "--"}
