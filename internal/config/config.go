@@ -48,6 +48,11 @@ func (g Git) CommandTimeout() time.Duration {
 type TUI struct {
 	AutosaveDelay string `toml:"autosave_delay" json:"autosave_delay"`
 	EditorMode    string `toml:"editor_mode" json:"editor_mode"`
+	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
+	// They remain part of the effective configuration so CLI inspection can
+	// report the last tree state without making them editable preferences.
+	TreeExpanded string `toml:"tree_expanded" json:"tree_expanded"`
+	TreeSelected string `toml:"tree_selected" json:"tree_selected"`
 }
 
 func xdg(name, fallback string) string {
@@ -90,7 +95,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "1s", EditorMode: "ask"},
+		TUI:  TUI{AutosaveDelay: "1s", EditorMode: "ask", TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -193,12 +198,40 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("invalid tui.editor_mode %q", str)
 		}
 		c.TUI.EditorMode = str
+	case "tui.tree_expanded":
+		str, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("tui.tree_expanded must be a string")
+		}
+		c.TUI.TreeExpanded = str
+	case "tui.tree_selected":
+		str, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("tui.tree_selected must be a string")
+		}
+		c.TUI.TreeSelected = str
 	default:
 		return fmt.Errorf("unknown key %q", k)
 	}
 	return nil
 }
-func (c *Config) Override(key string, value any) error { return c.apply(key, value, "") }
+
+// IsReadOnly reports settings that are readable through the configuration
+// APIs but are maintained by the application rather than by config set.
+func IsReadOnly(key string) bool {
+	return key == "tui.tree_expanded" || key == "tui.tree_selected"
+}
+
+func readOnlyError(key string) error {
+	return fmt.Errorf("setting %q is read-only; it is maintained by the TUI", key)
+}
+
+func (c *Config) Override(key string, value any) error {
+	if IsReadOnly(key) {
+		return readOnlyError(key)
+	}
+	return c.apply(key, value, "")
+}
 
 func ParseValue(key, text string) (any, error) {
 	switch key {
@@ -235,6 +268,56 @@ func Unset(path, key string) error {
 func UnsetContext(ctx context.Context, path, key string) error {
 	_, err := ChangeContext(ctx, path, key, "", true, nil, nil)
 	return err
+}
+
+// SaveTreeState atomically saves the TUI tag-tree expansion and selection.
+// These values are application state rather than user-editable preferences,
+// so the operation reads the latest configuration while holding the same lock
+// used by config set and preserves every unrelated key.
+func SaveTreeState(ctx context.Context, path, expanded, selected string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if path == "" {
+		path = SelectedPath("")
+	}
+	target, err := configTarget(path)
+	if err != nil {
+		return err
+	}
+	defaults := Defaults(path)
+	// Avoid materializing either a config file or its lock when a first TUI
+	// session is closing with the built-in state. If a lock already exists,
+	// another writer may be creating the file, so take the lock and reread it.
+	_, statErr := os.Lstat(target)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
+	}
+	if errors.Is(statErr, os.ErrNotExist) &&
+		expanded == defaults.TUI.TreeExpanded && selected == defaults.TUI.TreeSelected {
+		if _, lockErr := os.Lstat(filepath.Join(filepath.Dir(target), ".config.lock")); errors.Is(lockErr, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return withResolvedLock(ctx, target, func() error {
+		raw, err := readRaw(target)
+		if err != nil {
+			return err
+		}
+		current, err := fileConfig(path, raw)
+		if err != nil {
+			return err
+		}
+		if current.TUI.TreeExpanded == expanded && current.TUI.TreeSelected == selected {
+			return nil
+		}
+		put(raw, "tui.tree_expanded", expanded)
+		put(raw, "tui.tree_selected", selected)
+		return writeRawTarget(target, raw)
+	})
 }
 
 const defaultLockTimeout = 30 * time.Second

@@ -423,6 +423,15 @@ func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, 
 	if m.ExitMessage != "" {
 		_, _ = fmt.Fprintln(out, termtext.Line(m.ExitMessage))
 	}
+	if e == nil {
+		if stateErr := m.saveTreeState(); stateErr != nil {
+			// Tree state is a convenience preference. A locked or read-only
+			// config must not turn a successful note save/sync into a failed TUI
+			// exit, but the user should still know that this session was not
+			// remembered.
+			_, _ = fmt.Fprintf(out, "Warning: could not save TUI tree state: %s\n", termtext.Line(stateErr.Error()))
+		}
+	}
 	if m.ExitFailure != nil {
 		return SyncExitError{Err: m.ExitFailure}
 	}

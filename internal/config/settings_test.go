@@ -25,7 +25,13 @@ func TestSettingCoverageAndThemeRoundTrips(t *testing.T) {
 		}
 		seen[d.Key] = true
 	}
-	if len(seen) != len(flat) || len(seen) != 11 {
+	for _, d := range ReadOnlySettings() {
+		if _, ok := flat[d.Key]; !ok || seen[d.Key] {
+			t.Fatal("invalid read-only setting", d.Key)
+		}
+		seen[d.Key] = true
+	}
+	if len(seen) != len(flat) || len(seen) != 13 {
 		t.Fatal("incomplete settings coverage")
 	}
 	for _, name := range theme.Names() {

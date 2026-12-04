@@ -75,6 +75,9 @@ func (a *App) configCommands() {
 		return config.SetContext(cmd.Context(), path, args[0], args[1])
 	}})
 	cmd.AddCommand(&cobra.Command{Use: "unset KEY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if config.IsReadOnly(args[0]) {
+			return usage("setting %q is read-only; it is maintained by the TUI", args[0])
+		}
 		if !slices.ContainsFunc(config.Settings(), func(setting config.Setting) bool { return setting.Key == args[0] }) {
 			return usage("unknown key %q", args[0])
 		}
@@ -125,6 +128,11 @@ func (a *App) configCommands() {
 					keys := []string{}
 					for _, d := range config.Settings() {
 						keys = append(keys, d.Key+"\t"+d.Label)
+					}
+					if command.Name() == "get" {
+						for _, d := range config.ReadOnlySettings() {
+							keys = append(keys, d.Key+"\t"+d.Label+" (read-only)")
+						}
 					}
 					return keys, cobra.ShellCompDirectiveNoFileComp
 				}

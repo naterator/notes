@@ -33,6 +33,16 @@ func Settings() []Setting {
 	}
 }
 
+// ReadOnlySettings describes application-maintained values that may be
+// inspected from the CLI but are intentionally absent from the TUI settings
+// editor. The TUI writes these values when it closes.
+func ReadOnlySettings() []Setting {
+	return []Setting{
+		{"tui.tree_expanded", "Expanded tag trees", "TUI state", "Comma-separated tag paths opened in the tag tree", "string", "Saved automatically when the TUI closes", nil},
+		{"tui.tree_selected", "Selected tag tree", "TUI state", "Tag path selected when the TUI opens", "string", "Saved automatically when the TUI closes", nil},
+	}
+}
+
 type Override struct {
 	Key    string
 	Value  any
@@ -113,6 +123,9 @@ func inspectRaw(path string, raw map[string]any, overrides []Override) (Snapshot
 
 // ValidateText shares the same value parser and file-relative validation as Set.
 func ValidateText(path, key, text string) error {
+	if IsReadOnly(key) {
+		return readOnlyError(key)
+	}
 	v, err := ParseValue(key, text)
 	if err != nil {
 		return err
@@ -137,6 +150,9 @@ func Change(path, key, text string, unset bool, expected *StoredValue, overrides
 
 // ChangeContext updates one saved setting while honoring cancellation and a lock deadline.
 func ChangeContext(ctx context.Context, path, key, text string, unset bool, expected *StoredValue, overrides []Override) (Snapshot, error) {
+	if IsReadOnly(key) {
+		return Snapshot{}, readOnlyError(key)
+	}
 	if path == "" {
 		path = SelectedPath("")
 	}

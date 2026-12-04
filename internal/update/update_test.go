@@ -246,3 +246,49 @@ func TestBinaryDownloadIsBoundedOnDisk(t *testing.T) {
 		t.Fatalf("download exceeded size bound: %v, %v", info, err)
 	}
 }
+
+func TestParseSHA256FileSupportsNamedAndBSDChecksums(t *testing.T) {
+	const checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "gnu filename",
+			content: checksum + "  notes-linux-amd64\n",
+			want:    checksum,
+		},
+		{
+			name:    "gnu binary filename",
+			content: checksum + " *notes-linux-amd64\n",
+			want:    checksum,
+		},
+		{
+			name:    "bsd output",
+			content: "SHA256 (notes-linux-amd64) = " + checksum + "\n",
+			want:    checksum,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseSHA256File(test.content, "notes-linux-amd64")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("checksum = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestParseSHA256FileRejectsAmbiguousUnnamedChecksums(t *testing.T) {
+	const first = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const second = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	content := first + "\n" + second + "\n"
+	if _, err := parseSHA256File(content, "notes-linux-amd64"); err == nil || !strings.Contains(err.Error(), "multiple unnamed digests") {
+		t.Fatalf("ambiguous checksum file accepted: %v", err)
+	}
+}

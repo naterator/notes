@@ -57,6 +57,33 @@ func TestDownloadForRuntimePrefersCompressedAssets(t *testing.T) {
 	}
 }
 
+func TestDownloadForRuntimeFallsBackWhenCompressedChecksumIsMissing(t *testing.T) {
+	asset := func(name string) Asset { return Asset{Name: name, URL: "https://example.test/" + name} }
+	release := Release{Assets: []Asset{
+		asset("notes-linux-amd64.gz"),
+		asset("notes-linux-amd64"),
+		asset("notes-linux-amd64.sha256"),
+	}}
+	binary, checksum, err := downloadForRuntime(release, "linux", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.Name != "notes-linux-amd64" || checksum.Name != "notes-linux-amd64.sha256" {
+		t.Fatalf("selected %q and %q, want raw asset and checksum", binary.Name, checksum.Name)
+	}
+
+	// A checksum entry whose URL is empty is not usable. The raw asset remains
+	// installable because immutable GitHub assets carry an API digest.
+	release.Assets[2].URL = ""
+	binary, checksum, err = downloadForRuntime(release, "linux", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binary.Name != "notes-linux-amd64" || checksum.URL != "" {
+		t.Fatalf("selected %q and checksum %q, want raw asset with digest fallback", binary.Name, checksum.Name)
+	}
+}
+
 func TestExtractReleaseArchives(t *testing.T) {
 	body := []byte("test binary")
 	t.Run("gzip", func(t *testing.T) {

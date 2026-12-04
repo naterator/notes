@@ -48,11 +48,19 @@ def terminal_output(argv: list[str], env: dict) -> bytes:
     return bytes(output).replace(b"\r\n", b"\n")
 
 
-def drive_tui(binary: str, config: Path, repo: Path, env: dict, keys: tuple[bytes | tuple[bytes, bytes], ...], probe_resize: bool = False, command: str = "tui", extra_flags: tuple[str, ...] = (), setup_answer: bytes | None = None) -> bytes:
+def drive_tui(
+    binary: str, config: Path, repo: Path, env: dict,
+    keys: tuple[bytes | tuple[bytes, bytes], ...], probe_resize: bool = False,
+    command: str = "tui", extra_flags: tuple[str, ...] = (),
+    setup_answer: bytes | None = None, start_note: str | None = "smoke.md",
+) -> bytes:
+    argv = [binary, "--config", str(config), "--repo", str(repo), *extra_flags, command]
+    if start_note is not None:
+        argv.append(start_note)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     proc = subprocess.Popen(
-        [binary, "--config", str(config), "--repo", str(repo), *extra_flags, command, "smoke.md"],
+        argv,
         stdin=slave,
         stdout=slave,
         stderr=slave,
@@ -81,7 +89,7 @@ def drive_tui(binary: str, config: Path, repo: Path, env: dict, keys: tuple[byte
                 raise RuntimeError("TUI initialized Git before receiving an answer")
             os.write(master, setup_answer)
         if setup_answer is None or setup_answer == b"y\n":
-            wait_for(b"smoke.md [FOCUS]")
+            wait_for(f"{start_note or 'Search all notes'} [FOCUS]".encode())
         if probe_resize:
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 70, 0, 0))
             os.kill(proc.pid, signal.SIGWINCH)
@@ -134,6 +142,32 @@ def drive_tui(binary: str, config: Path, repo: Path, env: dict, keys: tuple[byte
             proc.wait()
         os.close(master)
     return bytes(output)
+
+
+def check_tree_memory(binary: str, base: Path, env: dict) -> None:
+    config = base / "tree-memory.toml"
+    config.write_text('[git]\nauto_sync = false\n[tui]\neditor_mode = "vim"\n')
+    repo = base / "tree-memory-repo"
+    argv = [binary, "--config", str(config), "--repo", str(repo)]
+    subprocess.run([*argv, "init"], env=env, check=True, stdout=subprocess.PIPE)
+    (repo / "project.md").write_text("# Project\n\nTags: #work/dev\n")
+    (repo / "inbox.md").write_text("# Inbox\n")
+
+    # Select the parent, then the child, and leave both expanded.
+    drive_tui(binary, config, repo, env, (
+        b"\x07", (b"b", b"Tree NAVIGATION"), b"G", b"k", b"\r",
+        b"G", b"\r", b"\x07", b"q",
+    ), start_note=None)
+    selected = subprocess.check_output([*argv, "config", "get", "tui.tree_selected"], env=env, text=True)
+    expanded = subprocess.check_output([*argv, "config", "get", "tui.tree_expanded"], env=env, text=True)
+    expanded_paths = {tag.strip() for tag in expanded.split(",")}
+    if selected.strip() != "work/dev" or expanded_paths != {"group:all", "work", "work/dev"}:
+        raise RuntimeError(f"TUI quit did not save the selected tag and expansions: {selected!r}, {expanded!r}")
+
+    reopened = drive_tui(binary, config, repo, env, (b"\x07", b"q"), start_note=None)
+    plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", reopened)
+    if "▾ #work (1)".encode() not in plain or "› ▾   #work/dev (1)".encode() not in plain:
+        raise RuntimeError(f"TUI did not restore the expanded parent and highlighted child: {plain[-1600:]!r}")
 
 
 def main() -> int:
@@ -348,6 +382,7 @@ def main() -> int:
         for theme in themes:
             notes("config", "set", "theme", theme)
             drive_tui(binary, config, repo, color_env, (b"\x07", b"q"))
+        check_tree_memory(binary, base, env)
         check_sync(b"via TUI")
         if b"traditional" not in git("--git-dir", str(remote), "show", "main:smoke.md"):
             raise RuntimeError("traditional TUI edit did not reach origin")

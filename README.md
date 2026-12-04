@@ -9,7 +9,7 @@
 - The borderless TUI puts search up top, the editor on the left, and tags and notes on the right. Pick Traditional or Vim-style keys.
 - You can sync with Git automatically, pick a theme, and update the binary when you’re ready.
 
-![Recorded Notes session: accepting repository setup, editing in the TUI, then using CLI commands](assets/demo.gif)
+![Notes terminal walkthrough showing note creation, search, the daily journal, and the restored tag tree](assets/demo.gif)
 
 [Replayable terminal recording](assets/demo.cast) · [Recording script](scripts/record_demo.py)
 
@@ -117,6 +117,7 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 
 - On first launch, Vim is preselected; choose Vim or Traditional (nano-like). The choice is saved as `tui.editor_mode`.
 - The sidebar lists All notes and Untagged separately from real tags named `#all` and `#untagged`. The search box and sidebar have their own background shades. You can still see where focus and selection are with color off.
+- When you quit the TUI, Notes saves the selected tag and open branches for the next launch. The config file stores one tag path in `tui.tree_selected` and comma-separated paths in `tui.tree_expanded`, for example `group:all,work,work/project`. Use `group:all` and `group:untagged` for the built-in groups. Both values are read-only in the CLI and appear in `notes config get` and `notes config render`.
 - The search bar shows NOTES in a box. Terminals that confirm support for Kitty graphics with Unicode placeholders show the project logo in its place.
 - Open the TUI without a note and focus starts in the search box. `notes tui NOTE` and TUI-backed `notes edit NOTE` start with the editor focused. `[FOCUS]`, a pane marker, and the footer show the current area and mode, including without color.
 - `Ctrl+G` shows action keys: `n` new, `j` journal, `t` tags, `f` find in note, `a` all-notes search, `b` tree, `e` editor, `s` save, `y` sync, `r` refresh, `c` settings, `q` quit, `h` help. `Ctrl+S` and `Ctrl+Q` also work where the terminal passes them through.

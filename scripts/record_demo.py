@@ -1,8 +1,9 @@
-r"""Record a real Notes TUI-then-CLI session as an asciicast v2 file.
+r"""Record a real Notes TUI walkthrough as an asciicast v2 file.
 
 Usage: python3 scripts/record_demo.py /path/to/notes assets/demo.cast
 Render the GIF with asciinema agg 1.9.0:
-    agg --theme nord --text-font-family Menlo --font-size 18 --line-height 1.35 \
+    agg --renderer resvg --theme nord --text-font-family Menlo --font-size 18 \
+        --line-height 1.35 \
         --speed 1.15 --fps-cap 18 --last-frame-duration 2.5 assets/demo.cast assets/demo.gif
 Only temporary sample notes/config are used. No terminal output is fabricated.
 """
@@ -44,6 +45,8 @@ class Recording:
             "NOTES_COLOR": "always",
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
             "TERM": "xterm-256color", "COLORTERM": "truecolor",
+            # The cast renders in a text terminal without Kitty graphics.
+            "TERM_PROGRAM": "Apple_Terminal",
             "PATH": str(base / "bin") + os.pathsep + env["PATH"],
             "HISTFILE": os.devnull,
             "XDG_STATE_HOME": str(base / "state"),
@@ -102,6 +105,9 @@ class Recording:
         else:
             self.hold(0.2)
 
+    def mark(self, label):
+        self.events.append([round(time.monotonic() - self.started, 4), "m", label])
+
     def type(self, text, delay=0.055):
         for character in text:
             self.send(("\r" if character == "\n" else character).encode())
@@ -129,11 +135,11 @@ class Recording:
 
     def append(self, text):
         self.key(b"G")
-        self.key(b"o")
+        self.key(b"o", "INSERT")
         self.type(text, 0.04)
-        self.key(b"\x1b")
+        self.key(b"\x1b", "NORMAL")
         self.key(b"\x07")
-        self.key(b"s")
+        self.key(b"s", "Saved ")
         self.hold(1.7)
 
     def close(self):
@@ -142,10 +148,10 @@ class Recording:
             self.proc.wait(timeout=5)
         os.close(self.master)
 
-    def save(self, path):
+    def save(self, path, version):
         header = {
             "version": 2, "width": 96, "height": 28,
-            "timestamp": self.timestamp, "title": "Notes: TUI, then CLI",
+            "timestamp": self.timestamp, "title": f"Notes {version} TUI walkthrough",
             "env": {"TERM": "xterm-256color", "SHELL": "/bin/bash"},
         }
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,45 +164,72 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="notes-demo-") as temp:
+    version = json.loads(subprocess.check_output([binary, "version", "--json"]))["version"]
+    with tempfile.TemporaryDirectory(prefix="notes-demo-", dir="/tmp") as temp:
         base = Path(temp)
         session = Recording(binary, base)
         try:
             session.wait("❯ ")
+            session.mark("Open Notes")
             session.type("notes tui")
             session.key(b"\r", "[y/N]")
             session.hold(1.8)
-            session.key(b"y\r", "[FOCUS]")
+            session.key(b"y\r", "Search all notes")
+            session.wait("NOTES")
             session.hold(1)
-            session.new_note("Weekend plans", "weekend ideas")
-            session.append("- Pick a trail\n- Pack lunch\n- Check the weather")
-            session.new_note("Gear checklist", "outdoors gear")
-            session.append("- Water bottle\n- Lightweight jacket\n- First aid kit")
+            session.mark("Create and tag notes")
+            session.new_note("Weekend plans", "trip/plan ideas")
+            session.append("- Pick a trail\n- Pack lunch")
+            session.new_note("Gear checklist", "trip/gear")
+            session.append("- Water bottle\n- Lightweight jacket")
+            session.mark("Search and edit")
             session.key(b"\x07")
             session.key(b"a")
             session.type("Weekend")
             session.hold(1)
             session.key(b"\r", "weekend-plans.md [FOCUS]")
             session.append("- Invite a friend")
+            session.mark("Open the daily journal")
+            session.key(b"\x07")
+            session.key(b"a")
+            session.key(b"\x15")
+            session.key(b"\x07")
+            session.key(b"j", "## Activities")
             session.hold(1)
+            session.append("- Trail map is ready")
+            session.mark("Restore the tag tree")
+            session.key(b"\x07")
+            session.key(b"b", "Tags / notes [FOCUS]")
+            session.key(b"G")
+            session.key(b"k")
+            session.key(b"k")
+            session.key(b"\r")
+            session.key(b"G")
+            session.key(b"\r")
+            session.key(b"\x07")
+            session.key(b"q", "❯ ")
+            session.type("notes tui")
+            start = len(session.output)
+            session.key(b"\r", "Search all notes")
+            session.wait("› ▾   #trip/plan (1)", start)
+            session.hold(2)
+            session.mark("Find notes from the shell")
             session.key(b"\x07")
             session.key(b"q", "❯ ")
             session.key(b"\x0c")
-            session.command('notes new "Reading list" --category personal --tag reading/books')
-            session.command("notes list --tag-prefix reading --relative")
-            session.command('notes show "$(notes find \'Weekend plans\')"', pause=2.5)
-            session.key(b"\x0c")
-            session.command("notes find jacket --relative")
+            session.command("notes find trail --relative")
             session.command("notes tags --tree --counts")
-            session.command('notes journal add "Planned the weekend" --section activities --tag weekend --date 2026-09-29')
             session.hold(2)
             weekend = list((base / "repo").rglob("*weekend-plans.md"))
             gear = list((base / "repo").rglob("*gear-checklist.md"))
-            assert len(weekend) == len(gear) == 1
+            journal = list((base / "repo/journal").rglob("*.md"))
+            assert len(weekend) == len(gear) == len(journal) == 1
             assert "Invite a friend" in weekend[0].read_text()
+            assert "#trip/plan" in weekend[0].read_text()
             assert "Lightweight jacket" in gear[0].read_text()
-            assert "Planned the weekend" in (base / "repo/journal/2026/09/2026-09-29.md").read_text()
-            session.save(args.output)
+            assert "#trip/gear" in gear[0].read_text()
+            assert "Trail map is ready" in journal[0].read_text().partition("## Notes\n")[2]
+            session.save(args.output, version)
             print(f"Recorded {session.events[-1][0]:.1f}s of actual terminal output to {args.output}")
         finally:
             session.close()

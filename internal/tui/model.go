@@ -297,7 +297,11 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	q.Focus()
 	p := textinput.New()
 	p.SetWidth(60)
-	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTagKey: allGroupKey, Expanded: map[string]bool{"all": true, allGroupKey: true}}
+	selectedKey := treeStateKey(c.TUI.TreeSelected)
+	if selectedKey == "" {
+		selectedKey = allGroupKey
+	}
+	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded)}
 	if c.Git.AutoSync {
 		// A clean launch should not turn the first one-second tick into an
 		// unconditional fetch.  The first due check happens after the configured
@@ -315,6 +319,17 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	queryEditor.SingleLine = true
 	m.QueryVim = ptrEditor(queryEditor)
 	m.rebuildRows()
+	// Keep the historic fresh-launch cursor on the first note under the
+	// built-in all-notes state. Explicit nondefault selections are restored as
+	// root rows so the tag is visibly highlighted when the tree is opened.
+	if selectedKey != allGroupKey && !m.highlightTreeRoot(selectedKey) {
+		// A tag can disappear between two launches. Keep the active filter and
+		// cursor on the stable synthetic all-notes root instead of leaving a
+		// stale path selected.
+		m.SelectedTag = "all"
+		m.SelectedTagKey = allGroupKey
+		m.rebuildRows()
+	}
 	if start != "" {
 		if e = m.open(start); e != nil {
 			return nil, e
@@ -347,6 +362,82 @@ func actualTagKey(tag string) string {
 		return "tag:" + tag
 	}
 	return tag
+}
+
+// treeStateKey converts the compact config spelling into the internal row key.
+// Synthetic groups use an explicit group: prefix so they cannot collide with
+// real tags named "all" or "untagged". All other values are tag paths.
+func treeStateKey(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ""
+	}
+	if path == allGroupKey || path == untaggedGroupKey {
+		return path
+	}
+	return actualTagKey(path)
+}
+
+func treeStateTag(key string) string {
+	switch key {
+	case allGroupKey:
+		return "all"
+	case untaggedGroupKey:
+		return "untagged"
+	default:
+		return strings.TrimPrefix(key, "tag:")
+	}
+}
+
+func expandedTreeState(value string) map[string]bool {
+	expanded := make(map[string]bool)
+	for _, path := range strings.Split(value, ",") {
+		if key := treeStateKey(path); key != "" {
+			expanded[key] = true
+		}
+	}
+	return expanded
+}
+
+func (m *Model) highlightTreeRoot(key string) bool {
+	for i, row := range m.Rows {
+		if row.Root && row.Key == key {
+			m.Selected = i
+			return true
+		}
+	}
+	return false
+}
+
+// treeStateValues serializes the current roots in sidebar order.
+func (m *Model) treeStateValues() (expanded, selected string) {
+	selected = allGroupKey
+	selectedKey := m.selectedTagKey()
+	var paths []string
+	for _, row := range m.Rows {
+		if !row.Root {
+			continue
+		}
+		path := strings.TrimPrefix(row.Key, "tag:")
+		if m.Expanded[row.Key] {
+			paths = append(paths, path)
+		}
+		if row.Key == selectedKey {
+			selected = path
+		}
+	}
+	return strings.Join(paths, ","), selected
+}
+
+func (m *Model) saveTreeState() error {
+	if m.Config.Path == "" {
+		return nil
+	}
+	expanded, selected := m.treeStateValues()
+	// Bound the wait for the config lock during shutdown.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return config.SaveTreeState(ctx, m.Config.Path, expanded, selected)
 }
 
 func noteInTagKey(n notebook.Note, key string) bool {
