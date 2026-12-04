@@ -260,11 +260,7 @@ func (m *Model) overlayView() string {
 			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
 	case "command":
-		title = "Command"
-		body = ":" + inputView(&m.Prompt, inner-1) + "\n\nnew journal tags find search tree editor w sync refresh warnings q help settings config themes"
-		if m.DialogMessage != "" {
-			body += "\n\n" + termtext.Line(m.DialogMessage)
-		}
+		return m.commandPaletteView()
 	case "conflict":
 		title = "Note changed outside Notes"
 		body = termtext.Line(m.Message) + "\n\nr reload disk · c save a recovery draft outside Git · x save draft and exit · Esc keep editing"
@@ -352,7 +348,7 @@ func (m *Model) View() tea.View {
 		marker = m.palette().Warning
 	}
 	status = m.textStyle(marker, canvas).Render("●") + " " + status
-	footerHint := "Ctrl+G n New · Ctrl+G c Settings · Ctrl+G h Help · Tab Focus"
+	footerHint := "Ctrl+P Commands · Ctrl+G n New · Ctrl+G c Settings · Ctrl+G h Help · Tab Focus"
 	if m.Leader {
 		status, footerHint = leaderHints(l.width - 4)
 	}

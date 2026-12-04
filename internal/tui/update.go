@@ -6,8 +6,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -188,7 +186,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				field, cmd := m.Fields[m.Field].Update(v)
 				m.Fields[m.Field] = field
 				return m, cmd
-			} else if m.Overlay == "tags" || m.Overlay == "find" || m.Overlay == "command" {
+			} else if m.Overlay == "command" {
+				return m, m.updateCommandFilter(v)
+			} else if m.Overlay == "tags" || m.Overlay == "find" {
 				prompt, cmd := m.Prompt.Update(v)
 				m.Prompt = prompt
 				return m, cmd
@@ -239,6 +239,15 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if key == "ctrl+p" {
+		switch m.Overlay {
+		case "":
+			return m, m.action(actionForSequence(key))
+		case "command":
+			m.closeOverlay()
+			return m, nil
+		}
+	}
 	if key == "ctrl+g" {
 		m.Leader = true
 		return m, nil
@@ -283,6 +292,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
 	// After r, f, F, t or T the next key is a literal character, even / or :.
 	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar()
+	if m.Focus == "search" && !entry && m.QueryVim != nil {
+		replacing = m.QueryVim.AwaitingChar()
+	}
 	if key == "?" && !entry && !replacing {
 		return m, m.action(actionForSequence("?"))
 	}
@@ -747,45 +759,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Prompt = p
 		return m, cmd
 	case "command":
-		if key == "tab" {
-			prefix := strings.TrimSpace(strings.TrimPrefix(m.Prompt.Value(), ":"))
-			matches := []string{}
-			for _, b := range bindings {
-				for _, alias := range b.Commands {
-					if strings.HasPrefix(alias, prefix) && !slices.Contains(matches, alias) {
-						matches = append(matches, alias)
-					}
-				}
-			}
-			if len(matches) == 1 {
-				m.Prompt.SetValue(matches[0])
-			} else if len(matches) > 1 {
-				m.DialogMessage = termtext.Line("Commands: " + strings.Join(matches, ", "))
-			}
-			return m, nil
-		}
-		if key == "enter" {
-			name := strings.TrimSpace(strings.TrimPrefix(m.Prompt.Value(), ":"))
-			if name == "$" {
-				m.closeOverlay()
-				m.gotoLine(0)
-				return m, nil
-			}
-			if line, err := strconv.Atoi(name); err == nil {
-				m.closeOverlay()
-				m.gotoLine(max(1, line))
-				return m, nil
-			}
-			if a := actionForCommand(name); a != "" {
-				m.closeOverlay()
-				return m, m.action(a)
-			}
-			m.DialogMessage = termtext.Line("Unknown command: " + name)
-			return m, nil
-		}
-		p, cmd := m.Prompt.Update(k)
-		m.Prompt = p
-		return m, cmd
+		return m, m.commandPaletteKey(k)
 	}
 	return m, nil
 }

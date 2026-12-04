@@ -90,7 +90,8 @@ var bindings = []Binding{
 	{"ctrl+q", "quit", "all", "Quit safely", []string{"q", "quit"}, 3},
 	{"ctrl+g q", "quit", "all", "Quit safely", nil, 3},
 	{"/", "find", "search/command", "Find in current note", nil, 3},
-	{":", "command", "navigation", "Run a note command", nil, 3},
+	{"ctrl+p", "command", "all", "Open the command palette", nil, 3},
+	{":", "command", "navigation", "Open the command palette", nil, 3},
 	{"ctrl+o", "save", "traditional entry", "Save note", nil, 4},
 	{"wq", "save-quit", "command", "Save and quit", []string{"wq"}, 3},
 }
@@ -201,6 +202,7 @@ type Model struct {
 	MatchAt                    int
 	TagPreview                 string
 	HelpOffset                 int
+	CommandSelection           int
 }
 
 // singleLineSearch keeps the global query compatible with the one-line
@@ -1254,6 +1256,7 @@ func (m *Model) action(a string) tea.Cmd {
 	case "save-quit":
 		return m.quitAfterSave()
 	case "command":
+		m.CommandSelection = 0
 		m.promptFor("command", "")
 	}
 	return nil
