@@ -719,8 +719,11 @@ func TestAutosaveKeepsEditorUndo(t *testing.T) {
 	before := m.Editor.Value()
 	press(m, 'i', "i", 0)
 	press(m, 'X', "X", 0)
-	m.LastEdit = time.Now().Add(-2 * time.Second)
-	m.maybeAutosave(time.Now())
+	m.maybeAutosave(m.LastEdit.Add(5*time.Second - time.Millisecond))
+	if !m.Dirty {
+		t.Fatal("autosaved before five seconds of inactivity")
+	}
+	m.maybeAutosave(m.LastEdit.Add(5 * time.Second))
 	if m.Dirty {
 		t.Fatal("autosave did not clear dirty state")
 	}

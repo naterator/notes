@@ -44,9 +44,8 @@ func (a *App) configCommands() {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
 		}
-		return render(cmd, args)
+		return cmd.Help()
 	}}
-	cmd.Flags().BoolVar(&renderJSON, "json", false, "print effective JSON")
 	r := &cobra.Command{Use: "render", RunE: render}
 	r.Flags().BoolVar(&renderJSON, "json", false, "print effective JSON")
 	cmd.AddCommand(r)

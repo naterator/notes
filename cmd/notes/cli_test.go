@@ -28,6 +28,47 @@ func initTestRepo(t *testing.T, args []string) {
 	}
 }
 
+func TestConfigShowsHelpWithoutLoadingSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	help, err := run(t, "", "--config", path, "config", "--help")
+	if err != nil || !strings.Contains(help, "Available Commands") || !strings.Contains(help, "render") {
+		t.Fatalf("config help: %q, %v", help, err)
+	}
+	out, err := run(t, "", "--config", path, "config")
+	if err != nil || out != help {
+		t.Fatalf("bare config output: %q, %v; want %q", out, err, help)
+	}
+	if out, err := run(t, "", "--config", path, "config", "render"); ExitCode(err) != 1 || out != "" {
+		t.Fatalf("rendering malformed config: %q, %v", out, err)
+	}
+}
+
+func TestConfigRenderAutosaveDelay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	check := func(want string) {
+		t.Helper()
+		out, err := run(t, "", "--config", path, "config", "render", "--json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c config.Config
+		if err := json.Unmarshal([]byte(out), &c); err != nil {
+			t.Fatal(err)
+		}
+		if c.TUI.AutosaveDelay != want {
+			t.Fatalf("rendered autosave delay = %q, want %q", c.TUI.AutosaveDelay, want)
+		}
+	}
+	check("5s")
+	if err := os.WriteFile(path, []byte("[tui]\nautosave_delay = '1s'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("1s")
+}
+
 func TestTopLevelShortcuts(t *testing.T) {
 	a := New(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
 	for _, pair := range [][2]string{

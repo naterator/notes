@@ -95,7 +95,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "1s", EditorMode: "ask", TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
