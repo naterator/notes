@@ -79,7 +79,7 @@ jobs:
       matrix:
         include:
           - name: Linux x86-64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             raw: notes-linux-amd64
             updater: true
           - name: Linux ARM64
