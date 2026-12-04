@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
@@ -46,53 +48,24 @@ func (a *App) configCommands() {
 		}
 		return cmd.Help()
 	}}
-	r := &cobra.Command{Use: "render", RunE: render}
+	r := &cobra.Command{Use: "render", Aliases: []string{"r", "re"}, Short: "Print the effective settings", RunE: render}
 	r.Flags().BoolVar(&renderJSON, "json", false, "print effective JSON")
 	cmd.AddCommand(r)
-	cmd.AddCommand(&cobra.Command{Use: "path", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	cmd.AddCommand(&cobra.Command{Use: "path", Short: "Print the config file path", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		return a.printValue(config.SelectedPath(a.ConfigFile))
 	}})
-	cmd.AddCommand(&cobra.Command{Use: "get KEY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		c, e := a.config()
-		if e != nil {
-			return e
-		}
-		v, e := config.Get(c, args[0])
-		if e != nil {
-			return UsageError{e}
-		}
-		if s, ok := v.(string); ok {
-			return a.printValue(s)
-		}
-		return json.NewEncoder(a.Out).Encode(v)
-	}})
-	cmd.AddCommand(&cobra.Command{Use: "set KEY VALUE", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
-		path := config.SelectedPath(a.ConfigFile)
-		if err := config.ValidateText(path, args[0], args[1]); err != nil {
-			return UsageError{err}
-		}
-		return config.SetContext(cmd.Context(), path, args[0], args[1])
-	}})
-	cmd.AddCommand(&cobra.Command{Use: "unset KEY", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if config.IsReadOnly(args[0]) {
-			return usage("setting %q is read-only; it is maintained by the TUI", args[0])
-		}
-		if !slices.ContainsFunc(config.Settings(), func(setting config.Setting) bool { return setting.Key == args[0] }) {
-			return usage("unknown key %q", args[0])
-		}
-		if err := config.UnsetContext(cmd.Context(), config.SelectedPath(a.ConfigFile), args[0]); err != nil {
-			return err
-		}
-		for _, pair := range [][2]string{{"repo", "NOTES_REPO"}, {"theme", "NOTES_THEME"}, {"color", "NOTES_COLOR"}} {
-			if args[0] == pair[0] {
-				if _, set := os.LookupEnv(pair[1]); set {
-					_, _ = fmt.Fprintf(a.Err, "%s remains overridden by %s\n", args[0], pair[1])
-				}
-			}
-		}
-		return nil
-	}})
-	cmd.AddCommand(&cobra.Command{Use: "edit", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	cmd.AddCommand(
+		&cobra.Command{Use: "get KEY", Aliases: []string{"g", "ge"}, Hidden: true, Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, args []string) error {
+			return a.getConfigValue(args[0])
+		}},
+		&cobra.Command{Use: "set KEY VALUE", Aliases: []string{"s", "se"}, Hidden: true, Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+			return a.setConfigValue(cmd.Context(), args[0], args[1])
+		}},
+		&cobra.Command{Use: "unset KEY", Aliases: []string{"u", "un", "uns", "unse"}, Hidden: true, Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			return a.unsetConfigValue(cmd.Context(), args[0])
+		}},
+	)
+	cmd.AddCommand(&cobra.Command{Use: "edit", Aliases: []string{"e", "ed", "edi"}, Short: "Open the config file in an external editor", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		path := config.SelectedPath(a.ConfigFile)
 		c, e := config.Load(path)
 		if e != nil {
@@ -112,14 +85,18 @@ func (a *App) configCommands() {
 		_, e = config.Load(path)
 		return e
 	}})
-	cmd.AddCommand(&cobra.Command{Use: "themes", Short: "List CLI and TUI color themes", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	themes := &cobra.Command{Use: "themes", Hidden: true, Short: "List CLI and TUI color themes", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		for _, scheme := range theme.List() {
 			if _, err := fmt.Fprintf(a.Out, "%s\t%s\n", scheme.ID, scheme.Description); err != nil {
 				return err
 			}
 		}
 		return nil
-	}})
+	}}
+	cmd.AddCommand(themes)
+	for _, setting := range append(config.Settings(), config.ReadOnlySettings()...) {
+		cmd.AddCommand(a.configSettingCommand(setting))
+	}
 	for _, child := range cmd.Commands() {
 		if child.Name() == "get" || child.Name() == "set" || child.Name() == "unset" {
 			child.ValidArgsFunction = func(command *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
@@ -150,6 +127,125 @@ func (a *App) configCommands() {
 		}
 	}
 	a.Root.AddCommand(cmd)
+}
+
+func (a *App) getConfigValue(key string) error {
+	c, err := a.config()
+	if err != nil {
+		return err
+	}
+	value, err := config.Get(c, key)
+	if err != nil {
+		return UsageError{err}
+	}
+	if text, ok := value.(string); ok {
+		return a.printValue(text)
+	}
+	return json.NewEncoder(a.Out).Encode(value)
+}
+
+func (a *App) setConfigValue(ctx context.Context, key, value string) error {
+	path := config.SelectedPath(a.ConfigFile)
+	if err := config.ValidateText(path, key, value); err != nil {
+		return UsageError{err}
+	}
+	return config.SetContext(ctx, path, key, value)
+}
+
+func (a *App) unsetConfigValue(ctx context.Context, key string) error {
+	if config.IsReadOnly(key) {
+		return usage("setting %q is read-only. The TUI maintains its value", key)
+	}
+	if !slices.ContainsFunc(config.Settings(), func(setting config.Setting) bool { return setting.Key == key }) {
+		return usage("unknown key %q", key)
+	}
+	if err := config.UnsetContext(ctx, config.SelectedPath(a.ConfigFile), key); err != nil {
+		return err
+	}
+	for _, pair := range [][2]string{{"repo", "NOTES_REPO"}, {"theme", "NOTES_THEME"}, {"color", "NOTES_COLOR"}} {
+		if key == pair[0] {
+			if _, set := os.LookupEnv(pair[1]); set {
+				_, _ = fmt.Fprintf(a.Err, "%s remains overridden by %s\n", key, pair[1])
+			}
+		}
+	}
+	return nil
+}
+
+func (a *App) configSettingCommand(setting config.Setting) *cobra.Command {
+	name := strings.NewReplacer(".", "-", "_", "-").Replace(setting.Key)
+	readOnly := config.IsReadOnly(setting.Key)
+	command := &cobra.Command{
+		Use:   name,
+		Short: setting.Label,
+		Long:  setting.Help,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				if readOnly && (args[0] == "set" || args[0] == "unset") {
+					return usage("setting %q is read-only. The TUI maintains its value", name)
+				}
+				return unknownSubcommand(cmd, args)
+			}
+			return cmd.Help()
+		},
+	}
+	if name != setting.Key {
+		command.Aliases = []string{setting.Key}
+	}
+	if readOnly {
+		command.Short += " (read-only)"
+		command.Long += ". The TUI maintains this read-only setting."
+	}
+	command.AddCommand(&cobra.Command{
+		Use:   "get",
+		Short: "Print the current value",
+		Args:  cobra.NoArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return a.getConfigValue(setting.Key)
+		},
+	})
+	if !readOnly {
+		set := &cobra.Command{
+			Use:   "set VALUE",
+			Short: "Save a new value",
+			Args:  cobra.ExactArgs(1),
+			RunE: func(cmd *cobra.Command, args []string) error {
+				return a.setConfigValue(cmd.Context(), setting.Key, args[0])
+			},
+		}
+		set.ValidArgs = append(set.ValidArgs, setting.Options...)
+		if setting.Key == "theme" {
+			set.ValidArgs = theme.AcceptedNames()
+		}
+		command.AddCommand(set, &cobra.Command{
+			Use:   "unset",
+			Short: "Remove the saved value",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return a.unsetConfigValue(cmd.Context(), setting.Key)
+			},
+		})
+	}
+	if len(setting.Options) > 0 {
+		list := &cobra.Command{
+			Use:   "list",
+			Short: "List available values",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				if setting.Key == "theme" {
+					return a.writeThemeList()
+				}
+				for _, value := range setting.Options {
+					if _, err := fmt.Fprintln(a.Out, value); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		}
+		command.AddCommand(list)
+	}
+	return command
 }
 func (a *App) initCommand() {
 	a.Root.AddCommand(&cobra.Command{

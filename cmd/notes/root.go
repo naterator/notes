@@ -299,7 +299,7 @@ func resolveEditor(c config.Config) ([]string, error) {
 			}
 		}
 	}
-	return nil, fmt.Errorf("%w; set EDITOR or run notes config set editor '[\"vim\"]'", errNoEditor)
+	return nil, fmt.Errorf("%w; set EDITOR or run notes config editor set '[\"vim\"]'", errNoEditor)
 }
 func (a *App) launchEditor(ctx context.Context, c config.Config, path string) error {
 	parts, e := resolveEditor(c)

@@ -539,3 +539,65 @@ func TestThemeCompletionAndLaunchContext(t *testing.T) {
 		t.Fatal("render leaked internal launch metadata")
 	}
 }
+
+func TestOptionConfigCommands(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "config.toml")
+
+	help, err := run(t, "", "--config", path, "config", "theme")
+	if err != nil || !strings.Contains(help, "get") || !strings.Contains(help, "list") || !strings.Contains(help, "set") {
+		t.Fatalf("theme help: %q, %v", help, err)
+	}
+	list, err := run(t, "", "--config", path, "config", "theme", "list")
+	if err != nil || !strings.Contains(list, "NAME") || !strings.Contains(list, "TITLE") || !strings.Contains(list, "SWATCHES") || !strings.Contains(list, "catppuccin") {
+		t.Fatalf("theme list: %q, %v", list, err)
+	}
+	if strings.Contains(list, "\x1b[") {
+		t.Fatal("theme list unexpectedly colored a non-terminal buffer")
+	}
+	colored, err := run(t, "", "--config", path, "--color", "always", "config", "theme", "list")
+	if err != nil || !strings.Contains(colored, "\x1b[48;2;") {
+		t.Fatalf("theme swatches did not honor --color always: %q, %v", colored, err)
+	}
+	plain, err := run(t, "", "--config", path, "--color", "always", "--no-color", "config", "theme", "list")
+	if err != nil || plain != list || !strings.Contains(plain, "#") {
+		t.Fatalf("theme swatches did not honor --no-color: %q, %v", plain, err)
+	}
+
+	if _, err = run(t, "", "--config", path, "config", "theme", "set", "nord"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run(t, "", "--config", path, "config", "theme", "set", "unknown-theme"); ExitCode(err) != 2 {
+		t.Fatalf("invalid theme was accepted: %v", err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "theme", "get"); err != nil || got != "nord\n" {
+		t.Fatalf("theme get: %q, %v", got, err)
+	}
+	if _, err = run(t, "", "--config", path, "config", "tui-default", "set", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "tui-default", "get"); err != nil || got != "true\n" {
+		t.Fatalf("hyphenated option get: %q, %v", got, err)
+	}
+	if _, err = run(t, "", "--config", path, "config", "git-auto-sync", "set", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "git-auto-sync", "get"); err != nil || got != "false\n" {
+		t.Fatalf("underscore option get: %q, %v", got, err)
+	}
+	if _, err = run(t, "", "--config", path, "config", "git.auto_sync", "unset"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "git-auto-sync", "get"); err != nil || got != "true\n" {
+		t.Fatalf("unsetting a preference through its dotted alias: %q, %v", got, err)
+	}
+	if _, err = run(t, "", "--config", path, "config", "tui-tree-selected", "set", "work"); ExitCode(err) != 2 || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("read-only option accepted: %v", err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "tui-tree-selected", "get"); err != nil || got != "group:all\n" {
+		t.Fatalf("read-only option get: %q, %v", got, err)
+	}
+	if got, err := run(t, "", "--config", path, "config", "get", "theme"); err != nil || got != "nord\n" {
+		t.Fatalf("legacy config get: %q, %v", got, err)
+	}
+}
