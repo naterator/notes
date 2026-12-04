@@ -18,8 +18,11 @@ func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 	if m.Overlay != "command" {
 		t.Fatalf("Ctrl+P opened %q, want command palette", m.Overlay)
 	}
+	if width := lipgloss.Width(m.commandPaletteView()); width != 50 {
+		t.Fatalf("compact palette width = %d, want 50", width)
+	}
 	press(m, tea.KeyUp, "", 0)
-	last := matchingCommands("")[m.CommandSelection]
+	last := m.matchingCommands(m.paletteCommands(), "")[m.CommandSelection]
 	initial := ansi.Strip(m.View().Content)
 	for _, expected := range []string{"Command palette", "Find a command", "› " + last.label, "Esc Close"} {
 		if !strings.Contains(initial, expected) {
@@ -54,6 +57,9 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	}
 	if !strings.Contains(frame, "Command palette") {
 		t.Fatal("command palette title is missing")
+	}
+	if width := lipgloss.Width(m.commandPaletteView()); width != 56 {
+		t.Fatalf("palette width = %d, want 56", width)
 	}
 	if got, want := lipgloss.Height(m.View().Content), 30; got != want {
 		t.Fatalf("palette changed the terminal height: got %d, want %d", got, want)
@@ -174,4 +180,129 @@ func TestCommandPaletteCancelPreservesEntry(t *testing.T) {
 			}
 		})
 	}
+}
+
+func choosePaletteShortcut(t *testing.T, m *Model, keys string) tea.Cmd {
+	t.Helper()
+	press(m, 'g', "", tea.ModCtrl)
+	press(m, 'p', "p", 0)
+	if m.Overlay != "command" {
+		t.Fatalf("palette did not open in this context: %q", m.Overlay)
+	}
+	items := m.matchingCommands(m.paletteCommands(), "")
+	for i, item := range items {
+		if item.keys == keys {
+			for j := 0; j < i; j++ {
+				press(m, tea.KeyDown, "", 0)
+			}
+			_, cmd := m.Update(pressForKeyName("enter"))
+			return cmd
+		}
+	}
+	t.Fatalf("shortcut %q is missing in %s (%s)", keys, m.Focus, m.paletteOrigin())
+	return nil
+}
+
+func TestCommandPaletteRunsContextualActions(t *testing.T) {
+	t.Run("search", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		m.Query.SetValue("first second")
+		m.Query.CursorEnd()
+		choosePaletteShortcut(t, m, "ctrl+w")
+		if m.Overlay != "" || m.SearchMode != "INPUT" || strings.TrimSpace(m.Query.Value()) != "first" {
+			t.Fatalf("palette did not edit the search field: %q, %q", m.Overlay, m.Query.Value())
+		}
+	})
+	t.Run("tree", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		m.focus("tree")
+		if !m.highlightTreeRoot(allGroupKey) {
+			t.Fatal("All notes is missing")
+		}
+		choosePaletteShortcut(t, m, "enter")
+		if m.Overlay != "" || !m.Expanded[allGroupKey] || m.Focus != "tree" {
+			t.Fatalf("palette did not expand All notes: %q, %v", m.Overlay, m.Expanded)
+		}
+	})
+	t.Run("editor", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		if err := m.open("question.md"); err != nil {
+			t.Fatal(err)
+		}
+		m.focus("editor")
+		before := m.Editor.Value()
+		press(m, 'p', "", tea.ModCtrl)
+		catalog := m.paletteCommands()
+		for query, keys := range map[string]string{"dd": "d d", "dw": "d w", "y$": "y $", "W": "W"} {
+			if items := m.matchingCommands(catalog, query); len(items) == 0 || items[0].keys != keys {
+				t.Fatalf("%q did not match the exact Vim keys %q", query, keys)
+			}
+		}
+		m.Update(tea.PasteMsg{Content: "dd"})
+		if items := m.matchingCommands(m.paletteCommands(), "dd"); len(items) == 0 || items[0].keys != "d d" {
+			t.Fatal("the Vim delete-line keys are not directly searchable")
+		}
+		press(m, tea.KeyEnter, "", 0)
+		if m.Editor.Value() == before || !m.Dirty || m.Overlay != "" {
+			t.Fatal("palette delete did not change the active editor")
+		}
+		press(m, 'd', "d", 0)
+		pending := m.Editor.Prefix
+		if pending == "" {
+			t.Fatal("delete operator not pending")
+		}
+		press(m, 'p', "", tea.ModCtrl)
+		press(m, tea.KeyEsc, "", 0)
+		if m.Editor.Prefix != pending {
+			t.Fatal("closing the palette lost the pending Vim operator")
+		}
+	})
+	t.Run("visual selection", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		if err := m.open("question.md"); err != nil {
+			t.Fatal(err)
+		}
+		m.focus("editor")
+		m.Editor.Pos = strings.Index(m.Editor.Value(), "Question")
+		press(m, 'v', "v", 0)
+		press(m, 'l', "l", 0)
+		choosePaletteShortcut(t, m, "U")
+		if m.Overlay != "" || !strings.Contains(m.Editor.Value(), "QUestion") {
+			t.Fatalf("palette did not edit the Visual selection: %q", m.Editor.Value())
+		}
+	})
+	t.Run("new note", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		m.openNew()
+		m.Fields[0].SetValue("Draft title")
+		choosePaletteShortcut(t, m, "tab")
+		if m.Overlay != "new" || m.Field != 1 || m.Fields[0].Value() != "Draft title" {
+			t.Fatal("new-note field navigation did not preserve the draft")
+		}
+	})
+	t.Run("find prompt", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		if err := m.open("question.md"); err != nil {
+			t.Fatal(err)
+		}
+		m.find()
+		m.Prompt.SetValue("Question")
+		choosePaletteShortcut(t, m, "enter")
+		if m.NoteSearch != "Question" || m.Overlay != "" || m.Focus != "editor" {
+			t.Fatal("running find from the palette lost the current search text")
+		}
+	})
+	t.Run("settings", func(t *testing.T) {
+		m := modelFixture(t, "vim")
+		settingsCmd(t, m, m.openSettings(false))
+		m.Settings.Selected = 1
+		press(m, 'p', "", tea.ModCtrl)
+		if m.Overlay != "settings" || m.Settings.Selected != 0 {
+			t.Fatal("Settings lost its existing Ctrl+P navigation")
+		}
+		choosePaletteShortcut(t, m, "tab")
+		if m.Overlay != "settings" || m.Settings.Focus != "list" {
+			t.Fatal("palette did not switch Settings focus")
+		}
+	})
 }

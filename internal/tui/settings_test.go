@@ -442,7 +442,7 @@ func TestSettingsCommandEntryAndBindingScopes(t *testing.T) {
 		m := settingsFixture(t, "vim")
 		press(m, tea.KeyEsc, "", 0)
 		press(m, ':', ":", 0)
-		m.Prompt.SetValue(command)
+		m.CommandPrompt.SetValue(command)
 		settingsPress(t, m, tea.KeyEnter, "", 0)
 		if m.Overlay != "settings" {
 			t.Fatalf("command %s did not open settings", command)

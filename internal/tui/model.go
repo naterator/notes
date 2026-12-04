@@ -91,6 +91,7 @@ var bindings = []Binding{
 	{"ctrl+g q", "quit", "all", "Quit safely", nil, 3},
 	{"/", "find", "search/command", "Find in current note", nil, 3},
 	{"ctrl+p", "command", "all", "Open the command palette", nil, 3},
+	{"ctrl+g p", "command", "all", "Open the command palette in any dialog", nil, 3},
 	{":", "command", "navigation", "Open the command palette", nil, 3},
 	{"ctrl+o", "save", "traditional entry", "Save note", nil, 4},
 	{"wq", "save-quit", "command", "Save and quit", []string{"wq"}, 3},
@@ -104,21 +105,11 @@ func actionForSequence(sequence string) string {
 	}
 	return ""
 }
-func actionForCommand(command string) string {
-	for _, b := range bindings {
-		for _, alias := range b.Commands {
-			if alias == command {
-				return b.Action
-			}
-		}
-	}
-	return ""
-}
 func leaderHints(width int) (string, string) {
 	order := []string{}
 	sequences := map[string][]string{}
 	for _, b := range bindings {
-		if strings.HasPrefix(b.Sequence, "ctrl+g ") {
+		if strings.HasPrefix(b.Sequence, "ctrl+g ") && b.Action != "command" {
 			if _, seen := sequences[b.Action]; !seen {
 				order = append(order, b.Action)
 			}
@@ -202,6 +193,7 @@ type Model struct {
 	MatchAt                    int
 	TagPreview                 string
 	HelpOffset                 int
+	CommandPrompt              textinput.Model
 	CommandSelection           int
 }
 
@@ -984,6 +976,8 @@ func (m *Model) cycle(back bool) error {
 type overlayFrame struct {
 	Overlay, Focus, SearchMode, EditorMode, Flavor string
 	DialogMessage                                  string
+	CommandPrompt                                  textinput.Model
+	CommandSelection                               int
 }
 
 func (m *Model) hasOverlay(name string) bool {
@@ -1002,11 +996,16 @@ func (m *Model) setOverlay(name string) {
 		return
 	}
 	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, SearchMode: m.SearchMode, Flavor: m.Flavor, DialogMessage: m.DialogMessage}
+	if m.Overlay == "command" {
+		frame.CommandPrompt, frame.CommandSelection = m.CommandPrompt, m.CommandSelection
+	}
 	if m.Editor != nil {
 		frame.EditorMode = m.Editor.Mode
-		m.Editor.Prefix = ""
-		m.Editor.Count = 0
-		m.Editor.PendingCount = 0
+		if name != "command" {
+			m.Editor.Prefix = ""
+			m.Editor.Count = 0
+			m.Editor.PendingCount = 0
+		}
 	}
 	m.OverlayStack = append(m.OverlayStack, frame)
 	m.Overlay = name
@@ -1017,8 +1016,10 @@ func (m *Model) setOverlay(name string) {
 	}
 	m.Leader = false
 	m.Quoted = false
-	m.NavPrefix = ""
-	m.NavCount = 0
+	if name != "command" {
+		m.NavPrefix = ""
+		m.NavCount = 0
+	}
 }
 func (m *Model) closeOverlay() {
 	if len(m.OverlayStack) == 0 {
@@ -1027,11 +1028,19 @@ func (m *Model) closeOverlay() {
 		m.focus(m.Focus)
 		return
 	}
+	wasCommand := m.Overlay == "command"
+	navPrefix, navCount := m.NavPrefix, m.NavCount
 	f := m.OverlayStack[len(m.OverlayStack)-1]
 	m.OverlayStack = m.OverlayStack[:len(m.OverlayStack)-1]
 	m.Overlay = f.Overlay
 	m.DialogMessage = f.DialogMessage
+	if f.Overlay == "command" {
+		m.CommandPrompt, m.CommandSelection = f.CommandPrompt, f.CommandSelection
+	}
 	m.focus(f.Focus)
+	if wasCommand {
+		m.NavPrefix, m.NavCount = navPrefix, navCount
+	}
 	m.SearchMode = f.SearchMode
 	if m.Editor != nil && f.Flavor == m.Flavor && f.EditorMode != "" {
 		m.Editor.Mode = f.EditorMode
@@ -1277,8 +1286,10 @@ func (m *Model) action(a string) tea.Cmd {
 	case "save-quit":
 		return m.quitAfterSave()
 	case "command":
+		m.setOverlay("command")
 		m.CommandSelection = 0
-		m.promptFor("command", "")
+		m.CommandPrompt = textinput.New()
+		m.CommandPrompt.Focus()
 	}
 	return nil
 }

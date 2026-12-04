@@ -11,29 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// namedKey builds the key press for a keyName-style name such as "esc",
-// "shift+left", "ctrl+r" or a single printable character.
-func namedKey(name string) tea.KeyPressMsg {
-	codes := map[string]rune{
-		"esc": tea.KeyEscape, "enter": tea.KeyEnter, "backspace": tea.KeyBackspace,
-		"delete": tea.KeyDelete, "tab": tea.KeyTab, "left": tea.KeyLeft,
-		"right": tea.KeyRight, "up": tea.KeyUp, "down": tea.KeyDown,
-		"home": tea.KeyHome, "end": tea.KeyEnd,
-	}
-	if base, ok := strings.CutPrefix(name, "shift+"); ok {
-		return tea.KeyPressMsg{Code: codes[base], Mod: tea.ModShift}
-	}
-	if base, ok := strings.CutPrefix(name, "ctrl+"); ok {
-		return tea.KeyPressMsg{Code: []rune(base)[0], Mod: tea.ModCtrl}
-	}
-	if name == "space" {
-		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
-	}
-	if code, ok := codes[name]; ok {
-		return tea.KeyPressMsg{Code: code}
-	}
-	return tea.KeyPressMsg{Code: []rune(name)[0], Text: name}
-}
+func namedKey(name string) tea.KeyPressMsg { return pressForKeyName(name) }
 
 // pasteKey is a pseudo-key in differential runs: it pastes text with every
 // kind of line break instead of pressing a key.

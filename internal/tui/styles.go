@@ -82,6 +82,9 @@ func (m *Model) refreshStyles() {
 	canvas, panel := m.canvasBackground(), m.panelBackground()
 	m.styleInput(&m.Query, m.fieldBackground())
 	m.styleInput(&m.Prompt, panel)
+	if m.Overlay == "command" {
+		m.styleInput(&m.CommandPrompt, panel)
+	}
 	for i := range m.Fields {
 		m.styleInput(&m.Fields[i], panel)
 	}

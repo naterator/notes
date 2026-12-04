@@ -201,9 +201,6 @@ func TestBindingRegistryHasNoCollisions(t *testing.T) {
 				t.Fatalf("duplicate command alias %q", alias)
 			}
 			commands[alias] = true
-			if got := actionForCommand(alias); got != b.Action {
-				t.Fatalf("%s resolves to %s, want %s", alias, got, b.Action)
-			}
 		}
 	}
 	first, second := leaderHints(76)
@@ -310,10 +307,10 @@ func TestHelpRestoresFirstRunChoiceAndCommandCompletion(t *testing.T) {
 	if m.Overlay != "command" {
 		t.Fatal(m.Overlay)
 	}
-	m.Prompt.SetValue("wq")
+	m.CommandPrompt.SetValue("wq")
 	press(m, tea.KeyTab, "", 0)
-	if m.Prompt.Value() != "wq" {
-		t.Fatalf("completion changed command: %q", m.Prompt.Value())
+	if m.CommandPrompt.Value() != "wq" {
+		t.Fatalf("completion changed command: %q", m.CommandPrompt.Value())
 	}
 }
 func TestNavigationUsesSharedListMotions(t *testing.T) {
@@ -858,8 +855,8 @@ func TestDialogFeedbackStaysInsideActiveDialog(t *testing.T) {
 	}
 
 	m.closeOverlay()
-	m.setOverlay("command")
-	m.Prompt.SetValue("does-not-exist")
+	m.action("command")
+	m.CommandPrompt.SetValue("does-not-exist")
 	press(m, tea.KeyEnter, "", 0)
 	if m.Overlay != "command" || !strings.Contains(m.View().Content, "Unknown command") {
 		t.Fatalf("command error closed or hid dialog: overlay=%q view=%q", m.Overlay, m.View().Content)

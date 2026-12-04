@@ -240,12 +240,13 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "ctrl+p" {
-		switch m.Overlay {
-		case "":
-			return m, m.action(actionForSequence(key))
-		case "command":
+		if m.Overlay == "command" {
 			m.closeOverlay()
 			return m, nil
+		}
+		// Keep Ctrl+P as Previous row in Settings choices.
+		if m.Overlay != "settings" || m.Settings == nil || settingsAction(m.Settings, key) != "previous" {
+			return m, m.action("command")
 		}
 	}
 	if key == "ctrl+g" {
@@ -258,8 +259,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		sequence := "ctrl+g " + key
-		if actionForSequence(sequence) == "help" {
-			return m, m.action("help")
+		action := actionForSequence(sequence)
+		switch action {
+		case "help":
+			return m, m.action(action)
+		case "command":
+			if m.Overlay == "command" {
+				m.closeOverlay()
+				return m, nil
+			}
+			return m, m.action(action)
 		}
 		if m.Overlay != "" {
 			m.Message = "Close the dialog first"
@@ -269,7 +278,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if action := actionForSequence(sequence); action != "" {
+		if action != "" {
 			return m, m.action(action)
 		}
 		m.Message = "Unknown Ctrl+G shortcut"

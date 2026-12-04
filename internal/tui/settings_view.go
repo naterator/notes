@@ -19,7 +19,7 @@ func (m *Model) settingsView() string {
 	budget := m.Height - 8 // Heading and padding leave space around the centered dialog.
 	title := "Settings"
 	lines := []string{"Config: " + termtext.Line(m.Config.Path)}
-	footer := "↑/↓ Select · Enter Edit · Tab Focus · Ctrl+R Reset · Ctrl+G h Help"
+	footer := "↑/↓ Select · Enter Edit · Tab Focus · Ctrl+R Reset · Ctrl+G p Commands"
 	if s.Loading {
 		lines = append(lines, "Loading settings…", "Esc close")
 	} else if s.View == "error" || s.View == "stale" {
@@ -78,7 +78,7 @@ func (m *Model) settingsView() string {
 					details[0] += " · overridden by " + source
 				}
 			}
-			footer = "↑/↓ Select · Tab Focus · Enter/Ctrl+S Save · Esc Cancel · Ctrl+G h Help"
+			footer = "↑/↓ Select · Tab Focus · Enter/Ctrl+S Save · Esc Cancel · Ctrl+G p Commands"
 		} else if selected {
 			details = m.settingDetail(row.Key)
 		}
