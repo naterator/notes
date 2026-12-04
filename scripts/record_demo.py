@@ -130,7 +130,7 @@ class Recording:
         self.type(tags)
         self.hold(0.8)
         slug = title.lower().replace(" ", "-")
-        self.key(b"\r", slug + ".md [FOCUS]")
+        self.key(b"\r", slug + ".md")
         self.hold(0.6)
 
     def append(self, text):
@@ -187,7 +187,7 @@ def main():
             session.key(b"a")
             session.type("Weekend")
             session.hold(1)
-            session.key(b"\r", "weekend-plans.md [FOCUS]")
+            session.key(b"\r", "weekend-plans.md")
             session.append("- Invite a friend")
             session.mark("Open the daily journal")
             session.key(b"\x07")
@@ -199,7 +199,7 @@ def main():
             session.append("- Trail map is ready")
             session.mark("Restore the tag tree")
             session.key(b"\x07")
-            session.key(b"b", "Tags / notes [FOCUS]")
+            session.key(b"b", "Tree NAVIGATION")
             session.key(b"G")
             session.key(b"k")
             session.key(b"k")

@@ -80,6 +80,9 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 			if m.Overlay != "settings" || m.Settings.Focus != "filter" {
 				t.Fatal("settings shortcut failed")
 			}
+			if !strings.Contains(m.View().Content, "> Filter:") {
+				t.Fatal("settings filter lacks its focus marker")
+			}
 			m.Update(tea.PasteMsg{Content: "?/ : カフェ"})
 			if m.Settings.Filter.Value() != "?/ : カフェ" || m.Overlay != "settings" || m.Query.Value() != "remember" {
 				t.Fatal("settings text affected background")
@@ -87,6 +90,9 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 			press(m, tea.KeyTab, "", 0)
 			if m.Settings.Focus != "list" || m.Focus != "editor" {
 				t.Fatal("Tab escaped modal")
+			}
+			if !strings.Contains(m.View().Content, "> List · Filter:") {
+				t.Fatal("Tab did not move the visible marker to the settings list")
 			}
 			press(m, '?', "?", 0)
 			if m.Overlay != "help" {
@@ -169,7 +175,7 @@ func TestSettingsPreservesConfigSymlink(t *testing.T) {
 	}
 }
 func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
-	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
+	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "tui.default": "true", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
 	for key, value := range values {
 		t.Run(key, func(t *testing.T) {
 			m := settingsFixture(t, "vim")
@@ -379,8 +385,14 @@ func TestSettingsViewsFitAndPlainWidgets(t *testing.T) {
 					if lipgloss.Width(v) > size[0] || lipgloss.Height(v) > size[1] {
 						t.Fatalf("view %q overflows %dx%d: %dx%d", key, size[0], size[1], lipgloss.Width(v), lipgloss.Height(v))
 					}
-					if !strings.Contains(ansi.Strip(v), "[FOCUS]") {
-						t.Fatal("missing visible focus")
+					title := "Settings"
+					if key == "@render" {
+						title = "Effective configuration"
+					} else if key != "" {
+						title = settingFor(key).Label
+					}
+					if !strings.Contains(ansi.Strip(v), "> "+title) {
+						t.Fatalf("missing focus marker on %s", title)
 					}
 					if key != "" {
 						m.settingsBack()

@@ -45,7 +45,8 @@ func (m *Model) settingsView() string {
 			title = "Reset " + d.Label
 			lines = append(lines, "Remove the saved value of "+s.Key+"?", termtext.Line(m.resetDetail()))
 		} else {
-			lines = append(lines, "Value [FOCUS]: "+inputView(&s.Input, inner-lipgloss.Width("Value [FOCUS]: ")))
+			label := focusMarker + "Value: "
+			lines = append(lines, label+inputView(&s.Input, inner-lipgloss.Width(label)))
 		}
 		if s.Error != "" {
 			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+termtext.Line(s.Error))
@@ -58,9 +59,9 @@ func (m *Model) settingsView() string {
 		if s.View == "picker" {
 			title = settingFor(s.Key).Label
 		}
-		focus := "Filter [FOCUS]: "
+		focus := focusMarker + "Filter: "
 		if s.Focus != "filter" {
-			focus = "List [FOCUS] · Filter: "
+			focus = focusMarker + "List · Filter: "
 		}
 		lines = append(lines, focus+inputView(&s.Filter, inner-lipgloss.Width(focus)))
 		rows := s.rows()
@@ -155,7 +156,7 @@ func (m *Model) settingsView() string {
 func (m *Model) themeSample() string {
 	p := m.palette()
 	bg := m.panelBackground()
-	focus := m.textStyle(p.Accent, bg).Render("[FOCUS]")
+	focus := m.textStyle(p.Accent, bg).Render(strings.TrimSpace(focusMarker))
 	selected := m.selectedStyle().Render("› Sample note")
 	markers := m.textStyle(p.Success, bg).Render("●") + " Saved  " + m.textStyle(p.Warning, bg).Render("●") + " Pending  " + m.textStyle(p.Error, bg).Render("●") + " Error"
 	return fmt.Sprintf("%s %s  %s", focus, selected, markers)

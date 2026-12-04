@@ -24,6 +24,17 @@ if HAS_PTY:
 SETTINGS_HOME = "Settings · Esc close".encode()
 
 
+def focus_markers(label: str) -> tuple[bytes, bytes]:
+    # Published verification also accepts tags recorded before the marker changed.
+    return f"> {label}".encode(), f"{label} [FOCUS]".encode()
+
+
+def has_marker(output: bytes | bytearray, marker: bytes | tuple[bytes, ...]) -> bool:
+    if isinstance(marker, bytes):
+        return marker in output
+    return any(option in output for option in marker)
+
+
 def terminal_output(argv: list[str], env: dict) -> bytes:
     master, slave = pty.openpty()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=env)
@@ -50,11 +61,13 @@ def terminal_output(argv: list[str], env: dict) -> bytes:
 
 def drive_tui(
     binary: str, config: Path, repo: Path, env: dict,
-    keys: tuple[bytes | tuple[bytes, bytes], ...], probe_resize: bool = False,
-    command: str = "tui", extra_flags: tuple[str, ...] = (),
+    keys: tuple[bytes | tuple[bytes, bytes | tuple[bytes, ...]], ...], probe_resize: bool = False,
+    command: str | None = "tui", extra_flags: tuple[str, ...] = (),
     setup_answer: bytes | None = None, start_note: str | None = "smoke.md",
 ) -> bytes:
-    argv = [binary, "--config", str(config), "--repo", str(repo), *extra_flags, command]
+    argv = [binary, "--config", str(config), "--repo", str(repo), *extra_flags]
+    if command is not None:
+        argv.append(command)
     if start_note is not None:
         argv.append(start_note)
     master, slave = pty.openpty()
@@ -68,9 +81,9 @@ def drive_tui(
     )
     os.close(slave)
     output = bytearray()
-    def wait_for(marker: bytes) -> None:
+    def wait_for(marker: bytes | tuple[bytes, ...]) -> None:
         deadline = time.monotonic() + 10
-        while marker not in output and time.monotonic() < deadline:
+        while not has_marker(output, marker) and time.monotonic() < deadline:
             if select.select([master], [], [], 0.2)[0]:
                 try:
                     chunk = os.read(master, 65536)
@@ -79,7 +92,7 @@ def drive_tui(
                 if not chunk:
                     break
                 output.extend(chunk)
-        if marker not in output:
+        if not has_marker(output, marker):
             raise RuntimeError(f"TUI did not show {marker!r}: {output[-600:]!r}")
 
     try:
@@ -89,7 +102,7 @@ def drive_tui(
                 raise RuntimeError("TUI initialized Git before receiving an answer")
             os.write(master, setup_answer)
         if setup_answer is None or setup_answer == b"y\n":
-            wait_for(f"{start_note or 'Search all notes'} [FOCUS]".encode())
+            wait_for(focus_markers(start_note or "Search all notes"))
         if probe_resize:
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 70, 0, 0))
             os.kill(proc.pid, signal.SIGWINCH)
@@ -118,7 +131,7 @@ def drive_tui(
                         break
                 if expected:
                     plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", bytes(output[start:]))
-                    if expected in plain:
+                    if has_marker(plain, expected):
                         matched = True
                         break
             if expected and not matched:
@@ -289,6 +302,16 @@ def main() -> int:
             raise RuntimeError("TUI did not create a local Git repository after confirmation")
         if first_note.read_bytes() != b"# Existing Markdown\n":
             raise RuntimeError("TUI setup changed Markdown already in the directory")
+        startup = [binary, "--config", str(tui_config), "--repo", str(first_repo)]
+        effective = json.loads(subprocess.check_output([*startup, "config", "render", "--json"], env=env))
+        if "default" in effective["tui"]:  # The verifier also runs against old releases.
+            if effective["tui"]["default"]:
+                raise RuntimeError("TUI by default is enabled in a fresh configuration")
+            subprocess.run([*startup, "config", "set", "tui.default", "true"], env=env, check=True)
+            drive_tui(binary, tui_config, first_repo, env, (b"\x07", b"q"), command=None, start_note=None)
+            help_output = subprocess.check_output(startup, env=env, stdin=subprocess.DEVNULL)
+            if b"Available Commands" not in help_output:
+                raise RuntimeError("noninteractive bare notes did not show help")
         drive_tui(binary, tui_config, repo, no_editor_env, (b"\x07", b"q"), command="edit")
         output = drive_tui(binary, config, repo, env, (b"\x07", b"e", b"A", b" via TUI", b"\x1b", b"\x07", b"s", b"\x07", b"q"))
         saved = notes("show", "smoke.md")
@@ -355,11 +378,11 @@ def main() -> int:
             output = drive_tui(binary, config, repo, color_env, entry + (
                 b" settings before ", b"\x07", (b"c", b"Search settings"),
                 b"theme", (b"\r", b"Preview:"), b"nord", (b"\r", SETTINGS_HOME),
-                b"\x15", b"tui.autosave_delay", (b"\r", b"Value [FOCUS]"), b"\x15", b"2s", (b"\r", SETTINGS_HOME),
-                b"\x15", b"default_category", (b"\r", b"Value [FOCUS]"), b"\x15", b"discarded", (b"\x1b", SETTINGS_HOME),
+                b"\x15", b"tui.autosave_delay", (b"\r", focus_markers("Value")), b"\x15", b"2s", (b"\r", SETTINGS_HOME),
+                b"\x15", b"default_category", (b"\r", focus_markers("Value")), b"\x15", b"discarded", (b"\x1b", SETTINGS_HOME),
                 b"\x15", b"theme", (b"\r", b"Preview:"), b"solarized", (b"\x1b", SETTINGS_HOME),
                 (b"\x12", b"Remove the saved value"), (b"\r", SETTINGS_HOME),
-                b"\x15", b"effective", (b"\r", b"Effective configuration"), (b"\x1b", SETTINGS_HOME), (b"\x1b", b"smoke.md [FOCUS]"),
+                b"\x15", b"effective", (b"\r", b"Effective configuration"), (b"\x1b", SETTINGS_HOME), (b"\x1b", focus_markers("smoke.md")),
                 b" settings after ", b"\x1b", b"\x07", b"s", b"\x07", b"q",
             ), probe_resize=True)
             rendered = json.loads(notes("config", "render", "--json"))
@@ -372,7 +395,7 @@ def main() -> int:
                 raise RuntimeError(f"settings lost editor entry: {saved[:300]!r}; tail {output[-800:]!r}")
         notes("config", "set", "tui.editor_mode", "vim")
         output = drive_tui(binary, config, repo, color_env, (
-            b"\x07", (b"c", b"Search settings"), b"theme", (b"\r", b"Preview:"), b"nord", (b"\r", SETTINGS_HOME), (b"\x1b", b"smoke.md [FOCUS]"), b"\x07", b"q",
+            b"\x07", (b"c", b"Search settings"), b"theme", (b"\r", b"Preview:"), b"nord", (b"\r", SETTINGS_HOME), (b"\x1b", focus_markers("smoke.md")), b"\x07", b"q",
         ), extra_flags=("--theme", "gruvbox-dark", "--no-color"))
         if notes("config", "get", "theme").strip() != b"nord" or b"flag --theme" not in output:
             raise RuntimeError(f"settings launch override lost: {output[-800:]!r}")

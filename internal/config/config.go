@@ -46,6 +46,7 @@ func (g Git) CommandTimeout() time.Duration {
 }
 
 type TUI struct {
+	Default       bool   `toml:"default" json:"default"`
 	AutosaveDelay string `toml:"autosave_delay" json:"autosave_delay"`
 	EditorMode    string `toml:"editor_mode" json:"editor_mode"`
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
@@ -193,6 +194,12 @@ func (c *Config) apply(k string, value any, base string) error {
 			return err
 		}
 		c.TUI.AutosaveDelay = str
+	case "tui.default":
+		b, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("tui.default must be boolean")
+		}
+		c.TUI.Default = b
 	case "tui.editor_mode":
 		if str != "ask" && str != "vim" && str != "traditional" {
 			return fmt.Errorf("invalid tui.editor_mode %q", str)
@@ -235,7 +242,7 @@ func (c *Config) Override(key string, value any) error {
 
 func ParseValue(key, text string) (any, error) {
 	switch key {
-	case "git.auto_sync":
+	case "git.auto_sync", "tui.default":
 		return strconv.ParseBool(text)
 	case "editor":
 		var a []string
@@ -390,6 +397,8 @@ func defaultValue(c Config, key string) any {
 		return c.Git.Timeout
 	case "tui.autosave_delay":
 		return c.TUI.AutosaveDelay
+	case "tui.default":
+		return c.TUI.Default
 	case "tui.editor_mode":
 		return c.TUI.EditorMode
 	}

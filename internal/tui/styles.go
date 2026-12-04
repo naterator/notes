@@ -94,7 +94,7 @@ func (m *Model) refreshStyles() {
 	}
 	normal := m.textStyle(p.Text, canvas)
 	muted := m.textStyle(p.Muted, canvas)
-	focused := textarea.StyleState{Base: normal, Text: normal, CursorLine: normal, LineNumber: muted, CursorLineNumber: m.textStyle(p.Accent, canvas), EndOfBuffer: muted, Placeholder: muted, Prompt: muted, Selection: m.selectedStyle()}
+	focused := textarea.StyleState{Base: normal, Text: normal, CursorLine: normal, LineNumber: muted, CursorLineNumber: m.textStyle(p.Accent, canvas), EndOfBuffer: muted, Placeholder: muted, Prompt: muted, Selection: normal.Reverse(true)}
 	blurred := focused
 	blurred.CursorLineNumber = muted
 	var cursor color.Color

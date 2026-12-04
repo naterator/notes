@@ -3,12 +3,14 @@
 package tui
 
 import (
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/newline"
 	"github.com/naterator/notes/internal/termtext"
 )
@@ -351,25 +353,25 @@ func (e *Editor) render() {
 	// display model: expand tabs, omit CRLF carriage returns and show other
 	// dropped runes as one-cell placeholders (displayRune). Textarea rows and
 	// columns then match Text, and cursor-only moves hit the unchanged-display
-	// fast path. Visual brackets are display-only selection markers and remain
-	// visible even when this pane loses focus.
+	// fast path. Traditional entry selections use display-only markers.
 	e.Pos = e.clampPos(e.Pos)
 	displayRow, displayCol := 0, 0
 	targetRow, targetCol := 0, 0
 	selectA, selectB, selected := e.selectionRange()
+	bracketed := selected && !e.inVisual()
 	display := ""
-	if !selected && e.displayCacheSet && e.displayCacheRev == e.rev {
+	if !bracketed && e.displayCacheSet && e.displayCacheRev == e.rev {
 		display = e.displayCache
 		targetRow, targetCol = e.displayPosition(e.Pos)
 		displayRow = strings.Count(display, "\n")
 	} else {
 		var b strings.Builder
 		for i, r := range e.Text {
-			if selected && i == selectA {
+			if bracketed && i == selectA {
 				b.WriteRune('⟦')
 				displayCol++
 			}
-			if selected && i == selectB {
+			if bracketed && i == selectB {
 				b.WriteRune('⟧')
 				displayCol++
 			}
@@ -393,11 +395,11 @@ func (e *Editor) render() {
 				displayCol++
 			}
 		}
-		if selected && selectA == len(e.Text) {
+		if bracketed && selectA == len(e.Text) {
 			b.WriteRune('⟦')
 			displayCol++
 		}
-		if selected && selectB == len(e.Text) {
+		if bracketed && selectB == len(e.Text) {
 			b.WriteRune('⟧')
 			displayCol++
 		}
@@ -405,7 +407,7 @@ func (e *Editor) render() {
 			targetRow, targetCol = displayRow, displayCol
 		}
 		display = b.String()
-		if !selected {
+		if !bracketed {
 			e.displayCache = display
 			e.displayCacheRev = e.rev
 			e.displayCacheSet = true
@@ -450,6 +452,50 @@ func (e *Editor) render() {
 		e.Area.SetHeight(max(1, min(height, row-top+1)))
 	}
 	e.Area.SetHeight(height)
+}
+
+func (e *Editor) view() string {
+	if !e.inVisual() {
+		return e.Area.View()
+	}
+	start, end, _ := e.selectionRange()
+	area := e.Area
+	display := area.Value()
+	lines := strings.Split(display, "\n")
+	startRow, startCol := e.displayPosition(start)
+	endRow, endCol := e.displayPosition(end)
+	x1, y1 := selectionCell(area, lines, len(display)+1, startRow-e.displayFirst, startCol)
+	x2, y2 := selectionCell(area, lines, len(display)+1, endRow-e.displayFirst, endCol)
+	// The widget's selection API also moves its cursor. Apply it only to the
+	// render copy so the real cursor and viewport still follow the Vim head.
+	area.SetVirtualCursor(false)
+	area.BeginSelection(x1, y1)
+	area.ExtendSelection(x2, y2)
+	area.EndSelection()
+	return area.View()
+}
+
+func selectionCell(area textarea.Model, lines []string, rowLimit, row, col int) (x, y int) {
+	top := area.ScrollYOffset()
+	if row < 0 {
+		return 0, -top - 1
+	}
+	if row >= len(lines) {
+		return 0, rowLimit - top
+	}
+	// Find the wrapped row without moving the cursor or changing its viewport.
+	y = sort.Search(rowLimit, func(i int) bool {
+		p := area.PositionAt(0, i-top)
+		return p.Row > row || p.Row == row && p.Col > col
+	}) - 1 - top
+	p := area.PositionAt(0, y)
+	line := []rune(lines[row])
+	// PositionAt counts cell widths one rune at a time. Use the same units
+	// here so a wide character or joined emoji does not shift the endpoint.
+	for _, r := range line[p.Col:col] {
+		x += ansi.StringWidth(string(r))
+	}
+	return x, y
 }
 
 // displayPosition maps a source rune offset into the sanitized display. It is

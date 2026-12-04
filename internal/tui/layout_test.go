@@ -39,13 +39,19 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 						if !strings.Contains(lines[2], "Search all notes") {
 							t.Fatal("search is not at the top")
 						}
+						if marked := strings.Contains(lines[2], "> Search all notes"); marked != (focus == "search") {
+							t.Fatalf("search marker incorrect with %s focused", focus)
+						}
 						found := false
 						for _, line := range lines {
 							a, b := strings.Index(line, "question.md"), strings.Index(line, "Tags / notes")
 							if a >= 0 && b > a {
 								found = true
-								if !strings.Contains(line, "[FOCUS]") && focus != "search" {
-									t.Fatal("pane focus marker missing")
+								if marked := strings.Contains(line, "> question.md"); marked != (focus == "editor") {
+									t.Fatalf("editor marker incorrect with %s focused", focus)
+								}
+								if marked := strings.Contains(line, "> Tags / notes"); marked != (focus == "tree") {
+									t.Fatalf("tree marker incorrect with %s focused", focus)
 								}
 							}
 						}

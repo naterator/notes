@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -141,8 +142,8 @@ func TestReverseVisualSelectionAndChangeUndo(t *testing.T) {
 	e.Pos = len([]rune("one tw"))
 	e.handleNormal("v")
 	e.handleNormal("b")
-	if got := e.Area.Value(); !strings.Contains(got, "⟦two⟧") {
-		t.Fatalf("visual selection is not visible: %q", got)
+	if got := e.Area.Value(); got != "one two three" {
+		t.Fatalf("Visual mode changed the display text: %q", got)
 	}
 	e.handleNormal("y")
 	if got := e.Area.Value(); strings.Contains(got, "⟦") || strings.Contains(got, "⟧") {
@@ -163,6 +164,46 @@ func TestReverseVisualSelectionAndChangeUndo(t *testing.T) {
 	e.UndoEdit()
 	if e.Value() != "one two three" {
 		t.Fatalf("visual change undo failed: %q", e.Value())
+	}
+}
+
+func TestVimVisualSelectionReversesSelectedCells(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, mode, want string
+		anchor, head, width    int
+	}{
+		{"backward", "one two three", "VISUAL", "two", 6, 4, 30},
+		{"wide tab and CRLF", "a\t界é\r\nnext", "VISUAL", "界é", 1, 3, 30},
+		{"wrapped linewise", "alpha beta gamma δέλτα\r\nSECOND\r\nlast", "VISUAL_LINE", "alphabetagammaδέλτα", 0, 0, 12},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := modelFixture(t, "vim")
+			m.Config.Color = "always"
+			e := NewEditor("vim", tc.text)
+			m.Editor = &e
+			e.SetSize(tc.width, 8)
+			e.Mode, e.VisualStart, e.Pos = tc.mode, tc.anchor, tc.head
+			e.render()
+			m.refreshStyles()
+			row, col, top := e.Area.Line(), e.Area.Column(), e.Area.ScrollYOffset()
+			view := e.view()
+			screen := uv.NewScreenBuffer(e.Area.Width(), e.Area.Height())
+			uv.NewStyledString(view).Draw(&screen, screen.Bounds())
+			var selected strings.Builder
+			for y := range e.Area.Height() {
+				for x := range e.Area.Width() {
+					if cell := screen.CellAt(x, y); cell != nil && cell.Style.Attrs&uv.AttrReverse != 0 {
+						selected.WriteString(cell.Content)
+					}
+				}
+			}
+			if got := strings.Join(strings.Fields(selected.String()), ""); got != tc.want {
+				t.Fatalf("highlighted text = %q, want %q; rendered %q", got, tc.want, view)
+			}
+			if e.Area.Line() != row || e.Area.Column() != col || e.Area.ScrollYOffset() != top || e.Value() != tc.text || strings.ContainsAny(ansi.Strip(view), "⟦⟧") {
+				t.Fatal("selection rendering changed the cursor, viewport, or buffer")
+			}
+		})
 	}
 }
 func TestReverseVisualLineSelection(t *testing.T) {

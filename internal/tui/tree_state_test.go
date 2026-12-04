@@ -19,7 +19,7 @@ func TestTreeStateRestoresNestedExpansionAndSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := base.Config
-	c.TUI.TreeExpanded = " group:all, work, work/project "
+	c.TUI.TreeExpanded = " group:all, work, work/project, work/missing, missing/path, tag:work "
 	c.TUI.TreeSelected = " work/project "
 	m, err := NewModel(context.Background(), c, base.Store, "")
 	if err != nil {
@@ -29,6 +29,12 @@ func TestTreeStateRestoresNestedExpansionAndSelection(t *testing.T) {
 		if !m.Expanded[key] {
 			t.Fatalf("restored expansion missing %q: %#v", key, m.Expanded)
 		}
+	}
+	if len(m.Expanded) != 3 {
+		t.Fatalf("restored nonexistent or malformed paths: %#v", m.Expanded)
+	}
+	if strings.Contains(m.View().Content, "missing") {
+		t.Fatal("restored tree displays a nonexistent tag")
 	}
 	if m.SelectedTagKey != "work/project" || m.SelectedTag != "work/project" {
 		t.Fatalf("restored active tag: key=%q tag=%q", m.SelectedTagKey, m.SelectedTag)
@@ -110,6 +116,35 @@ func TestFreshTreeStateKeepsSearchEnterOpeningFirstNote(t *testing.T) {
 	press(m, tea.KeyEnter, "", 0)
 	if m.Active == nil || m.Active.ID != "question.md" {
 		t.Fatalf("fresh search Enter opened %v, want question.md", m.Active)
+	}
+}
+
+func TestTreeStateDropsSelectionWhenTagDisappears(t *testing.T) {
+	base := modelFixture(t, "vim")
+	_, err := base.Store.Create(t.Context(), notebook.NewOptions{
+		Title: "Project", Path: "project.md", Tags: []string{"work/project"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := base.Config
+	c.TUI.TreeSelected = "work/project"
+	c.TUI.TreeExpanded = "group:all,work,work/project"
+	m, err := NewModel(t.Context(), c, base.Store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Store.Delete(t.Context(), "project.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if row := m.Rows[m.Selected]; row.Key != allGroupKey || !row.Root || m.SelectedTagKey != allGroupKey {
+		t.Fatalf("removed tag stayed active: row=%+v, selected=%q", row, m.SelectedTagKey)
+	}
+	if len(m.Expanded) != 1 || !m.Expanded[allGroupKey] {
+		t.Fatalf("removed tags stayed expanded: %#v", m.Expanded)
 	}
 }
 

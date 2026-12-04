@@ -46,6 +46,20 @@ func TestConfigShowsHelpWithoutLoadingSettings(t *testing.T) {
 	}
 }
 
+func TestBareNotesInPipelinesShowsHelpWithTUIDefault(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	args := []string{"--config", path}
+	if _, err := run(t, "", append(args, "config", "set", "tui.default", "true")...); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(t, "", args...); err != nil || !strings.Contains(out, "Available Commands") {
+		t.Fatalf("noninteractive bare command: %q, %v", out, err)
+	}
+	if out, err := run(t, "", append(args, "config", "get", "tui.default")...); err != nil || out != "true\n" {
+		t.Fatalf("explicit command with TUI enabled: %q, %v", out, err)
+	}
+}
+
 func TestConfigRenderAutosaveDelay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	check := func(want string) {

@@ -324,13 +324,8 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	// Keep the historic fresh-launch cursor on the first note under the
 	// built-in all-notes state. Explicit nondefault selections are restored as
 	// root rows so the tag is visibly highlighted when the tree is opened.
-	if selectedKey != allGroupKey && !m.highlightTreeRoot(selectedKey) {
-		// A tag can disappear between two launches. Keep the active filter and
-		// cursor on the stable synthetic all-notes root instead of leaving a
-		// stale path selected.
-		m.SelectedTag = "all"
-		m.SelectedTagKey = allGroupKey
-		m.rebuildRows()
+	if m.SelectedTagKey != allGroupKey {
+		m.highlightTreeRoot(m.SelectedTagKey)
 	}
 	if start != "" {
 		if e = m.open(start); e != nil {
@@ -376,6 +371,9 @@ func treeStateKey(path string) string {
 	}
 	if path == allGroupKey || path == untaggedGroupKey {
 		return path
+	}
+	if notebook.ValidateTag(path) != nil {
+		return ""
 	}
 	return actualTagKey(path)
 }
@@ -535,7 +533,30 @@ func (m *Model) applyRows(rows []treeRow) {
 }
 func (m *Model) rebuildRows() {
 	m.SearchGeneration++
-	m.applyRows(buildRowsForSelection(m.Notes, m.Query.Value(), m.selectedTagKey(), m.Expanded))
+	query, selected := m.Query.Value(), m.selectedTagKey()
+	rows := buildRowsForSelection(m.Notes, query, selected, m.Expanded)
+	// Only roots derived from the current notebook can retain selections or
+	// expansions. Saved paths cannot keep a removed tag active.
+	roots := make(map[string]bool)
+	for _, row := range rows {
+		if row.Root {
+			roots[row.Key] = true
+		}
+	}
+	for key := range m.Expanded {
+		if !roots[key] {
+			delete(m.Expanded, key)
+		}
+	}
+	lostSelection := selected != "" && !roots[selected]
+	if lostSelection {
+		m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
+		rows = buildRowsForSelection(m.Notes, query, allGroupKey, m.Expanded)
+	}
+	m.applyRows(rows)
+	if lostSelection {
+		m.highlightTreeRoot(allGroupKey)
+	}
 	m.SearchApplied = m.SearchGeneration
 }
 

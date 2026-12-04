@@ -16,6 +16,7 @@ import (
 	"github.com/naterator/notes/internal/syncgit"
 	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
+	"github.com/naterator/notes/internal/tui"
 	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
 )
@@ -68,7 +69,19 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 	r.SetIn(in)
 	r.SetOut(out)
 	r.SetErr(errOut)
-	r.RunE = func(cmd *cobra.Command, args []string) error { return cmd.Help() }
+	r.RunE = func(cmd *cobra.Command, args []string) error {
+		if !tui.Interactive(a.In, a.Out) {
+			return cmd.Help()
+		}
+		c, s, err := a.store()
+		if err != nil {
+			return err
+		}
+		if c.TUI.Default {
+			return tui.Run(cmd.Context(), c, s, "", a.In, a.Out)
+		}
+		return cmd.Help()
+	}
 	r.PersistentFlags().StringVar(&a.ConfigFile, "config", "", "settings TOML file")
 	r.PersistentFlags().StringVar(&a.Repo, "repo", "", "notes repository")
 	r.PersistentFlags().StringVar(&a.Theme, "theme", "", "color theme")

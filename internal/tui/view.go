@@ -28,6 +28,8 @@ func (m *Model) panel(title, body string, width, height int, focused bool) strin
 	return m.paddedBlock(content, width, height, background)
 }
 
+const focusMarker = "> "
+
 func (m *Model) paneTitle(title string, width int, focused bool, background string) string {
 	title = termtext.Line(title)
 	style := m.textStyle(m.palette().Text, background)
@@ -35,7 +37,7 @@ func (m *Model) paneTitle(title string, width int, focused bool, background stri
 		style = style.Bold(true)
 	}
 	if focused {
-		label := clipText(title, width-lipgloss.Width(" [FOCUS]")) + " [FOCUS]"
+		label := focusMarker + clipText(title, width-lipgloss.Width(focusMarker))
 		if m.fixedColor() {
 			style = style.Foreground(lipgloss.Color(m.palette().Accent))
 		}
@@ -232,7 +234,7 @@ func (m *Model) overlayView() string {
 		for i, f := range m.Fields {
 			prefix := "  "
 			if i == m.Field {
-				prefix = "› "
+				prefix = focusMarker
 			}
 			label := prefix + f.Placeholder + ": "
 			body += label + inputView(&m.Fields[i], inner-lipgloss.Width(label)) + "\n"
@@ -327,7 +329,7 @@ func (m *Model) View() tea.View {
 		if m.SyncRunning {
 			title += " [SYNCING]"
 		}
-		content = m.Editor.Area.View()
+		content = m.Editor.view()
 	}
 	editorContent := "\n" + m.paneTitle(title, l.editorWidth-4, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.paddedBlock(editorContent, l.editorWidth, l.bodyHeight, canvas)
@@ -397,10 +399,15 @@ func confirmRepository(ctx context.Context, client syncgit.Client, in io.Reader,
 	return true, nil
 }
 
-func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, in io.Reader, out io.Writer) error {
+// Interactive reports whether these streams can open the terminal UI.
+func Interactive(in io.Reader, out io.Writer) bool {
 	input, inputOK := in.(*os.File)
 	output, outputOK := out.(*os.File)
-	if !inputOK || !outputOK || !term.IsTerminal(input.Fd()) || !term.IsTerminal(output.Fd()) {
+	return inputOK && outputOK && term.IsTerminal(input.Fd()) && term.IsTerminal(output.Fd())
+}
+
+func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, in io.Reader, out io.Writer) error {
+	if !Interactive(in, out) {
 		return fmt.Errorf("notes tui requires an interactive terminal")
 	}
 	ready, err := confirmRepository(ctx, syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, in, out)

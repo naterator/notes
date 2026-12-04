@@ -11,6 +11,8 @@ import (
 	"github.com/naterator/notes/pkg/notebook"
 )
 
+func Interactive(io.Reader, io.Writer) bool { return false }
+
 // Run keeps the command contract available on Plan 9 while leaving the
 // terminal UI implementation out of that target. The CLI remains usable for
 // all note operations and reports the supported path clearly.

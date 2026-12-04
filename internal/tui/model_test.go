@@ -85,10 +85,11 @@ func press(m *Model, code rune, text string, mod tea.KeyMod) {
 }
 func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	m := modelFixture(t, "vim")
+	m.Config.Color = "never"
 	if m.Focus != "search" || m.SearchMode != "INPUT" {
 		t.Fatalf("startup: %s %s", m.Focus, m.SearchMode)
 	}
-	if !strings.Contains(m.View().Content, "[FOCUS]") {
+	if !strings.Contains(m.View().Content, "> Search all notes") {
 		t.Fatal("no visible focus")
 	}
 	press(m, '?', "?", 0)
@@ -105,9 +106,15 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	if m.Focus != "tree" {
 		t.Fatal(m.Focus)
 	}
+	if !strings.Contains(m.View().Content, "> Tags / notes") {
+		t.Fatal("Tab did not move the visible marker to the tree")
+	}
 	press(m, tea.KeyTab, "", 0)
 	if m.Focus != "editor" {
 		t.Fatal(m.Focus)
+	}
+	if !strings.Contains(m.View().Content, "> Note editor") {
+		t.Fatal("Tab did not move the visible marker to the editor")
 	}
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
@@ -543,6 +550,7 @@ func TestCurrentNoteSearchCancelKeepsGlobalState(t *testing.T) {
 }
 func TestPasteAndUnfocusedVisualSelection(t *testing.T) {
 	m := modelFixture(t, "vim")
+	m.Config.Color, m.Config.Theme = "always", "terminal-native"
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
 	}
@@ -558,7 +566,7 @@ func TestPasteAndUnfocusedVisualSelection(t *testing.T) {
 	m.Editor.handleNormal("v")
 	m.Editor.handleNormal("l")
 	m.focus("tree")
-	if got := m.View().Content; !strings.Contains(got, "⟦?") || !strings.Contains(got, "Tree NAVIGATION") {
+	if got := m.View().Content; !strings.Contains(got, "\x1b[7m?") || !strings.Contains(got, "Tree NAVIGATION") {
 		t.Fatalf("unfocused selection or focus missing: %q", got)
 	}
 	if e := m.save(); e != nil {
