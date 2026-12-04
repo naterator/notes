@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
@@ -25,8 +26,8 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", mode, scheme, size[0], size[1]), func(t *testing.T) {
 					m.Config.Theme, m.Config.Color = scheme, "always"
 					m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-					var titleColumns [3]int
-					for i, focus := range []string{"search", "tree", "editor"} {
+					m.Message = strings.Repeat("status word ", size[0])
+					for _, focus := range []string{"search", "tree", "editor"} {
 						m.focus(focus)
 						v := m.View().Content
 						plain := ansi.Strip(v)
@@ -38,38 +39,38 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 						}
 						lines := strings.Split(plain, "\n")
 						searchColumn := strings.Index(lines[2], "Search all notes")
-						if searchColumn < 0 {
-							t.Fatal("search is not at the top")
+						if searchColumn != 5 {
+							t.Fatalf("search title moved from row 2, column 5: %q", lines[2])
 						}
 						if marked := strings.Contains(lines[2], "{Search all notes}"); marked != (focus == "search") {
 							t.Fatalf("search marker incorrect with %s focused", focus)
 						}
-						columns := [3]int{lipgloss.Width(lines[2][:searchColumn]), -1, -1}
-						for _, line := range lines {
-							a, b := strings.Index(line, "question.md"), strings.Index(line, "Tags / notes")
-							if a >= 0 && b > a {
-								// The sidebar moves with its width. Its heading
-								// should stay put relative to the sidebar itself.
-								columns[1] = lipgloss.Width(line[:a])
-								columns[2] = lipgloss.Width(line[:b]) - m.layout().editorWidth
-								if marked := strings.Contains(line, "{question.md}"); marked != (focus == "editor") {
-									t.Fatalf("editor marker incorrect with %s focused", focus)
-								}
-								if marked := strings.Contains(line, "{Tags / notes}"); marked != (focus == "tree") {
-									t.Fatalf("tree marker incorrect with %s focused", focus)
-								}
-							}
+						bodyTop := m.searchBarHeight() + 2
+						editorHeading, sidebarHeading := lines[bodyTop], lines[bodyTop+1]
+						if column := strings.Index(editorHeading, "question.md"); column != 3 {
+							t.Fatalf("editor heading should start at column 3, got %d: %q", column, editorHeading)
 						}
-						if columns[1] < 0 {
-							t.Fatal("editor and right-hand sidebar headings are not aligned")
+						if column, want := strings.Index(sidebarHeading, "Tags / notes"), m.layout().editorWidth+7; column != want {
+							t.Fatalf("sidebar heading should start at column %d, got %d: %q", want, column, sidebarHeading)
 						}
-						if i == 0 {
-							titleColumns = columns
-						} else if columns != titleColumns {
-							t.Fatalf("pane headings moved with %s focused: got columns %v, want %v", focus, columns, titleColumns)
+						if marked := strings.Contains(editorHeading, "{question.md}"); marked != (focus == "editor") {
+							t.Fatalf("editor marker incorrect with %s focused", focus)
 						}
-						if !strings.Contains(lines[size[1]-2], "Ctrl+G n New") || !strings.Contains(lines[size[1]-3], m.modeLabel()) {
-							t.Fatal("editor pushed status or shortcuts below the terminal")
+						if marked := strings.Contains(sidebarHeading, "{Tags / notes}"); marked != (focus == "tree") {
+							t.Fatalf("tree marker incorrect with %s focused", focus)
+						}
+						if !strings.HasPrefix(lines[bodyTop+2], "  # Question?") {
+							t.Fatalf("document did not start at the new top-left offset: %q", lines[bodyTop+2])
+						}
+						if gap := lines[size[1]-4]; strings.TrimSpace(gap) != "" {
+							t.Fatalf("expected a blank row above the footer: %q", gap)
+						}
+						shortcuts, status := lines[size[1]-2], lines[size[1]-3]
+						statusText := strings.TrimRightFunc(status, unicode.IsSpace)
+						if !strings.HasPrefix(shortcuts, "  Ctrl+P Commands") || !strings.Contains(shortcuts, "Ctrl+G n New") ||
+							!strings.HasPrefix(statusText, "  ● "+m.modeLabel()) || !strings.HasSuffix(statusText, "…") ||
+							lipgloss.Width(statusText) != size[0]-2 {
+							t.Fatalf("footer does not use the full width inside the outer margins: %q / %q", status, shortcuts)
 						}
 					}
 					m.Config.Color = "never"

@@ -325,9 +325,11 @@ func (m *Model) View() tea.View {
 	canvas, panel := m.canvasBackground(), m.panelBackground()
 	field := m.fieldBackground()
 	search := m.searchBar(l.width, field, appearance.searchBrightness)
-	sidebarContent := "\n" + m.paneTitleAt("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel, appearance.sidebarBrightness) + "\n\n" + m.treeView(l.bodyHeight-4, l.sidebarWidth-4, appearance.sidebarBrightness)
+	sidebarContent := "\n" + m.paneTitleAt("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel, appearance.sidebarBrightness) + "\n\n" + m.treeView(l.treeHeight(), l.sidebarWidth-4, appearance.sidebarBrightness)
 	sidebar := m.paddedBlockAt(sidebarContent, l.sidebarWidth, l.bodyHeight, panel, appearance.sidebarBrightness)
-	content := m.textStyle(p.Muted, canvas).Render("Open a note from the sidebar\nCtrl+G n creates a new note")
+	editorWidth, _ := l.editorSize()
+	empty := clipText("Open a note from the sidebar", editorWidth) + "\n" + clipText("Ctrl+G n creates a new note", editorWidth)
+	content := m.textStyle(p.Muted, canvas).Render(empty)
 	title := "Note editor"
 	if m.Active != nil {
 		title = m.Active.ID
@@ -339,8 +341,8 @@ func (m *Model) View() tea.View {
 		}
 		content = m.Editor.view()
 	}
-	editorContent := "\n" + m.paneTitle(title, l.editorWidth-4, m.Focus == "editor", canvas) + "\n\n" + content
-	editor := m.paddedBlock(editorContent, l.editorWidth, l.bodyHeight, canvas)
+	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
+	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)
 	status := m.modeLabel()
 	if len(m.ScanIssues) > 0 {
 		status += " · " + scanSummary(len(m.ScanIssues))
@@ -360,11 +362,13 @@ func (m *Model) View() tea.View {
 	status = m.textStyle(marker, canvas).Render("●") + " " + status
 	footerHint := "Ctrl+P Commands · Ctrl+G n New · Ctrl+G c Settings · Ctrl+G h Help · Tab Focus"
 	if m.Leader {
-		status, footerHint = leaderHints(l.width - 4)
+		status, footerHint = leaderHints(l.width)
 	}
-	footer := m.paddedBlock(clipText(status, l.width-4)+"\n"+m.textStyle(p.Key, canvas).Inherit(m.textStyle(p.Muted, canvas)).Render(clipText(footerHint, l.width-4)), l.width, 2, canvas)
+	hint := m.textStyle(p.Key, canvas).Inherit(m.textStyle(p.Muted, canvas)).Render(clipText(footerHint, l.width))
+	footer := m.block(status+"\n"+hint, l.width, 2, canvas)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, editor, m.block("", 2, l.bodyHeight, canvas), sidebar)
-	content = lipgloss.JoinVertical(lipgloss.Left, search, m.block("", l.width, 1, canvas), body, footer)
+	spacer := m.block("", l.width, 1, canvas)
+	content = lipgloss.JoinVertical(lipgloss.Left, search, spacer, body, spacer, footer)
 	frame := m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas)
 	v := tea.NewView(m.protectTrailingBackground(frame))
 	v.AltScreen = true

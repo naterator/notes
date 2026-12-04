@@ -37,7 +37,9 @@ func layoutFor(width, height, searchHeight int) screenLayout {
 	width, height = max(80, width), max(16, height)
 	inner := width - 4
 	sidebar := min(34, max(24, inner/4))
-	return screenLayout{inner, height - searchHeight - 5, inner - sidebar - 2, sidebar}
+	// Reserve the top and bottom frame margins, two blank separator rows,
+	// and the status and shortcut rows.
+	return screenLayout{inner, height - searchHeight - 6, inner - sidebar - 2, sidebar}
 }
 
 // paneAppearance describes the geometry and visual intensity of the two
@@ -77,7 +79,7 @@ func (m *Model) desiredPaneAppearance() paneAppearance {
 		// The tree has four horizontal padding cells plus a two-cell row
 		// marker. Add the same six cells here so an untruncated visible label
 		// remains untruncated after the row is rendered.
-		start, end := m.treeViewport(base.bodyHeight - 4)
+		start, end := m.treeViewport(base.treeHeight())
 		maxLabel := lipgloss.Width("Tags / notes")
 		for _, row := range m.Rows[start:end] {
 			maxLabel = max(maxLabel, lipgloss.Width(termtext.Line(row.Label)))
@@ -117,7 +119,11 @@ func (m *Model) layout() screenLayout {
 	return screenLayout{base.width, base.bodyHeight, base.width - sidebar - 2, sidebar}
 }
 
-func (l screenLayout) editorSize() (int, int) { return l.editorWidth - 4, l.bodyHeight - 3 }
+// The editor has a two-cell right inset and uses the first row for its
+// heading. The sidebar retains its top inset and trailing blank row.
+func (l screenLayout) editorSize() (int, int) { return l.editorWidth - 2, l.bodyHeight - 2 }
+
+func (l screenLayout) treeHeight() int { return l.bodyHeight - 4 }
 
 func (m *Model) sizeEditor() {
 	m.searchHeight = m.searchBarHeight()
