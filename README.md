@@ -95,7 +95,8 @@ Use `/` to nest tags. For example, `planning/release` appears under `planning` i
 - `notes journal` prints today's journal path. `notes journal add "Reviewed notes" --section actions --tag work` appends an entry; use `--date YYYY-MM-DD` for another day.
 - `notes sync` (`save`) syncs pending Markdown with `origin`. `notes sync status` reports local branch, dirty notes, and tracking state without network access even when a write is blocked; blockers are shown in human output and as structured `blockers` in `--json`. Unavailable tracking counts and legacy unscoped sync receipts are reported as unknown.
 - Run `notes config` to browse settings or `notes config OPTION` for help on one option. Use `get` to read its effective value, `set VALUE` to save a preference, `unset` to remove it, and `list` to see choices where available. `notes config render` shows all effective settings. `notes config path` and `notes config edit` work with the TOML file. The original `get KEY`, `set KEY VALUE`, and `unset KEY` forms still work in scripts.
-- `notes tui` opens the terminal interface; `notes update --check`, `notes version`, and `notes completion SHELL` provide maintenance commands.
+- `notes tui` opens the terminal interface. Use `notes update --check` to check for updates and `notes completion SHELL` to generate shell completions.
+- `notes version`, `notes --version`, `notes -v`, and `notes -V` print the version as `notes X.Y.Z`. Use `notes version --json` for the version, commit, and build date.
 - Top-level commands accept short prefixes: `notes c` for categories, `co` for config, `com` for completion, `l` for list, `s` for show, and `sy` for sync. Other commands use `d`, `e`, `f`, `h`, `i`, `j`, `m`, `n`, `ta`, `t`, `u`, or `v`; longer prefixes work too.
 - Nested commands also accept unambiguous prefixes, such as `notes co rend`, `notes j a`, `notes ta rem`, and `notes sy stat`.
 

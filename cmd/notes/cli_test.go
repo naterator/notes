@@ -28,6 +28,26 @@ func initTestRepo(t *testing.T, args []string) {
 	}
 }
 
+func TestVersionOutput(t *testing.T) {
+	for _, arg := range []string{"version", "v", "--version", "-v", "-V"} {
+		if out, err := run(t, "", arg); err != nil || out != "notes "+Version+"\n" {
+			t.Fatalf("notes %s: stdout %q, error %v", arg, out, err)
+		}
+	}
+
+	out, err := run(t, "", "version", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata map[string]string
+	if err := json.Unmarshal([]byte(out), &metadata); err != nil {
+		t.Fatal(err)
+	}
+	if len(metadata) != 3 || metadata["version"] != Version || metadata["commit"] != Commit || metadata["build_date"] != BuildDate {
+		t.Fatalf("unexpected version metadata: %s", out)
+	}
+}
+
 func TestConfigShowsHelpWithoutLoadingSettings(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(path, []byte("[broken"), 0600); err != nil {

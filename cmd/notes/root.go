@@ -63,8 +63,15 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 	a := &App{In: in, Out: out, Err: errOut}
 	r := &cobra.Command{
 		Use: "notes", Args: cobra.NoArgs, Short: "Manage Markdown notes", SilenceUsage: true, SilenceErrors: true,
+		Version: Version,
 		Example: "  notes init\n  notes new \"Release checklist\" --tag planning\n  notes list --tag planning\n  notes find release --print0 | xargs -0 -n 1 cat\n  notes tui",
 	}
+	r.SetVersionTemplate("{{.Name}} {{.Version}}\n")
+	// pflag permits one shorthand per flag, so both spellings share the same value.
+	showVersion := r.Flags().BoolP("version", "v", false, "show the version (also -V)")
+	r.Flags().BoolVarP(showVersion, "version-uppercase", "V", false, "show the version")
+	_ = r.Flags().MarkHidden("version-uppercase")
+
 	r.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return UsageError{err} })
 	r.SetIn(in)
 	r.SetOut(out)
@@ -106,7 +113,7 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 		if jsonFlag(cmd) {
 			return json.NewEncoder(out).Encode(map[string]string{"version": Version, "commit": Commit, "build_date": BuildDate})
 		}
-		_, e := fmt.Fprintf(out, "%s (%s, %s)\n", Version, Commit, BuildDate)
+		_, e := fmt.Fprintln(out, r.Name(), Version)
 		return e
 	}}
 	versionCmd.Flags().Bool("json", false, "print JSON")
