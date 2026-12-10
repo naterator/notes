@@ -158,6 +158,183 @@ def drive_tui(
     return bytes(output)
 
 
+def check_p2_busy_autosave(binary: str, base: Path, parent_env: dict) -> None:
+    """Exercise autosave while a real Git transaction holds the notebook lock."""
+
+    root = base / "p2-busy-autosave"
+    root.mkdir()
+    config = root / "config.toml"
+    config.write_text(
+        '[git]\n'
+        'auto_sync = true\n'
+        'max_interval = "1s"\n'
+        'timeout = "10s"\n'
+        '[tui]\n'
+        'autosave_delay = "500ms"\n'
+        'editor_mode = "vim"\n'
+    )
+    repo = root / "notebook"
+    remote = root / "origin.git"
+    home = root / "home"
+    config_home = root / "config-home"
+    state_home = root / "state-home"
+    home.mkdir()
+    env = parent_env.copy()
+    for key in ("NOTES_CONFIG", "NOTES_REPO", "NOTES_THEME", "NOTES_COLOR"):
+        env.pop(key, None)
+    env.update({
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(config_home),
+        "XDG_STATE_HOME": str(state_home),
+        "NO_COLOR": "1",
+        "TERM": "xterm-256color",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(root / "git-config"),
+    })
+    (root / "git-config").write_text("[core]\n\tautocrlf = false\n")
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", *args], check=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, env=env,
+        ).stdout
+
+    def notes(*args: str) -> bytes:
+        return subprocess.run(
+            [binary, "--config", str(config), "--repo", str(repo), *args],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+        ).stdout
+
+    git("init", "--bare", "-b", "main", str(remote))
+    notes("init")
+    note = repo / "question.md"
+    note.write_bytes(b"")
+    git("-C", str(repo), "remote", "add", "origin", str(remote))
+    git("-C", str(repo), "config", "user.name", "Notes P2 Smoke")
+    git("-C", str(repo), "config", "user.email", "notes-p2-smoke@example.invalid")
+    git("-C", str(repo), "add", "question.md")
+    git("-C", str(repo), "commit", "-m", "initial")
+    git("-C", str(repo), "push", "-u", "origin", "main")
+
+    hook_started = root / "hook-started"
+    hook_released = root / "hook-released"
+    hook_committed = root / "hook-committed"
+    pre_commit = repo / ".git" / "hooks" / "pre-commit"
+    pre_commit.write_text(
+        "#!/bin/sh\n"
+        'if [ ! -e "$NOTES_P2_HOOK_STARTED" ]; then\n'
+        '  : > "$NOTES_P2_HOOK_STARTED"\n'
+        "  sleep 3\n"
+        '  : > "$NOTES_P2_HOOK_RELEASED"\n'
+        "fi\n"
+    )
+    pre_commit.chmod(0o755)
+    post_commit = repo / ".git" / "hooks" / "post-commit"
+    post_commit.write_text('#!/bin/sh\n: > "$NOTES_P2_HOOK_COMMITTED"\n')
+    post_commit.chmod(0o755)
+    env.update({
+        "NOTES_P2_HOOK_STARTED": str(hook_started),
+        "NOTES_P2_HOOK_RELEASED": str(hook_released),
+        "NOTES_P2_HOOK_COMMITTED": str(hook_committed),
+    })
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    proc = subprocess.Popen(
+        [binary, "--config", str(config), "--repo", str(repo), "tui", "question.md"],
+        stdin=slave, stdout=slave, stderr=slave, env=env,
+    )
+    os.close(slave)
+    output = bytearray()
+
+    def drain(wait: float = 0.1) -> None:
+        if not select.select([master], [], [], wait)[0]:
+            return
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            return
+        if chunk:
+            output.extend(chunk)
+
+    def wait_for_output(marker: bytes, timeout: float = 10) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not has_marker(output, marker):
+            drain(0.1)
+        if not has_marker(output, marker):
+            raise RuntimeError(f"P2 TUI did not show {marker!r}: {output[-800:]!r}")
+
+    def wait_for_state(path: Path, timeout: float = 10) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not path.exists():
+            if proc.poll() is not None:
+                raise RuntimeError(f"P2 TUI exited before {path.name}: {proc.returncode}; {output[-800:]!r}")
+            drain(0.1)
+        if not path.exists():
+            raise RuntimeError(f"P2 hook did not reach {path.name}: {output[-800:]!r}")
+
+    def wait_for_note(expected: bytes, timeout: float = 10) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if note.exists() and note.read_bytes() == expected:
+                return
+            if proc.poll() is not None:
+                raise RuntimeError(f"P2 TUI exited before saving the final note: {proc.returncode}; {output[-800:]!r}")
+            drain(0.1)
+        raise RuntimeError(f"P2 final note was not saved: {note.read_bytes()!r}; {output[-800:]!r}")
+
+    try:
+        wait_for_output(focus_markers("question.md")[0])
+        os.write(master, b"i")
+        wait_for_output(b"INSERT", 3)
+        os.write(master, b"Draft: ")
+        # Ctrl+G y queues the current edit before starting the real sync. The
+        # pre-commit hook then holds the repository lock while the second
+        # sentence is typed, which is the production P2 contention path.
+        os.write(master, b"\x07y")
+        wait_for_state(hook_started)
+        # Make the autosave worker visibly reach its bounded lock wait before
+        # sending the sentence. This proves the following q/x input traverses
+        # the active contention path, rather than merely arriving after the
+        # hook has released the lock.
+        os.write(master, b"q")
+        wait_for_output(b"Waiting for sync to save", 8)
+        sentence = b"A quick fox x-ray."
+        if hook_released.exists():
+            raise RuntimeError("P2 lock hook released before the contention edit was typed")
+        for char in sentence:
+            os.write(master, bytes((char,)))
+            time.sleep(0.01)
+        expected = b"Draft: q" + sentence
+        wait_for_state(hook_released, 8)
+        wait_for_state(hook_committed, 8)
+        wait_for_note(expected, 10)
+        if note.read_bytes().count(sentence) != 1:
+            raise RuntimeError(f"P2 sentence was not written exactly once: {note.read_bytes()!r}")
+
+        # Use the Notes quit chord in Vim and Traditional layouts.
+        os.write(master, b"\x07q")
+        deadline = time.monotonic() + 15
+        while proc.poll() is None and time.monotonic() < deadline:
+            drain(0.1)
+        if proc.poll() is None:
+            raise RuntimeError(f"P2 TUI did not exit: {output[-800:]!r}")
+        if proc.returncode != 0:
+            raise RuntimeError(f"P2 TUI exited with {proc.returncode}: {output[-800:]!r}")
+        recovery = state_home / "notes" / "recovery"
+        if recovery.exists() and any(recovery.iterdir()):
+            raise RuntimeError(f"P2 busy save left a recovery draft: {list(recovery.iterdir())!r}")
+        plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", bytes(output)).lower()
+        if b"save-error" in plain or b"recovery draft" in plain:
+            raise RuntimeError(f"P2 busy save showed a recovery path: {output[-1200:]!r}")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+
+
 def check_tree_memory(binary: str, base: Path, env: dict) -> None:
     config = base / "tree-memory.toml"
     config.write_text('[git]\nauto_sync = false\n[tui]\neditor_mode = "vim"\n')
@@ -408,6 +585,7 @@ def main() -> int:
             notes("config", "set", "theme", theme)
             drive_tui(binary, config, repo, color_env, (b"\x07", b"q"))
         check_tree_memory(binary, base, env)
+        check_p2_busy_autosave(binary, base, env)
         check_sync(b"via TUI")
         if b"traditional" not in git("--git-dir", str(remote), "show", "main:smoke.md"):
             raise RuntimeError("traditional TUI edit did not reach origin")
