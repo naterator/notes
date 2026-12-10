@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -24,6 +25,34 @@ func BenchmarkCompileMarkdown(b *testing.B) {
 	for b.Loop() {
 		compileMarkdown(source)
 	}
+}
+
+func BenchmarkCompileMarkdownTenFences(b *testing.B) {
+	var source strings.Builder
+	for block := range 10 {
+		fmt.Fprintf(&source, "## Block %d\n\n```go\npackage example\n", block)
+		for line := range 32 {
+			fmt.Fprintf(&source, "func Value%d() int { return %d }\n", line, block*32+line)
+		}
+		source.WriteString("```\n\n")
+	}
+	data := []byte(source.String())
+	b.Run("cold", func(b *testing.B) {
+		b.SetBytes(int64(len(data)))
+		b.ReportAllocs()
+		for b.Loop() {
+			compileMarkdownWithSyntax(data, defaultMarkdownSyntaxCache())
+		}
+	})
+	b.Run("cached", func(b *testing.B) {
+		cache := defaultMarkdownSyntaxCache()
+		compileMarkdownWithSyntax(data, cache)
+		b.SetBytes(int64(len(data)))
+		b.ReportAllocs()
+		for b.Loop() {
+			compileMarkdownWithSyntax(data, cache)
+		}
+	})
 }
 
 func BenchmarkMarkdownView(b *testing.B) {

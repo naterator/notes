@@ -41,6 +41,10 @@ func TestSyntheticSidebarGroupsDoNotCollideWithActualTags(t *testing.T) {
 
 	m.Selected = allGroup
 	m.openSelected()
+	if m.Expanded[allGroupKey] || m.SelectedTagKey != allGroupKey || m.Expanded[actualTagKey("all")] {
+		t.Fatalf("closing the All notes group affected the #all group: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
+	}
+	m.openSelected()
 	if !m.Expanded[allGroupKey] || m.SelectedTagKey != allGroupKey {
 		t.Fatalf("all group selection: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
