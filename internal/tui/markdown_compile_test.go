@@ -94,3 +94,38 @@ func TestDeferredMarkdownKeepsUnchangedRowsRenderedDuringInsert(t *testing.T) {
 	m.Update(latest())
 	assertFrame("after latest completion", "type here")
 }
+
+func TestDeferredMarkdownStopsReusingRowsAcrossAnEditedFence(t *testing.T) {
+	for _, marker := range []string{"```", "~~~"} {
+		t.Run(marker, func(t *testing.T) {
+			m := modelFixture(t, "vim")
+			if err := m.open("question.md"); err != nil {
+				t.Fatal(err)
+			}
+			m.deferMarkdown = true
+			m.Config.Color = "always"
+			m.focus("editor")
+			e := m.Editor
+			const before = "# Heading\r\n\r\ntext\r\n\r\n**bold** tail\r\n"
+			after := strings.Replace(before, "text", marker, 1)
+			position := strings.Index(before, "text")
+			e.replaceText(before, position)
+			m.Update(m.queueMarkdownCompile()())
+			if plain := ansi.Strip(m.View().Content); strings.Contains(plain, "**bold** tail") {
+				t.Fatal("initial fixture was not rendered as prose")
+			}
+
+			e.replaceText(after, position)
+			pending := m.queueMarkdownCompile()
+			for _, completion := range []bool{false, true} {
+				if completion {
+					m.Update(pending())
+				}
+				plain := ansi.Strip(m.View().Content)
+				if strings.Contains(plain, "# Heading") || !strings.Contains(plain, "**bold** tail") {
+					t.Fatalf("bad frame after opening fence (compile completed=%t):\n%s", completion, plain)
+				}
+			}
+		})
+	}
+}

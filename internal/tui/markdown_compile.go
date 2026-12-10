@@ -53,17 +53,40 @@ func (e *Editor) markdownForView() markdownFrame {
 		oldStart--
 		newStart--
 	}
+	completeSuffix := true
 	if (oldStart > 0 && old[oldStart-1] != '\n') || (newStart > 0 && raw[newStart-1] != '\n') {
 		newline := strings.IndexByte(raw[newStart:], '\n')
 		if newline < 0 {
-			return frame
+			oldStart, newStart = len(old), len(raw)
+			completeSuffix = false
+		} else {
+			oldStart += newline + 1
+			newStart += newline + 1
 		}
-		oldStart += newline + 1
-		newStart += newline + 1
+	}
+	changedStart := strings.LastIndexByte(raw[:prefix], '\n') + 1
+	if containsFenceMarker(old[changedStart:oldStart]) || containsFenceMarker(raw[changedStart:newStart]) {
+		// A fence edit can change the roles of otherwise unchanged lines in
+		// the suffix or split the code block already open in the prefix.
+		for frame.prefixRows > 0 {
+			line := frame.preview.lines[frame.prefixRows-1]
+			if len(line) == 0 || line[0].format&(mdCodeBlock|mdCodeFence) == 0 {
+				break
+			}
+			frame.prefixRows--
+		}
+		return frame
+	}
+	if !completeSuffix {
+		return frame
 	}
 	frame.oldSuffixRow = sort.SearchInts(frame.preview.starts, oldStart)
 	frame.newSuffixRow = strings.Count(raw[:newStart], "\n")
 	return frame
+}
+
+func containsFenceMarker(source string) bool {
+	return strings.Contains(source, "```") || strings.Contains(source, "~~~")
 }
 
 func (f markdownFrame) compiledRow(row int) (int, bool) {
