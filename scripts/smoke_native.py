@@ -14,6 +14,7 @@ from pathlib import Path
 HAS_PTY = os.name == "posix"
 
 if HAS_PTY:
+    import errno
     import fcntl
     import pty
     import select
@@ -36,28 +37,69 @@ def has_marker(output: bytes | bytearray, marker: bytes | tuple[bytes, ...]) -> 
     return any(option in output for option in marker)
 
 
-def terminal_output(argv: list[str], env: dict) -> bytes:
+def terminal_output(argv: list[str], env: dict, timeout: float = 10.0) -> bytes:
     master, slave = pty.openpty()
-    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=env)
-    os.close(slave)
+    proc = None
     output = bytearray()
+    deadline = time.monotonic() + timeout
     try:
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=slave, stderr=slave, env=env)
+        finally:
+            os.close(slave)
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            ready, _, _ = select.select([master], [], [], min(0.2, remaining))
+            if not ready:
+                # A direct child that has exited may leave the PTY slave open
+                # briefly. Its output is already drained; do not wait for an
+                # EOF that an unrelated quiet descendant may never produce.
+                if proc.poll() is not None:
+                    break
+                continue
             try:
                 chunk = os.read(master, 65536)
-            except OSError:
-                break
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    break
+                raise
             if not chunk:
                 break
             output.extend(chunk)
-        if proc.wait(timeout=10) != 0:
+        try:
+            returncode = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"terminal command timed out after {timeout:g}s: {output[-600:]!r}"
+            ) from exc
+        if returncode != 0:
             raise RuntimeError(f"terminal command failed: {output[-600:]!r}")
     finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        os.close(master)
+        try:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        finally:
+            os.close(master)
     return bytes(output).replace(b"\r\n", b"\n")
+
+
+def check_terminal_output_deadline(env: dict) -> None:
+    started = time.monotonic()
+    try:
+        terminal_output(["/bin/sh", "-c", 'printf "child=%s\\n" "$$"; exec sleep 30'], env, timeout=0.5)
+    except RuntimeError as exc:
+        child = re.search(r"child=(\d+)", str(exc))
+        if "timed out" not in str(exc) or child is None or time.monotonic() - started > 5:
+            raise RuntimeError("quiet terminal child missed the read deadline") from exc
+        try:
+            os.waitpid(int(child[1]), os.WNOHANG)
+        except ChildProcessError:
+            return
+        raise RuntimeError("timed-out terminal child was not reaped") from exc
+    raise RuntimeError("quiet terminal child unexpectedly exited before its timeout")
 
 
 def drive_tui(
@@ -432,6 +474,7 @@ def main() -> int:
         if notes("list") != (str(path) + "\n").encode():
             raise RuntimeError("piped list output changed")
         if HAS_PTY:
+            check_terminal_output_deadline(env)
             listed = terminal_output([binary, "--config", str(config), "--repo", str(repo), "l"], env)
             if listed != ("base: " + str(repo) + "/\nsmoke.md\n").encode():
                 raise RuntimeError(f"interactive list output: {listed!r}")
