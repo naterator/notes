@@ -177,3 +177,72 @@ func TestTreeBatchMovesAndBulkTagsUpdateOnlyCompletedNotes(t *testing.T) {
 		t.Fatal("failed move changed its source", err)
 	}
 }
+
+func TestTreeBatchMutationDoesNotRepeatAfterRefreshFailure(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	target := treeFixtureNote(t, m, "batch-refresh.md")
+	if err := m.refresh(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Enter the ordinary bulk-tags flow, then stop between the successful
+	// mutation worker and finishTreeBatch so refresh can fail independently.
+	finishTreeCommands(m, m.openTreeBatch("Tags", []string{target.ID}))
+	if m.treeBatch == nil || len(m.treeBatch.notes) != 1 {
+		t.Fatalf("tags action did not load its target: %+v", m.treeBatch)
+	}
+	m.Prompt.SetValue("+once")
+	if cmd := m.treeBatchKey(pressForKeyName("enter")); cmd != nil {
+		t.Fatal("tags preview started work before confirmation")
+	}
+	cmd := m.treeBatchKey(pressForKeyName("enter"))
+	if cmd == nil {
+		t.Fatal("tags apply did not start")
+	}
+	done, ok := cmd().(treeBatchDone)
+	if !ok || done.err != nil || len(done.result.CompletedIDs()) != 1 {
+		t.Fatalf("tags mutation result = %#v, want one completed write", done)
+	}
+
+	// The mutation has reached disk. Make only the subsequent sidebar refresh
+	// fail, leaving the active editor and the mutated target available for
+	// verification. A regular file is a deterministic List failure.
+	want, err := os.ReadFile(target.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(want), "#once") != 1 {
+		t.Fatalf("successful mutation bytes = %q, want one #once tag", want)
+	}
+	originalRepo := m.Store.Repo
+	brokenRepo := filepath.Join(t.TempDir(), "repo-file")
+	if err := os.WriteFile(brokenRepo, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.Store.Repo = brokenRepo
+	defer func() { m.Store.Repo = originalRepo }()
+
+	if next := m.finishTreeBatch(done); next != nil {
+		t.Fatalf("refresh failure returned a retry command: %v", next)
+	}
+	if m.treeBatch == nil || !m.treeBatch.finished || !strings.Contains(m.DialogMessage, "not a notebook directory") {
+		t.Fatalf("completed mutation lost refresh failure: state=%+v dialog=%q", m.treeBatch, m.DialogMessage)
+	}
+	if !strings.Contains(m.Message, "Tags completed for 1 notes") {
+		t.Fatalf("completion message lost after refresh failure: %q", m.Message)
+	}
+	if m.Active == nil || m.Active.ID != "question.md" || m.Dirty {
+		t.Fatalf("refresh failure changed active editor state: active=%v dirty=%t", m.Active, m.Dirty)
+	}
+	if retry := m.treeBatchKey(pressForKeyName("r")); retry != nil {
+		t.Fatal("completed tags action remained eligible for retry")
+	}
+	got, err := os.ReadFile(target.Path)
+	if err != nil || string(got) != string(want) || strings.Count(string(got), "#once") != 1 {
+		t.Fatalf("mutation was repeated or bytes changed: got %q, err=%v, want %q", got, err, want)
+	}
+}
