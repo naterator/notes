@@ -3,15 +3,15 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/internal/theme"
 )
 
 type commandItem struct {
@@ -32,15 +32,33 @@ func primaryHint(hint string) string {
 	return primary
 }
 
+func (m *Model) openCommandPalette(initial string) {
+	m.setOverlay("command")
+	m.CommandSelection = 0
+	m.CommandPrompt = textinput.New()
+	m.CommandPrompt.SetValue(initial)
+	m.CommandPrompt.CursorEnd()
+	m.CommandPrompt.Focus()
+}
+
+func (m *Model) parsePaletteEx(filter string) ExParseResult {
+	raw := strings.TrimSpace(filter)
+	if m.paletteOrigin() != "" || !strings.HasPrefix(raw, ":") || raw == ":" {
+		return ExParseResult{Kind: ExParsePlain}
+	}
+	return ParseEx(raw)
+}
+
 func (m *Model) matchingCommands(items []commandItem, filter string) []commandItem {
 	raw := strings.TrimSpace(filter)
 	pattern, explicitVim := strings.CutPrefix(raw, ":")
 	query := strings.ToLower(strings.TrimSpace(pattern))
-	if m.paletteOrigin() == "" && m.Active != nil {
-		if line, err := strconv.Atoi(query); err == nil {
-			line = max(1, line)
-			return []commandItem{{action: "goto-line", label: fmt.Sprintf("Go to line %d", line), commandHint: ":" + strconv.Itoa(line), line: line}}
-		}
+	parsed := m.parsePaletteEx(filter)
+	switch parsed.Kind {
+	case ExParseCommand, ExParseAddress, ExParseSubstitute:
+		return []commandItem{exPaletteItem(parsed)}
+	case ExParseError, ExParseUnsupported:
+		return nil
 	}
 	if query == "" {
 		slices.SortStableFunc(items, func(a, b commandItem) int { return a.group - b.group })
@@ -99,16 +117,18 @@ func (m *Model) commandPaletteWidth() int {
 }
 
 func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
-	items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value())
+	filter := m.CommandPrompt.Value()
+	parsed := m.parsePaletteEx(filter)
+	items := m.matchingCommands(m.paletteCommands(), filter)
 	if len(items) > 0 {
 		m.CommandSelection = min(m.CommandSelection, len(items)-1)
 	}
 	switch keyName(k) {
-	case "up", "ctrl+k":
+	case "up", "ctrl+k", "ctrl+p":
 		if len(items) > 0 {
 			m.CommandSelection = (m.CommandSelection + len(items) - 1) % len(items)
 		}
-	case "down", "ctrl+j":
+	case "down", "ctrl+j", "ctrl+n":
 		if len(items) > 0 {
 			m.CommandSelection = (m.CommandSelection + 1) % len(items)
 		}
@@ -119,13 +139,18 @@ func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
 			m.CommandSelection = min(len(items)-1, m.CommandSelection+max(1, m.commandPaletteHeight()-7))
 		}
 	case "tab":
-		if len(items) == 1 && items[0].completion != "" {
-			m.CommandPrompt.SetValue(items[0].completion)
+		if completion := m.paletteCompletion(parsed, items); completion != "" {
+			m.CommandPrompt.SetValue(completion)
 			m.CommandPrompt.CursorEnd()
+			m.CommandSelection = 0
+			m.DialogMessage = ""
 		}
 	case "enter":
+		if parsed.Kind != ExParsePlain {
+			return m.runEx(parsed)
+		}
 		if len(items) == 0 {
-			m.DialogMessage = "Unknown command: " + termtext.Line(m.CommandPrompt.Value())
+			m.DialogMessage = "Not an editor command: " + termtext.Line(strings.TrimPrefix(filter, ":"))
 			return nil
 		}
 		return m.runPaletteCommand(items[m.CommandSelection])
@@ -133,6 +158,37 @@ func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
 		return m.updateCommandFilter(k)
 	}
 	return nil
+}
+
+func (m *Model) paletteCompletion(ex ExParseResult, items []commandItem) string {
+	if ex.Kind == ExParseCommand {
+		var options []string
+		switch ex.Command {
+		case "edit", "find":
+			for _, note := range m.Notes {
+				options = append(options, note.ID)
+			}
+		case "colorscheme":
+			options = theme.Names()
+		}
+		for _, option := range options {
+			if strings.HasPrefix(option, ex.Args) {
+				return ":" + ex.Alias + " " + option
+			}
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	item := items[min(m.CommandSelection, len(items)-1)]
+	completion := item.completion
+	if completion == "" && len(item.aliases) > 0 {
+		completion = item.aliases[0]
+	}
+	if completion != "" && strings.HasPrefix(m.CommandPrompt.Value(), ":") && !strings.HasPrefix(completion, ":") {
+		completion = ":" + completion
+	}
+	return completion
 }
 
 func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
@@ -210,6 +266,9 @@ func (m *Model) commandPaletteView() string {
 	}
 	if m.DialogMessage != "" {
 		details = []string{termtext.Line(m.DialogMessage)}
+	} else if len(items) > 0 && strings.HasPrefix(prompt.Value(), ":") && m.paletteOrigin() == "" {
+		item := items[min(m.CommandSelection, len(items)-1)]
+		details = append([]string{"Enter: " + item.label}, details...)
 	}
 	visible := max(1, height-7-len(details))
 	start := min(max(0, selectedRow-visible/2), max(0, len(rows)-visible))

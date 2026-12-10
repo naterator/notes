@@ -864,7 +864,7 @@ func TestDialogFeedbackStaysInsideActiveDialog(t *testing.T) {
 	m.action("command")
 	m.CommandPrompt.SetValue("does-not-exist")
 	press(m, tea.KeyEnter, "", 0)
-	if m.Overlay != "command" || !strings.Contains(m.View().Content, "Unknown command") {
+	if m.Overlay != "command" || !strings.Contains(m.View().Content, "Not an editor command") {
 		t.Fatalf("command error closed or hid dialog: overlay=%q view=%q", m.Overlay, m.View().Content)
 	}
 }

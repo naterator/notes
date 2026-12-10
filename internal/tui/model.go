@@ -194,11 +194,20 @@ type Model struct {
 	NoteSearch                 string
 	NoteSearchWord             bool // set by * and #: match whole words only
 	noteSearchDirection        searchDirection
-	findDirection              searchDirection
-	TagPreview                 string
-	HelpOffset                 int
-	CommandPrompt              textinput.Model
-	CommandSelection           int
+	noteSearchInput            *noteSearchInput
+	noteSearchHistory          []string
+	noteSearchCache            noteSearchCache
+	noteSearchHighlighted      bool
+	afterWriteDiscard          func() tea.Cmd
+	lastSubstitution           *exSubstitution
+	substitution               *substitutionConfirm
+
+	TagPreview       string
+	HelpOffset       int
+	helpTopic        string
+	sessionTheme     string
+	CommandPrompt    textinput.Model
+	CommandSelection int
 }
 
 // singleLineSearch keeps the global query compatible with the one-line
@@ -605,10 +614,23 @@ func (m *Model) replaceActive(n notebook.Note) error {
 		return fmt.Errorf("note exceeds 2 MiB editor limit; use notes edit")
 	}
 	focus := m.Focus
+	if m.Overlay == "find" || m.Overlay == "substitute" {
+		m.closeOverlay()
+	}
+	m.noteSearchInput = nil
+	m.substitution = nil
+	m.noteSearchHighlighted = false
+	m.noteSearchCache = noteSearchCache{}
 	m.Active = &n
 	m.ActiveReloadError = ""
 	m.ActiveReloadStamp = ""
+	previous := m.Editor
 	m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
+	if previous != nil {
+		m.Editor.Register, m.Editor.RegisterLine = previous.Register, previous.RegisterLine
+		m.Editor.registers.named = previous.registers.named
+		m.Editor.registers.yank = previous.registers.yank
+	}
 	m.sizeEditor()
 	m.Saved = n.Revision()
 	m.Dirty = false
@@ -622,7 +644,7 @@ func (m *Model) replaceActive(n notebook.Note) error {
 // grew past the TUI limit, retain the last visible buffer and report an
 // explicit state instead of manufacturing a local edit.
 func (m *Model) reconcileActive(force ...bool) error {
-	if m.Active == nil || m.Editor == nil || m.Dirty || m.notebookWrite != nil {
+	if m.Active == nil || m.Editor == nil || m.Dirty || m.notebookWrite != nil || m.noteSearchInput != nil || m.substitution != nil {
 		return nil
 	}
 	forceRead := len(force) > 0 && force[0]
@@ -965,6 +987,9 @@ func (m *Model) setOverlay(name string) {
 	}
 }
 func (m *Model) closeOverlay() {
+	if m.Overlay == "find" {
+		m.cancelNoteSearch()
+	}
 	if len(m.OverlayStack) == 0 {
 		m.Overlay = ""
 		m.DialogMessage = ""
@@ -1050,40 +1075,6 @@ func (m *Model) openTags() {
 	}
 	m.promptFor("tags", strings.Join(m.Active.Tags, " "))
 }
-func (m *Model) find(direction searchDirection) {
-	if m.Active == nil {
-		m.Message = "Open a note to search within it"
-		return
-	}
-	m.findDirection = direction
-	m.promptFor("find", "")
-}
-
-func (m *Model) match(direction searchDirection) {
-	if m.Editor == nil || m.NoteSearch == "" {
-		return
-	}
-	match, ok := nextNoteSearchMatch(m.Editor.Text, []rune(m.NoteSearch), m.Editor.Pos, direction, m.NoteSearchWord)
-	if !ok {
-		m.Message = "No match"
-		return
-	}
-	m.Editor.Pos = match.Start
-	m.Editor.render()
-	m.Message = fmt.Sprintf("Match at character %d", match.Start+1)
-}
-
-func (m *Model) searchWord(direction searchDirection) {
-	word, start := m.Editor.SearchWord()
-	if word == "" {
-		m.Message = "No word under cursor"
-		return
-	}
-	m.NoteSearch, m.NoteSearchWord = word, true
-	m.noteSearchDirection = direction
-	m.Editor.Pos = start
-	m.match(direction)
-}
 
 // gotoLine implements :N (line N) and :$ (last line).
 func (m *Model) gotoLine(line int) {
@@ -1122,8 +1113,7 @@ func (m *Model) action(a string) tea.Cmd {
 	case "themes":
 		return m.openSettings(true)
 	case "help":
-		m.setOverlay("help")
-		m.HelpOffset = 0
+		m.openHelp("")
 	case "warnings":
 		if len(m.ScanIssues) == 0 {
 			m.Message = "No scan warnings"
@@ -1177,10 +1167,7 @@ func (m *Model) action(a string) tea.Cmd {
 	case "quit", "save-quit":
 		return m.quitAfterSave()
 	case "command":
-		m.setOverlay("command")
-		m.CommandSelection = 0
-		m.CommandPrompt = textinput.New()
-		m.CommandPrompt.Focus()
+		m.openCommandPalette("")
 	}
 	return nil
 }

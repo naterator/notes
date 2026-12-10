@@ -201,7 +201,7 @@ func helpLines(m *Model) []string {
 			lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, b.Sequence, b.Description))
 		}
 	}
-	lines = append(lines, "  Vim NORMAL          h/j/k/l w/b/e W/B/E 0/^/$ | gg/G Ctrl+F/B/D/U; counts", "  Vim lines           { } paragraphs; + - _ and Enter to a line's first character", "  Vim find            f/F/t/T then a character; ; and , repeat it", "  Vim INSERT          i/a/I/A/o/O; Ctrl+W/U delete word/to indent; Esc to NORMAL", "  Vim edits           x X s S r ~ J D C Y dd/dw/d$ cc/cw/c$ yy/yw p/P u Ctrl+R .", "  Vim indent          >> and << (2 spaces); >} >j >gg and other motions", "  Vim selection       v/V, motion, then y/d/c > < J u/U/~ p r; gv reselects", "  Search              / then n/N; * and # find the word under the cursor", "  Go to line          :42 or :$; Esc cancels a prompt", "  Traditional ENTRY   Ctrl+A/E line edges; Ctrl+K/U cut/uncut", "  Traditional COMMAND Esc from ENTRY; i/Enter resumes", "  Text entry          ? types ?; Ctrl+V quotes next key; Tab inserts tab", "  Ctrl+C              Cancel prompt/operator or leave entry", "", "Esc closes help · j/k scroll · Ctrl+F/B page")
+	lines = append(lines, "  Vim NORMAL          h/j/k/l w/b/e W/B/E 0/^/$ | gg/G Ctrl+F/B/D/U; counts", "  Vim lines           { } paragraphs; + - _ and Enter to a line's first character", "  Vim find            f/F/t/T then a character; ; and , repeat it; gf/gx follow links", "  Vim INSERT          i/a/I/A/o/O; Ctrl+W/U delete word/to indent; Esc to NORMAL", "  Vim edits           x X s S r ~ J D C Y dd/dw/d$ cc/cw/c$ yy/yw p/P u Ctrl+R .", "  Vim indent          >> and << (2 spaces); >} >j >gg and other motions", "  Vim selection       v/V, motion, then y/d/c > < J u/U/~ p r; gv reselects", "  Search              / forward, ? backward, n/N repeat; * and # search the word", "  Ex commands         :42, :$, :e, :s, :noh and :wq; :q! discards edits", "  Traditional ENTRY   Ctrl+A/E line edges; Ctrl+K/U cut/uncut", "  Traditional COMMAND Esc from ENTRY; i/Enter resumes", "  Text entry          ? types ?; Ctrl+V quotes next key; Tab inserts tab", "  Ctrl+C              Cancel prompt/operator or leave entry", "", "Esc closes help · j/k scroll · Ctrl+F/B page")
 	lines = append(lines, "", "Settings")
 	for _, b := range settingsBindings {
 		lines = append(lines, fmt.Sprintf("  %-18s %s", b.Sequence, b.Description))
@@ -227,6 +227,19 @@ func (m *Model) overlayView() string {
 		}
 	case "help":
 		lines := helpLines(m)
+		if m.helpTopic != "" {
+			topic := strings.ToLower(m.helpTopic)
+			filtered := make([]string, 0, len(lines))
+			for _, line := range lines {
+				if strings.Contains(strings.ToLower(line), topic) {
+					filtered = append(filtered, line)
+				}
+			}
+			if len(filtered) == 0 {
+				filtered = append(filtered, "No shortcuts match "+termtext.Line(m.helpTopic))
+			}
+			lines = filtered
+		}
 		window := max(5, m.Height-10)
 		m.HelpOffset = min(max(0, m.HelpOffset), max(0, len(lines)-window))
 		end := min(len(lines), m.HelpOffset+window)
@@ -260,12 +273,6 @@ func (m *Model) overlayView() string {
 		body = m.TagPreview
 		if m.DialogMessage != "" {
 			body += "\n" + termtext.Line(m.DialogMessage)
-		}
-	case "find":
-		title = "Find in current note"
-		body = inputView(&m.Prompt, inner) + "\n\nEnter search · Esc cancel"
-		if m.DialogMessage != "" {
-			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
 	case "command":
 		return m.commandPaletteView()
@@ -314,7 +321,7 @@ func (m *Model) View() tea.View {
 		v.AltScreen = true
 		return v
 	}
-	if m.Overlay != "" {
+	if m.Overlay != "" && m.Overlay != "find" && m.Overlay != "substitute" {
 		v := tea.NewView(m.finishView(lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, m.overlayView())))
 		v.AltScreen = true
 		return v
@@ -345,7 +352,7 @@ func (m *Model) View() tea.View {
 		if m.markdownFormatting() {
 			content = m.Editor.markdownView(m.markdownStyles())
 		} else {
-			content = m.Editor.view()
+			content = m.sourceSearchView(m.Editor.view())
 		}
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
@@ -371,6 +378,18 @@ func (m *Model) View() tea.View {
 	}
 	status = m.textStyle(marker, canvas).Render("●") + " " + status
 	footerHint := "Ctrl+P Commands · Ctrl+G n New · Ctrl+G c Settings · Ctrl+G h Help · Tab Focus"
+	if input := m.noteSearchInput; m.Overlay == "find" && input != nil {
+		m.styleInput(&input.field, canvas)
+		status = inputView(&input.field, l.width)
+		footerHint = "Enter Search · ↑ / ↓ History · Esc Cancel"
+		if input.status != "" {
+			footerHint = termtext.Line(input.status)
+		}
+	}
+	if m.Overlay == "substitute" {
+		status = m.substitutionPrompt()
+		footerHint = "y Replace · n Skip · a Replace rest · q Stop · l Replace and stop"
+	}
 	if m.Leader {
 		status, footerHint = leaderHints(l.width)
 	}

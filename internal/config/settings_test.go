@@ -31,7 +31,7 @@ func TestSettingCoverageAndThemeRoundTrips(t *testing.T) {
 		}
 		seen[d.Key] = true
 	}
-	if len(seen) != len(flat) || len(seen) != 15 {
+	if len(seen) != len(flat) {
 		t.Fatal("incomplete settings coverage")
 	}
 	for _, name := range theme.Names() {

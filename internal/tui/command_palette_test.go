@@ -114,7 +114,7 @@ func TestVimCommandPaletteRunsExactAlias(t *testing.T) {
 	for _, command := range []struct {
 		alias, label string
 		quit         bool
-	}{{"w", "Save note", false}, {"q", "Quit safely", true}, {"wq", "Save and quit", true}} {
+	}{{"w", "Save note", false}, {"wa", "Save note", false}, {"wq", "Save and quit", true}, {"x", "Save and quit", true}} {
 		t.Run(command.alias, func(t *testing.T) {
 			m := modelFixture(t, "vim")
 			if err := m.open("question.md"); err != nil {
@@ -175,11 +175,47 @@ func TestCommandPaletteCancelPreservesEntry(t *testing.T) {
 			if !strings.Contains(ansi.Strip(m.View().Content), "No matching commands") {
 				t.Fatal("pasting a filter did not update the command list")
 			}
-			press(m, 'p', "", tea.ModCtrl)
+			press(m, tea.KeyEsc, "", 0)
 			if m.Overlay != "" || m.Focus != "editor" || m.Editor.Mode != mode || !strings.HasPrefix(m.Editor.Value(), ":") {
 				t.Fatalf("closing palette lost entry state: overlay=%q, focus=%q, mode=%q", m.Overlay, m.Focus, m.Editor.Mode)
 			}
 		})
+	}
+}
+
+func TestExPaletteDisambiguatesVimGrammarAndFreeformQueries(t *testing.T) {
+	m := dirtySaveModel(t, "unsaved text")
+	m.focus("editor")
+	press(m, ':', ":", 0)
+	if got := m.CommandPrompt.Value(); got != ":" {
+		t.Fatalf("colon opened prompt %q, want :", got)
+	}
+	press(m, 'q', "q", 0)
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "command" || m.DialogMessage != unsavedExMessage || m.Editor.Value() != "unsaved text" {
+		t.Fatalf("dirty :q returned overlay=%q message=%q text=%q", m.Overlay, m.DialogMessage, m.Editor.Value())
+	}
+	press(m, tea.KeyEsc, "", 0)
+	press(m, ':', ":", 0)
+	m.updateCommandFilter(tea.PasteMsg{Content: "r"})
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "command" || !strings.Contains(m.DialogMessage, "doesn't support :r") || m.Editor.Value() != "unsaved text" {
+		t.Fatalf(":r fell through to an app command: overlay=%q message=%q", m.Overlay, m.DialogMessage)
+	}
+	press(m, tea.KeyEsc, "", 0)
+	press(m, ':', ":", 0)
+	m.updateCommandFilter(tea.PasteMsg{Content: "scan warnings"})
+	if items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value()); len(items) != 1 || items[0].action != "warnings" {
+		t.Fatalf("colon-prefixed words lost fuzzy results: %+v", items)
+	}
+	if !strings.Contains(m.View().Content, "Enter: Show scan warnings") {
+		t.Fatal("the selected fuzzy command does not describe what Enter will run")
+	}
+	press(m, tea.KeyEsc, "", 0)
+	m.openCommandPalette("")
+	m.updateCommandFilter(tea.PasteMsg{Content: "wa"})
+	if items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value()); len(items) == 0 || items[0].action != "warnings" {
+		t.Fatalf("bare wa was treated as wall: %+v", items)
 	}
 }
 
@@ -287,7 +323,7 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 			t.Fatal(err)
 		}
 		m.find(searchForward)
-		m.Prompt.SetValue("Question")
+		m.noteSearchInput.field.SetValue("Question")
 		choosePaletteShortcut(t, m, "enter")
 		if m.NoteSearch != "Question" || m.Overlay != "" || m.Focus != "editor" {
 			t.Fatal("running find from the palette lost the current search text")

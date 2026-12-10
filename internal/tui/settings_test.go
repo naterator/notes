@@ -175,7 +175,7 @@ func TestSettingsPreservesConfigSymlink(t *testing.T) {
 	}
 }
 func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
-	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.autosave_delay": "500ms", "tui.default": "true", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
+	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.search_case": "match", "tui.autosave_delay": "500ms", "tui.default": "true", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
 	for key, value := range values {
 		t.Run(key, func(t *testing.T) {
 			m := settingsFixture(t, "vim")
@@ -204,6 +204,9 @@ func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
 			}
 			if config.ValueText(got) != value {
 				t.Fatalf("%s: got %s want %s", key, config.ValueText(got), value)
+			}
+			if key == "tui.search_case" && m.Config.TUI.SearchCase != value {
+				t.Fatal("search case did not apply immediately")
 			}
 			if m.Settings.View != "home" {
 				t.Fatal("save did not return home")

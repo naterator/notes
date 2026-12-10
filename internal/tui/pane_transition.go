@@ -118,7 +118,8 @@ func (m *Model) updatePaneTransition(msg tea.Msg) tea.Cmd {
 
 	desired := m.desiredPaneAppearance()
 	_, resize := msg.(tea.WindowSizeMsg)
-	if !m.animatePanes || resize || m.Overlay != "" || m.Width < 80 || m.Height < 16 {
+	modal := m.Overlay != "" && m.Overlay != "find" && m.Overlay != "substitute"
+	if !m.animatePanes || resize || modal || m.Width < 80 || m.Height < 16 {
 		m.paneTransition.setImmediate(desired)
 		m.sizeEditor()
 		return nil

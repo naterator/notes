@@ -49,6 +49,9 @@ type TUI struct {
 	Default            bool   `toml:"default" json:"default"`
 	AutosaveDelay      string `toml:"autosave_delay" json:"autosave_delay"`
 	EditorMode         string `toml:"editor_mode" json:"editor_mode"`
+	SearchCase         string `toml:"search_case" json:"search_case"`
+	Clipboard          string `toml:"clipboard" json:"clipboard"`
+	YankToClipboard    bool   `toml:"yank_to_clipboard" json:"yank_to_clipboard"`
 	MarkdownFormatting bool   `toml:"markdown_formatting" json:"markdown_formatting"`
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
 	// They remain part of the effective configuration so CLI inspection can
@@ -97,7 +100,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", MarkdownFormatting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", MarkdownFormatting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -206,6 +209,26 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("invalid tui.editor_mode %q", str)
 		}
 		c.TUI.EditorMode = str
+	case "tui.search_case":
+		switch str {
+		case "smart", "ignore", "match":
+			c.TUI.SearchCase = str
+		default:
+			return fmt.Errorf("invalid tui.search_case %q (choose smart, ignore, or match)", str)
+		}
+	case "tui.clipboard":
+		switch str {
+		case "auto", "osc52", "off":
+			c.TUI.Clipboard = str
+		default:
+			return fmt.Errorf("invalid tui.clipboard %q (choose auto, osc52, or off)", str)
+		}
+	case "tui.yank_to_clipboard":
+		value, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("tui.yank_to_clipboard must be boolean (choose true or false)")
+		}
+		c.TUI.YankToClipboard = value
 	case "tui.markdown_formatting":
 		b, ok := value.(bool)
 		if !ok {
@@ -249,7 +272,7 @@ func (c *Config) Override(key string, value any) error {
 
 func ParseValue(key, text string) (any, error) {
 	switch key {
-	case "git.auto_sync", "tui.default", "tui.markdown_formatting":
+	case "git.auto_sync", "tui.default", "tui.markdown_formatting", "tui.yank_to_clipboard":
 		return strconv.ParseBool(text)
 	case "editor":
 		var a []string
@@ -408,6 +431,12 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.Default
 	case "tui.editor_mode":
 		return c.TUI.EditorMode
+	case "tui.search_case":
+		return c.TUI.SearchCase
+	case "tui.clipboard":
+		return c.TUI.Clipboard
+	case "tui.yank_to_clipboard":
+		return c.TUI.YankToClipboard
 	case "tui.markdown_formatting":
 		return c.TUI.MarkdownFormatting
 	}

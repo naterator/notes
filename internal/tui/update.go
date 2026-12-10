@@ -43,6 +43,18 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.settingsLoaded(v)
 	case settingsSavedMsg:
 		return m, m.settingsSaved(v)
+	case clipboardCopyDone:
+		if v.err != nil {
+			m.Message = "Clipboard: " + termtext.Line(v.err.Error())
+		}
+		return m, nil
+	case clipboardPasteDone:
+		return m, m.applyClipboardRegister(v)
+	case externalLinkDone:
+		if v.err != nil {
+			m.Message = "Could not open link: " + termtext.Line(v.err.Error())
+		}
+		return m, nil
 	case tea.WindowSizeMsg:
 		m.Width, m.Height = v.Width, v.Height
 		m.Prompt.SetWidth(max(20, v.Width-12))
@@ -55,7 +67,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case notebookWriteDone:
-		return m, m.finishNotebookWrite(v)
+		cmd := m.finishNotebookWrite(v)
+		if m.afterWriteDiscard != nil && m.notebookWrite == nil {
+			discard := m.afterWriteDiscard
+			m.afterWriteDiscard = nil
+			return m, tea.Batch(cmd, discard())
+		}
+		return m, cmd
 	case tickMsg:
 		now := time.Time(v)
 		cmd := m.maybeAutosave(now)
@@ -115,7 +133,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.PasteMsg:
-		if m.notebookWriteOwnsDialog() {
+		if m.afterWriteDiscard != nil || m.notebookWriteOwnsDialog() {
 			return m, nil
 		}
 		if m.Overlay == "settings" {
@@ -128,7 +146,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			} else if m.Overlay == "command" {
 				return m, m.updateCommandFilter(v)
-			} else if m.Overlay == "tags" || m.Overlay == "find" {
+			} else if m.Overlay == "find" {
+				return m, m.updateNoteSearchInput(v)
+			} else if m.Overlay == "tags" {
 				prompt, cmd := m.Prompt.Update(v)
 				m.Prompt = prompt
 				return m, cmd
@@ -235,6 +255,9 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 }
 
 func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.afterWriteDiscard != nil {
+		return m, nil
+	}
 	key := keyName(k)
 	if key == "ctrl+c" && m.cancelNotebookWrite() {
 		return m, nil
@@ -264,11 +287,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if key == "ctrl+p" {
-		if m.Overlay == "command" {
-			m.closeOverlay()
-			return m, nil
-		}
+	if key == "ctrl+p" && m.Overlay != "command" {
 		// Keep Ctrl+P as Previous row in Settings choices.
 		if m.Overlay != "settings" || m.Settings == nil || settingsAction(m.Settings, key) != "previous" {
 			return m, m.action("command")
@@ -325,9 +344,34 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
 	// After r, f, F, t or T the next key is a literal character, even / or :.
-	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar()
+	replacing := m.Focus == "editor" && m.Editor != nil && (m.Editor.AwaitingChar() || m.Editor.registers.selecting)
 	if m.Focus == "search" && !entry && m.QueryVim != nil {
 		replacing = m.QueryVim.AwaitingChar()
+	}
+	if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+		if m.Editor.Prefix == "g" && (key == "f" || key == "x") {
+			m.Editor.Prefix, m.Editor.Count = "", 0
+			target := m.Editor.linkAtCursor()
+			if key == "f" {
+				return m, m.followNoteLink(target)
+			}
+			return m, m.followExternalLink(target)
+		}
+		if m.Editor.Prefix == "Z" && key != "esc" {
+			m.Editor.Prefix, m.Editor.Count = "", 0
+			switch key {
+			case "Z":
+				return m, m.exQuit(false, true)
+			case "Q":
+				return m, m.exQuit(true, false)
+			default:
+				return m, nil
+			}
+		}
+		if m.Editor.Prefix == "" && key == "Z" && !replacing {
+			m.Editor.Prefix = "Z"
+			return m, nil
+		}
 	}
 	if key == "?" && !entry && !replacing {
 		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
@@ -380,7 +424,8 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.action(actionForSequence(key))
 	}
 	if !entry && !replacing && key == ":" {
-		return m, m.action(actionForSequence(key))
+		m.openCommandPalette(":")
+		return m, nil
 	}
 	switch m.Focus {
 	case "search":
@@ -440,6 +485,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.Message = "Open a note from the tree"
 			return m, nil
 		}
+		if m.wantsClipboardPut(key) {
+			return m, m.readClipboardRegister(k)
+		}
 		if !replacing && (m.Editor.Mode == "NORMAL" || m.Editor.Mode == "COMMAND") {
 			switch key {
 			case "/":
@@ -462,6 +510,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.Dirty = true
 			m.LastEdit = time.Now()
 		}
+		return m, m.flushClipboardYank()
 	}
 	return m, nil
 }
@@ -605,6 +654,9 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.settingsKey(k)
 	}
 	key := keyName(k)
+	if m.Overlay == "substitute" {
+		return m, m.substitutionKey(key)
+	}
 	if key == "esc" || key == "ctrl+c" {
 		if m.Overlay == "choose" {
 			return m, tea.Quit
@@ -752,22 +804,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.Prompt = p
 		return m, cmd
 	case "find":
-		if key == "enter" {
-			if query := m.Prompt.Value(); query != "" {
-				m.NoteSearch, m.NoteSearchWord = query, false
-			}
-			m.noteSearchDirection = m.findDirection
-			m.closeOverlay()
-			m.focus("editor")
-			if m.Editor != nil {
-				m.Editor.Escape()
-			}
-			m.match(m.noteSearchDirection)
-			return m, nil
-		}
-		p, cmd := m.Prompt.Update(k)
-		m.Prompt = p
-		return m, cmd
+		return m, m.noteSearchKey(k)
 	case "command":
 		return m, m.commandPaletteKey(k)
 	}

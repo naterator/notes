@@ -16,36 +16,26 @@ func (m *Model) schemeName() string {
 	if m.Settings != nil && m.hasOverlay("settings") && m.Settings.Preview != "" {
 		return m.Settings.Preview
 	}
+	if m.sessionTheme != "" {
+		return m.sessionTheme
+	}
 	return m.Config.Theme
 }
-func (m *Model) palette() theme.Palette { return theme.Get(m.schemeName()) }
+func (m *Model) currentScheme() theme.Scheme {
+	scheme, ok := theme.Lookup(m.schemeName())
+	if !ok {
+		scheme, _ = theme.Lookup(theme.Default)
+	}
+	return scheme
+}
+
+func (m *Model) palette() theme.Palette { return m.currentScheme().Palette }
 func (m *Model) colored() bool          { return theme.Enabled(m.Config.Color, true) }
 func (m *Model) fixedColor() bool       { return m.colored() && m.schemeName() != "terminal-native" }
 
-// Dark palettes use their lighter surface for the editor canvas. Light
-// palettes keep their light base. Search/sidebar cards use the darker shade.
-func (m *Model) canvasBackground() string {
-	p := m.palette()
-	s, _ := theme.Lookup(m.schemeName())
-	if p.Field != "" || s.Kind == "light" {
-		return p.Base
-	}
-	return p.Surface
-}
-func (m *Model) panelBackground() string {
-	p := m.palette()
-	s, _ := theme.Lookup(m.schemeName())
-	if p.Field != "" || s.Kind == "light" {
-		return p.Surface
-	}
-	return p.Base
-}
-func (m *Model) fieldBackground() string {
-	if field := m.palette().Field; field != "" {
-		return field
-	}
-	return m.panelBackground()
-}
+func (m *Model) canvasBackground() string { return m.currentScheme().Canvas() }
+func (m *Model) panelBackground() string  { return m.currentScheme().Panel() }
+func (m *Model) fieldBackground() string  { return m.currentScheme().Field() }
 
 func (m *Model) textStyle(fg, bg string) lipgloss.Style {
 	s := lipgloss.NewStyle()
