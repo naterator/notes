@@ -800,6 +800,27 @@ func (e *Editor) endWord(p int, class func(rune) int) int {
 	return p
 }
 
+// innerWordRange returns the Vim iw text object at the cursor. Notes keeps
+// source offsets as runes, so this range is naturally Unicode-safe. Bound the
+// scan to the current line: CRLF's carriage return is outside lineEnd and is
+// never included in an operator range.
+func (e *Editor) innerWordRange() (a, b int, ok bool) {
+	p := e.clampPos(e.Pos)
+	start, end := e.lineStart(p), e.lineEnd(p)
+	if p < start || p >= end {
+		return 0, 0, false
+	}
+	class := wordClass(e.Text[p])
+	a, b = p, e.stepForward(p)
+	for a > start && wordClass(e.Text[a-1]) == class {
+		a = e.stepBackward(a)
+	}
+	for b < end && wordClass(e.Text[b]) == class {
+		b = e.stepForward(b)
+	}
+	return a, b, a < b
+}
+
 // wordMotionClass returns the class function for a word motion key.
 func wordMotionClass(key string) func(rune) int {
 	if key == "W" || key == "B" || key == "E" {
@@ -1141,6 +1162,9 @@ func (e *Editor) operatorRange(op, motion string, count int) (a, b int, linewise
 				b = min(b, e.lineEnd(lastWord))
 			}
 		}
+	case "iw":
+		objectStart, objectEnd, found := e.innerWordRange()
+		return objectStart, objectEnd, false, found
 	default:
 		kind, target, found := e.findMotion(motion, count, e.Pos)
 		if !found {
@@ -1187,6 +1211,15 @@ func (e *Editor) operation(op, motion string, count int) {
 	if op == "d" || op == "c" {
 		if op == "d" {
 			e.deleteOperatorRange(a, b, linewise)
+			// Vim keeps the normal cursor on the preceding character when an
+			// inner object removed the rest of a non-empty line.
+			if motion == "iw" && e.Pos >= e.lineEnd(e.Pos) {
+				lineStart, lineEnd := e.lineStart(e.Pos), e.lineEnd(e.Pos)
+				if lineEnd > lineStart {
+					e.Pos = e.stepBackward(lineEnd)
+					e.render()
+				}
+			}
 		} else {
 			e.deleteRange(a, b)
 		}
@@ -1354,7 +1387,7 @@ func (e *Editor) handleNormal(k string) bool {
 		}
 		if isOperator(prefix) {
 			total := min(count*max(1, e.PendingCount), len(e.Text)+1)
-			if k == "g" || k == "f" || k == "F" || k == "t" || k == "T" {
+			if k == "g" || k == "f" || k == "F" || k == "t" || k == "T" || k == "i" {
 				// gg and character searches take one more key.
 				e.Prefix, e.PendingCount = prefix+k, total
 				return false
@@ -1373,6 +1406,12 @@ func (e *Editor) handleNormal(k string) bool {
 					return true
 				}
 				return false
+			}
+			if sub == "i" {
+				if k == "w" {
+					e.operation(op, "iw", total)
+				}
+				return k == "w"
 			}
 			if ch, ok := findKeyRune(k); ok {
 				e.lastFind = sub + string(ch)

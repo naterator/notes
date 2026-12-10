@@ -330,6 +330,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		replacing = m.QueryVim.AwaitingChar()
 	}
 	if key == "?" && !entry && !replacing {
+		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+			m.find(searchBackward)
+			return m, nil
+		}
 		return m, m.action(actionForSequence("?"))
 	}
 	if key == "ctrl+v" && entry {
@@ -437,20 +441,18 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if !replacing && (m.Editor.Mode == "NORMAL" || m.Editor.Mode == "COMMAND") {
-			if key == "/" {
-				m.find()
+			switch key {
+			case "/":
+				m.find(searchForward)
 				return m, nil
-			}
-			if key == "n" {
-				m.match(true)
+			case "n", "N":
+				m.match(repeatSearchDirection(m.noteSearchDirection, key == "n"))
 				return m, nil
-			}
-			if key == "N" {
-				m.match(false)
+			case "*":
+				m.searchWord(searchForward)
 				return m, nil
-			}
-			if key == "*" || key == "#" {
-				m.searchWord(key == "*")
+			case "#":
+				m.searchWord(searchBackward)
 				return m, nil
 			}
 		}
@@ -751,13 +753,16 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	case "find":
 		if key == "enter" {
-			m.NoteSearch, m.NoteSearchWord = m.Prompt.Value(), false
+			if query := m.Prompt.Value(); query != "" {
+				m.NoteSearch, m.NoteSearchWord = query, false
+			}
+			m.noteSearchDirection = m.findDirection
 			m.closeOverlay()
 			m.focus("editor")
 			if m.Editor != nil {
 				m.Editor.Escape()
 			}
-			m.match(true)
+			m.match(m.noteSearchDirection)
 			return m, nil
 		}
 		p, cmd := m.Prompt.Update(k)

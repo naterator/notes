@@ -286,7 +286,7 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 		if err := m.open("question.md"); err != nil {
 			t.Fatal(err)
 		}
-		m.find()
+		m.find(searchForward)
 		m.Prompt.SetValue("Question")
 		choosePaletteShortcut(t, m, "enter")
 		if m.NoteSearch != "Question" || m.Overlay != "" || m.Focus != "editor" {

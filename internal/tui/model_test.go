@@ -719,11 +719,11 @@ func TestCurrentNoteSearchWrapsBothWays(t *testing.T) {
 	}
 	m.Editor.replaceText("alpha beta alpha", 0)
 	m.NoteSearch = "alpha"
-	m.match(false)
+	m.match(searchBackward)
 	if m.Editor.Pos != len([]rune("alpha beta ")) {
 		t.Fatalf("backward wrap: %d", m.Editor.Pos)
 	}
-	m.match(true)
+	m.match(searchForward)
 	if m.Editor.Pos != 0 {
 		t.Fatalf("forward wrap: %d", m.Editor.Pos)
 	}
@@ -1167,7 +1167,7 @@ func TestTUICRLFEditPasteUndoAndSave(t *testing.T) {
 	}
 	// In-note search positions the cursor on the matching CRLF display row.
 	m.NoteSearch = "Body"
-	m.match(true)
+	m.match(searchForward)
 	if m.Editor.Area.Line() != 2 || m.Editor.Text[m.Editor.Pos] != 'B' {
 		t.Fatalf("CRLF in-note search landed on row %d rune %q", m.Editor.Area.Line(), m.Editor.Text[m.Editor.Pos])
 	}

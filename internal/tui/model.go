@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -194,7 +193,8 @@ type Model struct {
 	ExitFailure                error
 	NoteSearch                 string
 	NoteSearchWord             bool // set by * and #: match whole words only
-	MatchAt                    int
+	noteSearchDirection        searchDirection
+	findDirection              searchDirection
 	TagPreview                 string
 	HelpOffset                 int
 	CommandPrompt              textinput.Model
@@ -1050,65 +1050,39 @@ func (m *Model) openTags() {
 	}
 	m.promptFor("tags", strings.Join(m.Active.Tags, " "))
 }
-func (m *Model) find() {
+func (m *Model) find(direction searchDirection) {
 	if m.Active == nil {
 		m.Message = "Open a note to search within it"
 		return
 	}
+	m.findDirection = direction
 	m.promptFor("find", "")
 }
 
-// match moves the editor to the next (or previous) case-insensitive match of
-// NoteSearch, wrapping around the note. It compares runes, so positions stay
-// exact even where lowercasing changes a character's byte length. After * or
-// #, a keyword query matches only whole words, like Vim's \<word\>.
-func (m *Model) match(forward bool) {
+func (m *Model) match(direction searchDirection) {
 	if m.Editor == nil || m.NoteSearch == "" {
 		return
 	}
-	text, query := m.Editor.Text, []rune(m.NoteSearch)
-	whole := m.NoteSearchWord && wordClass(query[0]) == 1
-	matchesAt := func(i int) bool {
-		if i+len(query) > len(text) {
-			return false
-		}
-		for j, r := range query {
-			if unicode.ToLower(text[i+j]) != unicode.ToLower(r) {
-				return false
-			}
-		}
-		end := i + len(query)
-		return !whole || (i == 0 || wordClass(text[i-1]) != 1) && (end == len(text) || wordClass(text[end]) != 1)
+	match, ok := nextNoteSearchMatch(m.Editor.Text, []rune(m.NoteSearch), m.Editor.Pos, direction, m.NoteSearchWord)
+	if !ok {
+		m.Message = "No match"
+		return
 	}
-	step := 1
-	if !forward {
-		step = -1
-	}
-	n := len(text)
-	for k := 1; k <= n; k++ {
-		i := ((m.Editor.Pos+k*step)%n + n) % n
-		if matchesAt(i) {
-			m.Editor.Pos = i
-			m.Editor.render()
-			m.MatchAt = i
-			m.Message = fmt.Sprintf("Match at character %d", i+1)
-			return
-		}
-	}
-	m.Message = "No match"
+	m.Editor.Pos = match.Start
+	m.Editor.render()
+	m.Message = fmt.Sprintf("Match at character %d", match.Start+1)
 }
 
-// searchWord implements * (forward) and #: search for the word under the
-// cursor as a whole word, then continue with n and N.
-func (m *Model) searchWord(forward bool) {
+func (m *Model) searchWord(direction searchDirection) {
 	word, start := m.Editor.SearchWord()
 	if word == "" {
 		m.Message = "No word under cursor"
 		return
 	}
 	m.NoteSearch, m.NoteSearchWord = word, true
+	m.noteSearchDirection = direction
 	m.Editor.Pos = start
-	m.match(forward)
+	m.match(direction)
 }
 
 // gotoLine implements :N (line N) and :$ (last line).
@@ -1170,7 +1144,7 @@ func (m *Model) action(a string) tea.Cmd {
 			return nil
 		})
 	case "find":
-		m.find()
+		m.find(searchForward)
 	case "search":
 		return m.afterSave("focus search", func() tea.Cmd {
 			m.focus("search")
