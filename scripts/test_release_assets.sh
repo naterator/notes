@@ -46,7 +46,21 @@ expect_failure() {
   case "$output" in *"$expected"*) ;; *) echo "$output" >&2; exit 1 ;; esac
 }
 make_fixture
-bash "$checker" "$fixture" | grep -Fq 'release asset contract passed (88 files)'
+asset_output=$(bash "$checker" "$fixture")
+grep -Fq 'release asset contract passed (88 files)' <<< "$asset_output"
+size_checker="$script_dir/check_release_size_budget.sh"
+size_budget="$script_dir/release_size_1_3_0.tsv"
+bash "$size_checker" "$fixture" "$size_budget" > /dev/null
+awk -F '\t' 'BEGIN { OFS="\t" } $1 == "notes-linux-amd64" { $2=1 } { print }' "$size_budget" > "$fixture/limits.tsv"
+if size_output=$(bash "$size_checker" "$fixture" "$fixture/limits.tsv" 2>&1); then
+  echo 'size checker accepted an oversized binary' >&2; exit 1
+fi
+grep -Fq 'above the 1-byte release budget' <<< "$size_output"
+sed 's/^notes-windows-arm64\.exe/notes-windows-amd64.exe/' "$size_budget" > "$fixture/limits.tsv"
+if size_output=$(bash "$size_checker" "$fixture" "$fixture/limits.tsv" 2>&1); then
+  echo 'size checker accepted a duplicate limit' >&2; exit 1
+fi
+grep -Fq 'duplicate size limit for notes-windows-amd64.exe' <<< "$size_output"
 make_fixture; rm "$fixture/notes-linux-amd64.xz" "$fixture/notes-linux-amd64.xz.sha256"; expect_failure notes-linux-amd64.xz
 make_fixture; printf unexpected > "$fixture/stray.txt"; expect_failure stray.txt
 make_fixture; printf '%064d  notes-linux-amd64\n' 0 > "$fixture/notes-linux-amd64.sha256"; expect_failure notes-linux-amd64.sha256

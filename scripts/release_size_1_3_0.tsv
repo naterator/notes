@@ -1,0 +1,17 @@
+notes-darwin-amd64	22544384
+notes-darwin-arm64	21168128
+notes-dragonfly-amd64	22085632
+notes-freebsd-amd64	22085632
+notes-freebsd-arm64	20709376
+notes-illumos-amd64	22085632
+notes-linux-amd64	22151168
+notes-linux-arm	21299200
+notes-linux-arm64	20709376
+notes-netbsd-amd64	22085632
+notes-netbsd-arm64	20643840
+notes-openbsd-amd64	22085632
+notes-openbsd-arm64	20709376
+notes-plan9-amd64	14548992
+notes-solaris-amd64	22085632
+notes-windows-amd64.exe	22740992
+notes-windows-arm64.exe	20971520
