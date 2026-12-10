@@ -41,12 +41,27 @@ func TestResolveReturnsOnDiskCaseSpelling(t *testing.T) {
 	if err := os.WriteFile(path, []byte("# Upper\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	note, err := s.Read(context.Background(), "work/upper.md")
+	const alternate = "work/upper.md"
+	exact, err := s.Read(t.Context(), "Work/Upper.md")
+	if err != nil || exact.ID != "Work/Upper.md" || exact.Path != path {
+		t.Fatalf("exact note identity = (%q, %q), %v", exact.ID, exact.Path, err)
+	}
+	_, aliasErr := os.Stat(filepath.Join(s.Repo, filepath.FromSlash(alternate)))
+	note, err := s.Read(t.Context(), alternate)
+	if errors.Is(aliasErr, os.ErrNotExist) {
+		if !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), alternate) {
+			t.Fatalf("case-sensitive alias error = %v, want %q and os.ErrNotExist", err, alternate)
+		}
+		return
+	}
+	if aliasErr != nil {
+		t.Fatal(aliasErr)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note.ID != "Work/Upper.md" || note.Path != path {
-		t.Fatalf("canonical note identity = (%q, %q), want (%q, %q)", note.ID, note.Path, "Work/Upper.md", path)
+	if note.ID != exact.ID || note.Path != exact.Path {
+		t.Fatalf("canonical note identity = (%q, %q), want (%q, %q)", note.ID, note.Path, exact.ID, exact.Path)
 	}
 	resolvedPath, resolvedID, err := s.Resolve("WORK/UPPER.MD")
 	if err != nil {
