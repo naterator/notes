@@ -92,6 +92,7 @@ func (e *Editor) finishReplace() {
 		}
 	}
 	e.pushUndo(e.insertBase)
+	e.jumps.RecordInsert(e.jumpPosition())
 	e.replaceHistory = nil
 	e.Mode = "NORMAL"
 	if e.Pos > e.lineStart(e.Pos) {

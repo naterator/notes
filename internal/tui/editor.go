@@ -55,6 +55,10 @@ type Editor struct {
 	insertStart         editorSnapshot
 	replaceHistory      []replaceStep
 	replaceMoved        bool
+	completion          KeywordCompletion
+	blockInput          *visualBlockInput
+	blockColumn         int
+	blockColumnSet      bool
 	pendingChangeMotion string
 	pendingChangeCount  int
 	pendingChangeLine   bool
@@ -66,6 +70,8 @@ type Editor struct {
 	lastCount           int
 	lastFind            string // last f/F/t/T motion, for ; and ,
 	lastVisual          visualMark
+	jumps               JumpState
+	changeAtEnd         bool
 }
 
 // visualMark remembers the last selection for gv by line and column, so it
@@ -228,6 +234,7 @@ func (e *Editor) insertPos() int {
 // editor's line-ending policy at the insertion point. It reports whether the
 // buffer changed, so callers need not compare whole notes on every key.
 func (e *Editor) Paste(s string) bool {
+	e.completion.Cancel()
 	if strings.ContainsAny(s, "\r\n") {
 		s = normalizeNewlines(s, e.newlineFor(e.insertPos()))
 	}
@@ -321,9 +328,11 @@ func (e *Editor) pushUndo(s editorSnapshot) {
 	if s.Text != e.Value() {
 		e.appendUndo(s)
 		e.clearRedo()
+		e.recordChange(s)
 	}
 }
 func (e *Editor) replaceText(s string, pos int) {
+	e.completion.Cancel()
 	if e.SingleLine {
 		s = singleLineSearch(s)
 	}
@@ -467,7 +476,7 @@ func (e *Editor) render() {
 }
 
 func (e *Editor) view() string {
-	if !e.inVisual() {
+	if !e.inVisual() || e.Mode == "VISUAL_BLOCK" {
 		return e.Area.View()
 	}
 	start, end, _ := e.selectionRange()
@@ -598,11 +607,13 @@ func (e *Editor) beginInsertFrom(base editorSnapshot) {
 	}
 }
 func (e *Editor) Escape() {
+	e.completion.Cancel()
 	e.Selecting = false
 	if e.Mode == "REPLACE" {
 		e.finishReplace()
 	}
 	if e.Mode == "INSERT" || e.Mode == "ENTRY" {
+		blockCaret := e.finishVisualBlockInput()
 		before := []rune(e.insertStart.Text)
 		after := e.Text
 		at := e.insertStart.Pos
@@ -630,11 +641,17 @@ func (e *Editor) Escape() {
 		e.pendingChangeCount = 0
 		e.pendingChangeLine = false
 		e.pushUndo(e.insertBase)
+		if e.Flavor == "vim" {
+			e.jumps.RecordInsert(e.jumpPosition())
+		}
 		e.Mode = "NORMAL"
 		if e.Flavor == "traditional" {
 			e.Mode = "COMMAND"
 		} else if e.Pos > e.lineStart(e.Pos) {
 			e.Pos = e.stepBackward(e.Pos)
+		}
+		if blockCaret >= 0 {
+			e.Pos = blockCaret
 		}
 	} else if e.inVisual() {
 		e.leaveVisual()
@@ -1548,8 +1565,10 @@ func (e *Editor) UndoEdit() {
 	e.Undo[len(e.Undo)-1] = editorSnapshot{}
 	e.Undo = e.Undo[:len(e.Undo)-1]
 	e.undoBytes -= snapshotBytes(s)
-	e.appendRedo(e.snapshot())
+	before := e.snapshot()
+	e.appendRedo(before)
 	e.replaceText(s.Text, s.Pos)
+	e.translateJumpPositions(before.Text)
 }
 func (e *Editor) RedoEdit() {
 	if len(e.Redo) == 0 {
@@ -1559,8 +1578,10 @@ func (e *Editor) RedoEdit() {
 	e.Redo[len(e.Redo)-1] = editorSnapshot{}
 	e.Redo = e.Redo[:len(e.Redo)-1]
 	e.redoBytes -= snapshotBytes(s)
-	e.appendUndo(e.snapshot())
+	before := e.snapshot()
+	e.appendUndo(before)
 	e.replaceText(s.Text, s.Pos)
+	e.translateJumpPositions(before.Text)
 }
 
 // lineStartAt returns the start of 1-based line n, or the last line.
@@ -1893,6 +1914,24 @@ func (e *Editor) handleNormal(k string) bool {
 				}
 			case "e", "E":
 				e.move("g"+k, max(1, e.PendingCount))
+			case "J":
+				before := e.snapshot()
+				lines := max(2, e.PendingCount)
+				e.PendingCount = 0
+				if e.inVisual() {
+					a, b, _ := e.selectionRange()
+					a, b = e.linesCovering(a, b)
+					lines = max(2, e.selectionLength(a, b, true))
+					e.leaveVisual()
+					e.Pos = a
+				}
+				changed := e.joinLinesNoSpace(lines)
+				if changed {
+					e.pushUndo(before)
+					e.lastEdit, e.lastCount = "gJ", lines
+				}
+				e.render()
+				return changed
 			case "u", "U", "~":
 				if e.inVisual() {
 					e.PendingCount = 0
@@ -2074,6 +2113,20 @@ func (e *Editor) handleNormal(k string) bool {
 			e.lastEdit, e.lastCount = "J", count
 		}
 		e.render()
+	case "ctrl+a", "ctrl+x":
+		if e.Flavor == "vim" {
+			before := e.snapshot()
+			delta := count
+			if k == "ctrl+x" {
+				delta = -delta
+			}
+			if e.changeNumber(delta) {
+				e.render()
+				e.pushUndo(before)
+				e.lastEdit, e.lastCount = k, count
+				return true
+			}
+		}
 	case "G":
 		line := 0
 		if hadCount {
@@ -2269,6 +2322,10 @@ func (e *Editor) handleNormal(k string) bool {
 					e.Count = count
 					e.handleNormal("r")
 					e.handleNormal(last[1:])
+				case last == "gJ":
+					e.Count = count
+					e.handleNormal("g")
+					e.handleNormal("J")
 				default:
 					e.Count = count
 					e.handleNormal(last)
@@ -2278,7 +2335,9 @@ func (e *Editor) handleNormal(k string) bool {
 	}
 	return false
 }
-func (e *Editor) inVisual() bool { return e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" }
+func (e *Editor) inVisual() bool {
+	return e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" || e.Mode == "VISUAL_BLOCK"
+}
 
 func isOperator(k string) bool { return k == "d" || k == "c" || k == "y" || k == ">" || k == "<" }
 
@@ -2290,7 +2349,7 @@ func (e *Editor) AwaitingChar() bool {
 	if len(p) == 2 && isOperator(p[:1]) {
 		p = p[1:]
 	}
-	return p == "r" || p == "f" || p == "F" || p == "t" || p == "T"
+	return p == "r" || p == "f" || p == "F" || p == "t" || p == "T" || p == "m" || p == "`" || p == "'"
 }
 
 // findKeyRune returns the character a key types after f, t or r.
@@ -2347,6 +2406,7 @@ func (e *Editor) leaveVisual() {
 	sl, sc := e.lineCol(e.clampPos(e.VisualStart))
 	el, ec := e.lineCol(e.clampPos(e.Pos))
 	e.lastVisual = visualMark{sl, sc, el, ec, e.Mode, true}
+	e.blockColumnSet = false
 	e.Mode = "NORMAL"
 	if e.Flavor == "traditional" {
 		e.Mode = "COMMAND"
@@ -2670,12 +2730,22 @@ func (e *Editor) SearchWord() (string, int) {
 
 func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 	key := keyName(k)
+	if e.Flavor == "vim" && e.Mode == "INSERT" && (key == "ctrl+n" || key == "ctrl+p") {
+		return e.completeInsert(key)
+	}
+	e.completion.Cancel()
 	if key == "esc" {
 		e.Escape()
 		return false
 	}
 	if e.Mode == "REPLACE" {
 		return e.handleReplace(key, k.Text)
+	}
+	if handled, changed := e.visualBlockKey(key); handled {
+		return changed
+	}
+	if e.handleJumpKey(key) {
+		return false
 	}
 	if e.Mode == "INSERT" || e.Mode == "ENTRY" {
 		if e.Flavor == "traditional" {
@@ -2775,8 +2845,32 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 			return false
 		}
 		defer e.finishRegisterCommand()
+		if e.Prefix == "g" && key == "g" || e.Prefix == "" && (key == "G" || key == "%" || key == "{" || key == "}" || key == "H" || key == "M" || key == "L" || key == "|") {
+			from := e.jumpPosition()
+			defer e.recordJumpFrom(from)
+		}
 	}
 	return e.handleNormal(key)
+}
+
+func (e *Editor) completeInsert(key string) bool {
+	direction := CompletionForward
+	if key == "ctrl+p" {
+		direction = CompletionBackward
+	}
+	edit, ok := e.completion.Complete(e.Text, e.Pos, direction)
+	if !ok {
+		return false
+	}
+	text, pos, ok := edit.Apply(e.Text)
+	if !ok || runeBytes(text) > maxEditable {
+		e.completion.Cancel()
+		return false
+	}
+	e.Text, e.Pos = text, pos
+	e.rev++
+	e.render()
+	return true
 }
 
 // SetFlavor changes keys without replacing the buffer or its undo history.
