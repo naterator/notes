@@ -110,13 +110,7 @@ func (s *Store) EnsureJournal(ctx context.Context, date, tz string, now time.Tim
 		return Note{}, err
 	}
 	body := "# " + date + "\n\nTags: #journal\n\n## Activities\n\n## Actions\n\n## Notes\n\n"
-	if _, err = f.WriteString(body); err != nil {
-		_ = f.Close()
-		_ = parent.Remove(name)
-		return Note{}, err
-	}
-	if err = f.Close(); err != nil {
-		_ = parent.Remove(name)
+	if err = writeNewNote(parent, name, f, body); err != nil {
 		return Note{}, err
 	}
 	note, readErr := s.Read(context.WithoutCancel(ctx), rel)

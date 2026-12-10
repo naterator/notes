@@ -835,24 +835,9 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 		}
 		return Note{}, notePathError(rel, err)
 	}
-	if _, err = f.WriteString(content); err != nil {
-		_ = f.Close()
-		_ = parent.Remove(name)
+	if err = writeNewNote(parent, name, f, content); err != nil {
 		return Note{}, notePathError(rel, err)
 	}
-	if err = f.Sync(); err != nil {
-		_ = f.Close()
-		_ = parent.Remove(name)
-		return Note{}, notePathError(rel, err)
-	}
-	if err = f.Close(); err != nil {
-		_ = parent.Remove(name)
-		return Note{}, notePathError(rel, err)
-	}
-	// The file is durable before this point. Directory metadata sync is a
-	// best-effort durability improvement because some supported filesystems do
-	// not expose directory fsync through os.Root.
-	_ = syncDirectory(parent)
 	note, readErr := s.Read(context.WithoutCancel(ctx), rel)
 	if readErr != nil {
 		// The file was closed successfully, so it is already part of the
@@ -864,6 +849,28 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 	}
 	return note, nil
 }
+
+// writeNewNote takes ownership of a newly created file and removes it if the
+// write, file sync, or close fails. Directory sync is best effort.
+func writeNewNote(parent *os.Root, name string, f *os.File, content string) error {
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		_ = parent.Remove(name)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = parent.Remove(name)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = parent.Remove(name)
+		return err
+	}
+	_ = syncDirectory(parent)
+	return nil
+}
+
 func atomicReplace(root *os.Root, name string, b []byte, mode fs.FileMode, expected [32]byte) error {
 	var f *os.File
 	var tempRel string
