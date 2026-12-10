@@ -367,10 +367,13 @@ func (s *Store) DeletePrepared(ctx context.Context, plan *DeletePlan) BatchResul
 	if err != nil {
 		return failedPlanResult(plan, err)
 	}
+	if bundle.Operation != recoveryOperationDelete {
+		return failedPlanResult(plan, fmt.Errorf("%w: delete requires a delete recovery bundle", ErrRecoveryInvalid))
+	}
 	if bundle.Notebook != notebookID || plan.Notebook != "" && plan.Notebook != notebookID {
 		return failedPlanResult(plan, ErrRecoveryNotebook)
 	}
-	if err := validateRecoveryEntries(bundle.Directory, bundle.Entries); err != nil {
+	if err := validateRecoveryEntries(bundle.Directory, bundle.Operation, bundle.Entries); err != nil {
 		return failedPlanResult(plan, err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -525,22 +528,25 @@ func (s *Store) RestoreRecovery(ctx context.Context, bundle RecoveryBundle) Batc
 	if err != nil {
 		return failedBundleResult(loaded, err)
 	}
+	if loaded.Operation != recoveryOperationDelete && loaded.Operation != recoveryOperationDraft {
+		return failedBundleResult(loaded, fmt.Errorf("%w: unsupported recovery operation %q", ErrRecoveryInvalid, loaded.Operation))
+	}
 	if loaded.Notebook != notebookID {
 		return failedBundleResult(loaded, ErrRecoveryNotebook)
 	}
-	if err := validateRecoveryEntries(loaded.Directory, loaded.Entries); err != nil {
+	if err := validateRecoveryEntries(loaded.Directory, loaded.Operation, loaded.Entries); err != nil {
 		return failedBundleResult(loaded, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return failedBundleResult(loaded, err)
 	}
 	for i, entry := range loaded.Entries {
-		if entry.Deleting {
+		if loaded.Operation == recoveryOperationDelete && entry.Deleting {
 			result.Items = append(result.Items, BatchItem{ID: entry.ID, Status: BatchFailed, Err: fmt.Errorf("%w: %s", ErrRecoveryNotDeleted, entry.ID)})
 			appendUnattempted(&result, recoveryEntriesToIDs(loaded.Entries[i+1:]))
 			break
 		}
-		if !entry.Deleted {
+		if loaded.Operation == recoveryOperationDelete && !entry.Deleted {
 			result.Items = append(result.Items, BatchItem{ID: entry.ID, Status: BatchFailed, Err: fmt.Errorf("%w: %s", ErrRecoveryNotDeleted, entry.ID)})
 			appendUnattempted(&result, recoveryEntriesToIDs(loaded.Entries[i+1:]))
 			break
@@ -612,20 +618,23 @@ func (s *Store) RestoreRecoveryEntry(ctx context.Context, bundle RecoveryBundle,
 	if err != nil {
 		return Note{}, err
 	}
+	if loaded.Operation != recoveryOperationDelete && loaded.Operation != recoveryOperationDraft {
+		return Note{}, fmt.Errorf("%w: unsupported recovery operation %q", ErrRecoveryInvalid, loaded.Operation)
+	}
 	if loaded.Notebook != notebookID {
 		return Note{}, ErrRecoveryNotebook
 	}
-	if err := validateRecoveryEntries(loaded.Directory, loaded.Entries); err != nil {
+	if err := validateRecoveryEntries(loaded.Directory, loaded.Operation, loaded.Entries); err != nil {
 		return Note{}, err
 	}
 	index, entry, ok := findRecoveryEntry(loaded.Entries, id)
 	if !ok {
 		return Note{}, fmt.Errorf("%w: missing recovery entry for %s", ErrRecoveryInvalid, id)
 	}
-	if entry.Deleting {
+	if loaded.Operation == recoveryOperationDelete && entry.Deleting {
 		return Note{}, fmt.Errorf("%w: %s", ErrRecoveryNotDeleted, id)
 	}
-	if !entry.Deleted {
+	if loaded.Operation == recoveryOperationDelete && !entry.Deleted {
 		return Note{}, fmt.Errorf("%w: %s", ErrRecoveryNotDeleted, id)
 	}
 	if entry.Restored {
@@ -648,6 +657,9 @@ func (s *Store) RestoreRecoveryEntry(ctx context.Context, bundle RecoveryBundle,
 	}
 	_, destination, err = s.Resolve(destination)
 	if err != nil {
+		if errors.Is(err, errSymlinkNotePath) {
+			return Note{}, fmt.Errorf("%w: %s", ErrRecoveryDestinationOccupied, destination)
+		}
 		return Note{}, err
 	}
 	committed, note, err := writeRestoredFile(ctx, s, entry, destination, content)

@@ -14,9 +14,16 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/naterator/notes/internal/repolock"
 )
 
 const recoveryManifestVersion = 1
+
+const (
+	recoveryOperationDelete = "delete"
+	recoveryOperationDraft  = "draft"
+)
 
 var (
 	// ErrRecoveryDestinationOccupied means an exact restore refused to replace
@@ -89,6 +96,7 @@ func (r BatchResult) ids(status BatchStatus) []string {
 // Directory and ManifestPath are absolute paths returned by
 // PrepareDelete/LoadRecoveryBundle. The bundle is outside Store.Repo.
 type RecoveryBundle struct {
+	Operation    string
 	Directory    string
 	ManifestPath string
 	Notebook     string
@@ -102,7 +110,7 @@ type RecoveryBundle struct {
 // recovery-byte digests when editor drafts are added later.
 type RecoveryEntry struct {
 	ID         string `json:"id"`
-	Revision   string `json:"revision"`
+	Revision   string `json:"revision,omitempty"`
 	Digest     string `json:"digest"`
 	Bytes      string `json:"bytes"`
 	Deleting   bool   `json:"deleting,omitempty"`
@@ -120,9 +128,10 @@ type recoveryManifest struct {
 }
 
 type recoverySource struct {
-	ID      string
-	Content []byte
-	Digest  [32]byte
+	ID       string
+	Content  []byte
+	Revision [32]byte
+	Digest   [32]byte
 }
 
 func (e RecoveryEntry) revisionBytes() ([32]byte, error) {
@@ -146,6 +155,18 @@ func decodeRecoveryDigest(value string) ([32]byte, error) {
 // RecoveryDirectory returns the configured parent directory for recovery
 // bundles. It does not create the directory or resolve symbolic links.
 func (s *Store) RecoveryDirectory() string { return filepath.Join(s.StateDir, "recovery") }
+
+// EntryPath returns the exact-byte path for one entry in a recovery bundle.
+// It is suitable for displaying a draft path to a user; the containing bundle
+// directory or this path can later be passed to LoadRecoveryBundle.
+func (b RecoveryBundle) EntryPath(id string) string {
+	for _, entry := range b.Entries {
+		if entry.ID == id {
+			return filepath.Join(b.Directory, entry.Bytes)
+		}
+	}
+	return ""
+}
 
 func (s *Store) recoveryRoot() (string, error) {
 	root := s.RecoveryDirectory()
@@ -252,6 +273,13 @@ func writeRecoveryManifest(bundleDir string, manifest recoveryManifest) (string,
 }
 
 func prepareRecoveryBundle(ctx context.Context, s *Store, sources []recoverySource, notebookID string) (RecoveryBundle, error) {
+	return prepareRecoveryBundleOperation(ctx, s, sources, notebookID, recoveryOperationDelete)
+}
+
+func prepareRecoveryBundleOperation(ctx context.Context, s *Store, sources []recoverySource, notebookID, operation string) (RecoveryBundle, error) {
+	if operation != recoveryOperationDelete && operation != recoveryOperationDraft {
+		return RecoveryBundle{}, fmt.Errorf("%w: unsupported recovery operation %q", ErrRecoveryInvalid, operation)
+	}
 	if err := ctx.Err(); err != nil {
 		return RecoveryBundle{}, err
 	}
@@ -259,7 +287,11 @@ func prepareRecoveryBundle(ctx context.Context, s *Store, sources []recoverySour
 	if err != nil {
 		return RecoveryBundle{}, err
 	}
-	dir, err := os.MkdirTemp(root, "delete-")
+	prefix := "delete-"
+	if operation == recoveryOperationDraft {
+		prefix = "draft-"
+	}
+	dir, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		return RecoveryBundle{}, err
 	}
@@ -293,13 +325,17 @@ func prepareRecoveryBundle(ctx context.Context, s *Store, sources []recoverySour
 		if !bytes.Equal(copyBytes, source.Content) || sha256.Sum256(copyBytes) != digest {
 			return RecoveryBundle{}, fmt.Errorf("%w: recovery copy changed for %s", ErrRecoveryInvalid, source.ID)
 		}
-		revision := source.Digest
-		if revision == [32]byte{} {
+		revision := source.Revision
+		if operation == recoveryOperationDelete && revision == [32]byte{} {
 			revision = digest
+		}
+		revisionText := ""
+		if revision != [32]byte{} {
+			revisionText = hex.EncodeToString(revision[:])
 		}
 		entries = append(entries, RecoveryEntry{
 			ID:       source.ID,
-			Revision: hex.EncodeToString(revision[:]),
+			Revision: revisionText,
 			Digest:   hex.EncodeToString(digest[:]),
 			Bytes:    filepath.Base(path),
 		})
@@ -309,7 +345,7 @@ func prepareRecoveryBundle(ctx context.Context, s *Store, sources []recoverySour
 	}
 	manifest := recoveryManifest{
 		Version:   recoveryManifestVersion,
-		Operation: "delete",
+		Operation: operation,
 		Notebook:  notebookID,
 		CreatedAt: time.Now().UTC(),
 		Entries:   entries,
@@ -319,7 +355,34 @@ func prepareRecoveryBundle(ctx context.Context, s *Store, sources []recoverySour
 		return RecoveryBundle{}, fmt.Errorf("write recovery manifest: %w", err)
 	}
 	cleanup = false
-	return RecoveryBundle{Directory: dir, ManifestPath: manifestPath, Notebook: notebookID, Entries: entries}, nil
+	return RecoveryBundle{Operation: operation, Directory: dir, ManifestPath: manifestPath, Notebook: notebookID, Entries: entries}, nil
+}
+
+// SaveRecoveryDraft publishes an exact-byte editor draft together with its
+// notebook identity, note ID, original revision (when known), and digest of
+// the saved bytes. A zero originalRevision records that the source revision
+// was unknown; it is distinct from the digest of the draft itself.
+func (s *Store) SaveRecoveryDraft(ctx context.Context, id string, originalRevision [32]byte, content []byte) (RecoveryBundle, error) {
+	if err := ctx.Err(); err != nil {
+		return RecoveryBundle{}, err
+	}
+	// The editor already captured a canonical, repository-relative ID when it
+	// opened the note. Do not resolve it again here: recovery is specifically
+	// needed when the original path was removed, replaced, or became a
+	// symlink. Validate the lexical ID only and leave the target untouched.
+	if !validRecoveryID(id) {
+		return RecoveryBundle{}, fmt.Errorf("%w: invalid recovery note ID %q", ErrRecoveryInvalid, id)
+	}
+	if !utf8.Valid(content) {
+		return RecoveryBundle{}, fmt.Errorf("%w: recovery content is not UTF-8", ErrRecoveryInvalid)
+	}
+	notebookID, err := repolock.ID(s.Repo)
+	if err != nil {
+		return RecoveryBundle{}, err
+	}
+	source := recoverySource{ID: id, Content: append([]byte(nil), content...), Revision: originalRevision}
+	source.Digest = sha256.Sum256(source.Content)
+	return prepareRecoveryBundleOperation(ctx, s, []recoverySource{source}, notebookID, recoveryOperationDraft)
 }
 
 // LoadRecoveryBundle loads and validates a recovery manifest. It does not
@@ -334,8 +397,19 @@ func LoadRecoveryBundle(path string) (RecoveryBundle, error) {
 		return RecoveryBundle{}, err
 	}
 	dir := path
+	requestedBytes := ""
 	if !info.IsDir() {
-		dir = filepath.Dir(path)
+		if filepath.Base(path) != "manifest.json" {
+			requestedBytes = path
+		}
+		candidateDir := filepath.Dir(path)
+		candidateManifest := filepath.Join(candidateDir, "manifest.json")
+		if manifestInfo, statErr := os.Stat(candidateManifest); statErr == nil && !manifestInfo.IsDir() {
+			path = candidateManifest
+			dir = candidateDir
+		} else {
+			return RecoveryBundle{}, fmt.Errorf("%w: recovery manifest not found beside %s", ErrRecoveryInvalid, path)
+		}
 	} else {
 		path = filepath.Join(path, "manifest.json")
 	}
@@ -347,16 +421,32 @@ func LoadRecoveryBundle(path string) (RecoveryBundle, error) {
 	if err := json.Unmarshal(b, &manifest); err != nil {
 		return RecoveryBundle{}, fmt.Errorf("%w: manifest: %v", ErrRecoveryInvalid, err)
 	}
-	if manifest.Version != recoveryManifestVersion || manifest.Operation != "delete" || manifest.Notebook == "" || len(manifest.Entries) == 0 {
+	if manifest.Version != recoveryManifestVersion || (manifest.Operation != recoveryOperationDelete && manifest.Operation != recoveryOperationDraft) || manifest.Notebook == "" || len(manifest.Entries) == 0 {
 		return RecoveryBundle{}, fmt.Errorf("%w: unsupported or empty manifest", ErrRecoveryInvalid)
 	}
-	if err := validateRecoveryEntries(dir, manifest.Entries); err != nil {
+	if err := validateRecoveryEntries(dir, manifest.Operation, manifest.Entries); err != nil {
 		return RecoveryBundle{}, err
 	}
-	return RecoveryBundle{Directory: dir, ManifestPath: path, Notebook: manifest.Notebook, Entries: manifest.Entries}, nil
+	if requestedBytes != "" {
+		if manifest.Operation != recoveryOperationDraft || len(manifest.Entries) != 1 {
+			return RecoveryBundle{}, fmt.Errorf("%w: a draft path must name a single draft bundle", ErrRecoveryInvalid)
+		}
+		requestedAbs, err := filepath.Abs(requestedBytes)
+		if err != nil {
+			return RecoveryBundle{}, err
+		}
+		expectedAbs, err := filepath.Abs(filepath.Join(dir, manifest.Entries[0].Bytes))
+		if err != nil || filepath.Clean(requestedAbs) != filepath.Clean(expectedAbs) {
+			return RecoveryBundle{}, fmt.Errorf("%w: path is not the bundle's exact-byte file", ErrRecoveryInvalid)
+		}
+	}
+	return RecoveryBundle{Operation: manifest.Operation, Directory: dir, ManifestPath: path, Notebook: manifest.Notebook, Entries: manifest.Entries}, nil
 }
 
-func validateRecoveryEntries(dir string, entries []RecoveryEntry) error {
+func validateRecoveryEntries(dir, operation string, entries []RecoveryEntry) error {
+	if operation != recoveryOperationDelete && operation != recoveryOperationDraft {
+		return fmt.Errorf("%w: unsupported recovery operation %q", ErrRecoveryInvalid, operation)
+	}
 	seen := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if !validRecoveryID(entry.ID) || entry.Bytes == "" || strings.ContainsAny(entry.Bytes, `/\\`) || filepath.IsAbs(entry.Bytes) || entry.Bytes == "." || entry.Bytes == ".." {
@@ -366,10 +456,6 @@ func validateRecoveryEntries(dir string, entries []RecoveryEntry) error {
 			return fmt.Errorf("%w: duplicate recovery ID %s", ErrRecoveryInvalid, entry.ID)
 		}
 		seen[entry.ID] = struct{}{}
-		revision, err := entry.revisionBytes()
-		if err != nil {
-			return err
-		}
 		digest, err := entry.digestBytes()
 		if err != nil {
 			return err
@@ -386,8 +472,21 @@ func validateRecoveryEntries(dir string, entries []RecoveryEntry) error {
 		if sha256.Sum256(b) != digest {
 			return fmt.Errorf("%w: digest mismatch for %s", ErrRecoveryInvalid, entry.ID)
 		}
-		if revision == [32]byte{} || digest == [32]byte{} || revision != digest {
-			return fmt.Errorf("%w: revision/digest mismatch for %s", ErrRecoveryInvalid, entry.ID)
+		if digest == [32]byte{} {
+			return fmt.Errorf("%w: empty digest for %s", ErrRecoveryInvalid, entry.ID)
+		}
+		if operation == recoveryOperationDelete {
+			revision, err := entry.revisionBytes()
+			if err != nil {
+				return err
+			}
+			if revision == [32]byte{} || revision != digest {
+				return fmt.Errorf("%w: revision/digest mismatch for %s", ErrRecoveryInvalid, entry.ID)
+			}
+		} else if entry.Revision != "" {
+			if _, err := entry.revisionBytes(); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -397,9 +496,12 @@ func saveRecoveryBundle(bundle *RecoveryBundle) error {
 	if bundle == nil {
 		return fmt.Errorf("%w: nil recovery bundle", ErrRecoveryInvalid)
 	}
+	if bundle.Operation != recoveryOperationDelete && bundle.Operation != recoveryOperationDraft {
+		return fmt.Errorf("%w: recovery bundle is not writable", ErrRecoveryInvalid)
+	}
 	manifest := recoveryManifest{
 		Version:   recoveryManifestVersion,
-		Operation: "delete",
+		Operation: bundle.Operation,
 		Notebook:  bundle.Notebook,
 		CreatedAt: time.Now().UTC(),
 		Entries:   bundle.Entries,
@@ -452,7 +554,7 @@ func syncRecoveryDir(dir string) error {
 }
 
 func validRecoveryID(id string) bool {
-	if id == "" || filepath.IsAbs(id) || hasControl(id) {
+	if id == "" || !utf8.ValidString(id) || strings.ContainsRune(id, '\x00') || filepath.IsAbs(id) {
 		return false
 	}
 	rel := filepath.FromSlash(id)
@@ -469,6 +571,9 @@ func validRecoveryID(id string) bool {
 
 func writeRestoredFile(ctx context.Context, s *Store, entry RecoveryEntry, destination string, content []byte) (bool, Note, error) {
 	_, rel, err := s.Resolve(destination)
+	if errors.Is(err, errSymlinkNotePath) {
+		return false, Note{}, fmt.Errorf("%w: %s", ErrRecoveryDestinationOccupied, destination)
+	}
 	if err != nil {
 		return false, Note{}, err
 	}

@@ -230,14 +230,14 @@ func (m *Model) treeBatchView(width int) (string, string) {
 		list = state.preview
 	default:
 		if state.operation == "Restore" {
-			title = "Restore deleted notes"
+			title = "Restore notes"
 		}
 		prompt := "Destination path or directory"
 		if state.operation == "Tags" {
 			title = fmt.Sprintf("Tags for %d notes", count)
 			prompt = "+tag and -tag"
 		} else if state.operation == "Restore" {
-			prompt = "Recovery folder or manifest path"
+			prompt = "Recovery folder, manifest, or draft path"
 			if state.restoreID != "" {
 				prompt = "Unused destination for " + termtext.Line(state.restoreID)
 			}

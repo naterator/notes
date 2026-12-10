@@ -381,14 +381,7 @@ func TestConflictRecoveryKeepsBothVersions(t *testing.T) {
 	if m.Overlay != "" || m.Dirty || m.Editor.Value() != "# external\n" {
 		t.Fatalf("external version not reloaded: overlay=%q dirty=%t value=%q", m.Overlay, m.Dirty, m.Editor.Value())
 	}
-	files, e := filepath.Glob(filepath.Join(m.Store.StateDir, "recovery", "*.md"))
-	if e != nil || len(files) != 1 {
-		t.Fatalf("recovery files: %q, %v", files, e)
-	}
-	b, e := os.ReadFile(files[0])
-	if e != nil || string(b) != want {
-		t.Fatalf("recovery content: %q, %v", b, e)
-	}
+	assertRecoveryContent(t, m, want)
 	items, e := m.Store.List(context.Background())
 	if e != nil || len(items) != 1 {
 		t.Fatalf("recovery draft appeared in note index: %v, %v", items, e)
@@ -414,7 +407,7 @@ func TestSaveFailureOffersRecoveryExit(t *testing.T) {
 	if m.ExitMessage == "" {
 		t.Fatal("recovery exit did not report its draft")
 	}
-	files, e := filepath.Glob(filepath.Join(m.Store.StateDir, "recovery", "*.md"))
+	files, e := filepath.Glob(filepath.Join(m.Store.RecoveryDirectory(), "draft-*", "*.md"))
 	if e != nil || len(files) != 1 {
 		t.Fatalf("recovery files: %q, %v", files, e)
 	}

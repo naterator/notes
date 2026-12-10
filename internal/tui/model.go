@@ -866,11 +866,13 @@ func (m *Model) saveCopy() error {
 	if m.Editor == nil || m.Active == nil {
 		return nil
 	}
-	path, e := m.Store.SaveRecovery(m.Context, m.Active.ID, []byte(m.Editor.Value()))
+	content := []byte(m.Editor.Value())
+	bundle, e := m.Store.SaveRecoveryDraft(m.Context, m.Active.ID, m.Saved, content)
 	if e != nil {
 		m.saveFailure(fmt.Errorf("recovery draft failed: %w", e))
 		return e
 	}
+	path := bundle.EntryPath(m.Active.ID)
 	id := m.Active.ID
 	m.Dirty = false
 	m.closeOverlay()
@@ -887,11 +889,13 @@ func (m *Model) saveCopyAndQuit() error {
 	if m.Editor == nil || m.Active == nil {
 		return nil
 	}
-	path, e := m.Store.SaveRecovery(m.Context, m.Active.ID, []byte(m.Editor.Value()))
+	content := []byte(m.Editor.Value())
+	bundle, e := m.Store.SaveRecoveryDraft(m.Context, m.Active.ID, m.Saved, content)
 	if e != nil {
 		m.saveFailure(fmt.Errorf("recovery draft failed: %w", e))
 		return e
 	}
+	path := bundle.EntryPath(m.Active.ID)
 	m.ExitMessage = "Recovery draft saved outside Git: " + termtext.Line(path)
 	return nil
 }

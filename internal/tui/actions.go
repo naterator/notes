@@ -182,7 +182,7 @@ func allActionSpecs() []actionSpec {
 		{id: ActionDeleteNoteID, legacy: "delete-note", label: "Delete note", description: "Make recovery copies and delete the selected notes", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+g d", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"deletenote"}, available: actionHasNoteTarget},
-		{id: ActionRestoreNoteID, legacy: "restore-note", label: "Restore deleted notes", description: "Restore from a Notes recovery bundle", group: "Note", commands: []string{"restorenote"}, available: actionAlways},
+		{id: ActionRestoreNoteID, legacy: "restore-note", label: "Restore notes", description: "Restore a deleted note or editor draft from a recovery bundle", group: "Note", commands: []string{"restorenote"}, available: actionAlways},
 		{id: ActionFindID, legacy: "find", label: "Find within the active note", description: "Find within the active note", group: "Search", keys: []ActionBinding{
 			{Keys: "ctrl+g f", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "/", Contexts: ContextSearchInput | ContextSearchNavigation | ContextCommand, Scope: "search/command", Priority: 3},

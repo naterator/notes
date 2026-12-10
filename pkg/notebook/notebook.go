@@ -50,6 +50,16 @@ func (n Note) Revision() [32]byte { return sha256.Sum256(n.Content) }
 // ErrChanged indicates that a note no longer matches the expected revision.
 var ErrChanged = errors.New("note changed on disk")
 
+// errSymlinkNotePath retains Resolve's established error text while allowing
+// recovery code to classify a symlink destination as occupied without
+// following it or matching an error string.
+var errSymlinkNotePath = errors.New("symlink note path")
+
+type symlinkNotePathError struct{ id string }
+
+func (e symlinkNotePathError) Error() string { return fmt.Sprintf("symlink note path: %s", e.id) }
+func (e symlinkNotePathError) Unwrap() error { return errSymlinkNotePath }
+
 // ErrBusy indicates that a repository lock remained held until an operation's
 // context ended. Store operations return an error that matches both ErrBusy
 // and the context's cancellation or deadline error, allowing callers to
@@ -283,7 +293,7 @@ func (s *Store) Resolve(id string) (string, string, error) {
 		cur = filepath.Join(cur, p)
 		fi, e := os.Lstat(cur)
 		if e == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return "", "", fmt.Errorf("symlink note path: %s", id)
+			return "", "", symlinkNotePathError{id: id}
 		}
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
 			return "", "", e

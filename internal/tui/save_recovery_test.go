@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
 type saveFailureCase struct {
@@ -115,12 +117,19 @@ func assertQuitCommand(t *testing.T, cmd tea.Cmd) {
 
 func assertRecoveryContent(t *testing.T, m *Model, want string) {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(m.Store.StateDir, "recovery", "*.md"))
+	files, err := filepath.Glob(filepath.Join(m.Store.RecoveryDirectory(), "draft-*", "*.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(files) != 1 {
 		t.Fatalf("recovery files: got %d, want one (%v)", len(files), files)
+	}
+	bundle, err := notebook.LoadRecoveryBundle(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Operation != "draft" || len(bundle.Entries) != 1 || bundle.EntryPath(bundle.Entries[0].ID) != files[0] {
+		t.Fatalf("recovery metadata: %#v", bundle)
 	}
 	got, err := os.ReadFile(files[0])
 	if err != nil {
@@ -128,6 +137,85 @@ func assertRecoveryContent(t *testing.T, m *Model, want string) {
 	}
 	if string(got) != want {
 		t.Fatalf("recovery content: got %s, want %s", bufferSummary(string(got)), bufferSummary(want))
+	}
+	if bundle.Entries[0].Digest == "" {
+		t.Fatal("recovery metadata omitted the draft digest")
+	}
+}
+
+func TestConflictRecoveryPublishesDraftMetadata(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	originalRevision := m.Saved
+	draft := "# Local\r\nbody without final newline"
+	m.Editor.Text = []rune(draft)
+	m.Editor.Pos = len(m.Editor.Text)
+	m.Dirty = true
+	if err := os.WriteFile(m.Active.Path, []byte("# External\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.save(); err == nil || m.Overlay != "conflict" {
+		t.Fatalf("conflict missing: %v", err)
+	}
+	press(m, 'c', "c", 0)
+	files, err := filepath.Glob(filepath.Join(m.Store.RecoveryDirectory(), "draft-*", "*.md"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("draft bundle files: %q, %v", files, err)
+	}
+	bundle, err := notebook.LoadRecoveryBundle(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := bundle.Entries[0]
+	if entry.ID != "question.md" || entry.Revision != hex.EncodeToString(originalRevision[:]) || entry.Revision == entry.Digest {
+		t.Fatalf("draft revision metadata = %#v, original=%x", entry, originalRevision)
+	}
+	got, err := os.ReadFile(files[0])
+	if err != nil || string(got) != draft {
+		t.Fatalf("draft bytes = %q, %v; want %q", got, err, draft)
+	}
+	if !strings.Contains(m.Message, "Recovery draft saved outside Git: ") || !strings.Contains(m.Message, files[0]) {
+		t.Fatalf("draft output message = %q", m.Message)
+	}
+}
+
+func TestRestoreNoteAcceptsDraftPathOrBundleDirectory(t *testing.T) {
+	for _, input := range []string{"entry", "directory"} {
+		t.Run(input, func(t *testing.T) {
+			m := modelFixture(t, "vim")
+			if err := m.open("question.md"); err != nil {
+				t.Fatal(err)
+			}
+			original, err := m.Store.Read(m.Context, "question.md")
+			if err != nil {
+				t.Fatal(err)
+			}
+			draft := []byte("# Restored draft\r\nbody")
+			bundle, err := m.Store.SaveRecoveryDraft(m.Context, original.ID, original.Revision(), draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(original.Path); err != nil {
+				t.Fatal(err)
+			}
+			finishTreeCommands(m, m.action("restore-note"))
+			if m.treeBatch == nil {
+				t.Fatal("restore action did not open its dialog")
+			}
+			if input == "entry" {
+				m.Prompt.SetValue(bundle.EntryPath(original.ID))
+			} else {
+				m.Prompt.SetValue(bundle.Directory)
+			}
+			finishTreeCommands(m, m.treeBatchKey(pressForKeyName("enter")))
+			restored, err := m.Store.Read(m.Context, original.ID)
+			if err != nil || string(restored.Content) != string(draft) {
+				t.Fatalf("restored draft = %q, %v", restored.Content, err)
+			}
+		})
 	}
 }
 
