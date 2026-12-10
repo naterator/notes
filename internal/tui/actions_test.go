@@ -2,7 +2,11 @@
 
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"unicode"
+)
 
 func TestActionRegistryIsConsistent(t *testing.T) {
 	if err := ValidateActionRegistry(); err != nil {
@@ -39,6 +43,36 @@ func TestActionRegistryIsConsistent(t *testing.T) {
 	} {
 		if !seen[id] {
 			t.Errorf("registry is missing %s", id)
+		}
+	}
+}
+
+func TestRegistryPreservesVimKeysByMode(t *testing.T) {
+	used := map[ActionContext]string{
+		ContextNormal: "ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+h ctrl+i ctrl+j ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+t ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z tab space backspace enter esc left right up down",
+		ContextInsert: "ctrl+a ctrl+c ctrl+d ctrl+e ctrl+h ctrl+i ctrl+j ctrl+k ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+t ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z tab space backspace enter esc left right up down",
+		ContextVisual: "ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+h ctrl+j ctrl+k ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z space backspace enter esc left right up down",
+	}
+	for _, action := range Actions() {
+		for _, binding := range action.Keys {
+			if binding.Flavor == FlavorTraditional || binding.Scope == "command" {
+				continue
+			}
+			first, _, _ := strings.Cut(binding.Keys, " ")
+			if first == "ctrl+g" || first == "ctrl+s" || action.ID == ActionPaletteID && first == ":" {
+				// The documented leader/save exceptions and the Ex entry point.
+				continue
+			}
+			for context, keys := range used {
+				if binding.Contexts&context == 0 {
+					continue
+				}
+				runes := []rune(first)
+				printable := len(runes) == 1 && unicode.IsPrint(runes[0])
+				if printable || strings.Contains(" "+keys+" ", " "+first+" ") {
+					t.Errorf("%s takes Vim key %q in context %d", action.ID, first, context)
+				}
+			}
 		}
 	}
 }

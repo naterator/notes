@@ -11,7 +11,7 @@ import (
 
 func TestPaneBrightnessFollowsFocus(t *testing.T) {
 	m := modelFixture(t, "vim")
-	m.Config.Color = "always"
+	m.Config.Color, m.Config.Theme = "always", "arctic"
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +41,18 @@ func TestPaneBrightnessFollowsFocus(t *testing.T) {
 			t.Fatalf("%s focus moved or hid the logo", tc.focus)
 		}
 		logoColumn = col
+	}
+}
+
+func TestUnfocusedLightPanesFadeTowardCanvas(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Theme = "default-light"
+	foreground := m.paneColor(m.palette().Text, .5, false)
+	background := m.paneColor(m.fieldBackground(), .5, true)
+	black, _, _, _ := foreground.RGBA()
+	white, _, _, _ := background.RGBA()
+	if black > 80*257 || white < 235*257 {
+		t.Fatalf("light theme should keep dark ink and a light surface, got foreground %v and background %v", foreground, background)
 	}
 }
 

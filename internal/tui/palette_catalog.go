@@ -51,13 +51,6 @@ func (m *Model) paletteCommands() []commandItem {
 	if origin := m.paletteOrigin(); origin != "" && origin != "command" {
 		return m.dialogPaletteCommands(origin)
 	}
-	if m.commandNotesOnly {
-		items := make([]commandItem, 0, len(m.Notes))
-		for _, note := range m.Notes {
-			items = append(items, commandItem{label: note.Title, noteID: note.ID, group: paletteNotes})
-		}
-		return items
-	}
 	insert := m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
 	searchInput := m.Focus == "search" && m.SearchMode == "INPUT"
 	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar() ||
@@ -93,6 +86,14 @@ func (m *Model) paletteCommands() []commandItem {
 			}
 		}
 	}
+	items = append(items, m.paletteContentItems()...)
+	// Keep registry and context-command source order as the final stable tie
+	// break. Content rows carry their own recency/order metadata.
+	for i := range items {
+		if items[i].kind == paletteCommandItem {
+			items[i].order = i
+		}
+	}
 	return items
 }
 
@@ -102,7 +103,11 @@ func (m *Model) appPaletteCommands(literal bool) []commandItem {
 		if len(action.Commands) == 0 && action.ID != ActionOpenNoteID || !action.Available(m) {
 			continue
 		}
-		item := commandItem{action: action.LegacyID, label: action.Label, aliases: action.Commands, group: commandGroup(action.LegacyID)}
+		item := commandItem{action: action.LegacyID, label: action.Label, aliases: action.Commands, group: commandGroup(action.LegacyID), detail: action.Description, kind: paletteCommandItem}
+		item.suggested = action.Footer[m.actionContext()]
+		if item.suggested > 0 {
+			item.section = "Suggested"
+		}
 		var keys []string
 		for _, shortcut := range action.Keys {
 			if shortcut.Scope == "command" || shortcut.Flavor != "" && shortcut.Flavor != m.Flavor {

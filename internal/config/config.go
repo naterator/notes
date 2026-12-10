@@ -52,10 +52,12 @@ type TUI struct {
 	SearchCase         string `toml:"search_case" json:"search_case"`
 	Clipboard          string `toml:"clipboard" json:"clipboard"`
 	YankToClipboard    bool   `toml:"yank_to_clipboard" json:"yank_to_clipboard"`
+	Mouse              bool   `toml:"mouse" json:"mouse"`
 	Leader             string `toml:"leader" json:"leader"`
 	LeaderDelay        string `toml:"leader_delay" json:"leader_delay"`
 	MarkdownFormatting bool   `toml:"markdown_formatting" json:"markdown_formatting"`
 	MarkdownView       string `toml:"markdown_view" json:"markdown_view"`
+	CodeHighlighting   bool   `toml:"code_highlighting" json:"code_highlighting"`
 	markdownViewSet    bool
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
 	// They remain part of the effective configuration so CLI inspection can
@@ -114,7 +116,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", Leader: "space", LeaderDelay: "300ms", MarkdownFormatting: true, MarkdownView: "rendered", TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", Mouse: true, Leader: "space", LeaderDelay: "300ms", MarkdownFormatting: true, MarkdownView: "rendered", CodeHighlighting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -243,6 +245,18 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("tui.yank_to_clipboard must be boolean (choose true or false)")
 		}
 		c.TUI.YankToClipboard = value
+	case "tui.mouse":
+		enabled, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("tui.mouse must be boolean (choose true or false)")
+		}
+		c.TUI.Mouse = enabled
+	case "tui.code_highlighting":
+		enabled, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("tui.code_highlighting must be boolean (choose true or false)")
+		}
+		c.TUI.CodeHighlighting = enabled
 	case "tui.leader":
 		switch str {
 		case "space", "backslash", "off":
@@ -312,7 +326,7 @@ func (c *Config) Override(key string, value any) error {
 
 func ParseValue(key, text string) (any, error) {
 	switch key {
-	case "git.auto_sync", "tui.default", "tui.markdown_formatting", "tui.yank_to_clipboard":
+	case "git.auto_sync", "tui.default", "tui.markdown_formatting", "tui.yank_to_clipboard", "tui.mouse", "tui.code_highlighting":
 		return strconv.ParseBool(text)
 	case "editor":
 		var a []string
@@ -477,6 +491,10 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.Clipboard
 	case "tui.yank_to_clipboard":
 		return c.TUI.YankToClipboard
+	case "tui.mouse":
+		return c.TUI.Mouse
+	case "tui.code_highlighting":
+		return c.TUI.CodeHighlighting
 	case "tui.leader":
 		return c.TUI.Leader
 	case "tui.leader_delay":

@@ -138,6 +138,11 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	}
 	press(m, tea.KeyEsc, "", 0)
 	press(m, tea.KeyTab, "", 0)
+	if m.Focus != "editor" {
+		t.Fatalf("Tab in Vim Normal changed pane: %s", m.Focus)
+	}
+	press(m, 'w', "", tea.ModCtrl)
+	press(m, 'w', "w", 0)
 	if m.Focus != "search" {
 		t.Fatal(m.Focus)
 	}
@@ -1008,7 +1013,8 @@ func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
 	m.focus("editor")
 	m.Editor.insert("freshword ")
 	m.Dirty = true
-	press(m, tea.KeyTab, "", 0)
+	press(m, 'w', "", tea.ModCtrl)
+	press(m, 'w', "w", 0)
 	if m.Focus != "search" || m.Dirty {
 		t.Fatalf("dirty editor entered search: %q dirty=%t", m.Focus, m.Dirty)
 	}

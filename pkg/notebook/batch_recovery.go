@@ -20,9 +20,8 @@ const recoveryManifestVersion = 1
 
 var (
 	// ErrRecoveryDestinationOccupied means an exact restore refused to replace
-	// an existing path. Restore callers can choose a different destination by
-	// copying the recovery bytes themselves; the original ID is never
-	// overwritten by this API.
+	// an existing path. RestoreRecoveryEntry accepts a caller-selected free
+	// alternate destination; the original ID is never overwritten by this API.
 	ErrRecoveryDestinationOccupied = errors.New("recovery destination is occupied")
 	// ErrRecoveryNotebook means that a recovery bundle belongs to a different
 	// notebook than the Store receiving it.

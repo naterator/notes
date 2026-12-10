@@ -97,7 +97,9 @@ exit "$status"
 	t.Setenv("NOTES_REAL_GIT", realGit)
 	t.Setenv("NOTES_DIFF_STATE", stateDir)
 	t.Setenv("NOTES_DIFF_MODE", "timeout")
-	client.Timeout = 500 * time.Millisecond
+	// Leave headroom for earlier Git commands when other packages run under
+	// the race detector. The shim still blocks past this per-command deadline.
+	client.Timeout = 2 * time.Second
 	err = client.Sync(t.Context(), "", false)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("staged diff deadline was not reported: %v", err)

@@ -89,6 +89,9 @@ func (m *Model) runEx(ex ExParseResult) tea.Cmd {
 		m.noteSearchHighlighted = false
 	case "colorscheme":
 		m.exTheme(ex.Args)
+		if ex.Args == theme.Default {
+			return m.queryTerminalTheme()
+		}
 	case "help":
 		m.openHelp(ex.Args)
 	case "set", "settings":
@@ -248,6 +251,5 @@ func (m *Model) exTheme(name string) {
 
 func (m *Model) openHelp(topic string) {
 	m.setOverlay("help")
-	m.HelpOffset = 0
-	m.helpTopic = topic
+	m.help = shortcutHelpState{Query: topic}
 }

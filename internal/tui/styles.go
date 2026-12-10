@@ -22,11 +22,7 @@ func (m *Model) schemeName() string {
 	return m.Config.Theme
 }
 func (m *Model) currentScheme() theme.Scheme {
-	scheme, ok := theme.Lookup(m.schemeName())
-	if !ok {
-		scheme, _ = theme.Lookup(theme.Default)
-	}
-	return scheme
+	return theme.Resolve(m.schemeName(), !m.terminalTheme.light)
 }
 
 func (m *Model) palette() theme.Palette { return m.currentScheme().Palette }
@@ -52,12 +48,29 @@ func (m *Model) textStyle(fg, bg string) lipgloss.Style {
 
 // paneColor scales fixed palette colors while leaving terminal-native colors
 // to the terminal's own faint attribute.
-func paneColor(value string, brightness float64) color.Color {
+func (m *Model) paneColor(value string, brightness float64, background bool) color.Color {
 	full := lipgloss.Color(value)
 	if brightness >= 1 || value == "" {
 		return full
 	}
-	return dimPaneRGBA(color.RGBAModel.Convert(full).(color.RGBA), brightness)
+	return m.fadePaneRGBA(color.RGBAModel.Convert(full).(color.RGBA), brightness, background)
+}
+
+func (m *Model) fadePaneRGBA(value color.RGBA, brightness float64, background bool) color.RGBA {
+	if m.currentScheme().Kind != "light" {
+		return dimPaneRGBA(value, brightness)
+	}
+	// Light panes fade toward their canvas. Darkening a white surface makes
+	// it visually heavier and can reduce the contrast of the dark text.
+	target := color.RGBAModel.Convert(lipgloss.Color(m.canvasBackground())).(color.RGBA)
+	strength := (1 - brightness) * 0.14
+	if background {
+		strength = (1 - brightness) * 0.6
+	}
+	mix := func(from, to uint8) uint8 {
+		return uint8(float64(from)*(1-strength) + float64(to)*strength + 0.5)
+	}
+	return color.RGBA{R: mix(value.R, target.R), G: mix(value.G, target.G), B: mix(value.B, target.B), A: value.A}
 }
 
 func dimPaneRGBA(value color.RGBA, brightness float64) color.RGBA {
@@ -79,10 +92,10 @@ func (m *Model) paneStyle(fg, bg string, brightness float64) lipgloss.Style {
 		return s.Faint(true)
 	}
 	if fg != "" {
-		s = s.Foreground(paneColor(fg, brightness))
+		s = s.Foreground(m.paneColor(fg, brightness, false))
 	}
 	if bg != "" {
-		s = s.Background(paneColor(bg, brightness))
+		s = s.Background(m.paneColor(bg, brightness, true))
 	}
 	return s
 }
@@ -93,8 +106,8 @@ func (m *Model) paneResetStyle(background string, brightness float64) string {
 	}
 	if m.fixedColor() {
 		return ansi.Style{}.
-			ForegroundColor(paneColor(m.palette().Text, brightness)).
-			BackgroundColor(paneColor(background, brightness)).String()
+			ForegroundColor(m.paneColor(m.palette().Text, brightness, false)).
+			BackgroundColor(m.paneColor(background, brightness, true)).String()
 	}
 	if brightness < 1 {
 		return ansi.Style{}.Faint().String()
@@ -129,7 +142,7 @@ func (m *Model) styleInputAt(input *textinput.Model, background string, brightne
 	state := textinput.StyleState{Text: normal, Placeholder: muted, Suggestion: muted, Prompt: accent}
 	var cursor color.Color
 	if m.fixedColor() {
-		cursor = paneColor(p.Accent, brightness)
+		cursor = m.paneColor(p.Accent, brightness, false)
 	}
 	input.SetStyles(textinput.Styles{Focused: state, Blurred: state, Cursor: textinput.CursorStyle{Color: cursor}})
 }

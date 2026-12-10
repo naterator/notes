@@ -54,6 +54,7 @@ func (e *Editor) projectVisibleRows(content string, styles *markdownStyles) edit
 	}
 	absolute := sourcePosition{len(string(e.Text[:sourceStart])), sourceStart}
 	display := strings.Split(area.Value(), "\n")
+	selectionStart, selectionEnd, selected := e.selectionRange()
 	for y := 0; y < len(rows); {
 		pos := area.PositionAt(0, y)
 		end := y + 1
@@ -77,7 +78,11 @@ func (e *Editor) projectVisibleRows(content string, styles *markdownStyles) edit
 			}
 		}
 		if fallback {
-			projectSourceRows(frame.rows[y:end], area, y, absolute, boundary, raw, display[pos.Row])
+			logical := projectText([]projectionPiece{{text: raw, source: sourceRange{absolute, boundary}}})
+			if selected && !e.inVisual() {
+				logical = projectBracketedRow(raw, absolute, boundary, selectionStart, selectionEnd)
+			}
+			projectSourceRows(frame.rows[y:end], area, y, logical, boundary, display[pos.Row])
 		}
 		breakSize := e.lineBreakLenAt(sourceEnd)
 		absolute = sourcePosition{boundary.byteOffset + breakSize, sourceEnd + breakSize}
@@ -102,8 +107,30 @@ func projectionMatchesFrame(projected []textProjection, visible []string) bool {
 	return true
 }
 
-func projectSourceRows(rows []textProjection, area textarea.Model, firstY int, start, end sourcePosition, raw, display string) {
-	logical := projectText([]projectionPiece{{text: raw, source: sourceRange{start, end}}})
+func projectBracketedRow(raw string, start, end sourcePosition, left, right int) textProjection {
+	pieces := make([]projectionPiece, 0, 5)
+	previous := start
+	source := []rune(raw)
+	for _, marker := range []struct {
+		at   int
+		text string
+	}{{left, "⟦"}, {right, "⟧"}} {
+		if marker.at < start.runeOffset || marker.at > end.runeOffset {
+			continue
+		}
+		part := string(source[previous.runeOffset-start.runeOffset : marker.at-start.runeOffset])
+		boundary := sourcePosition{previous.byteOffset + len(part), marker.at}
+		pieces = append(pieces,
+			projectionPiece{text: part, source: sourceRange{previous, boundary}},
+			projectionPiece{text: marker.text, source: sourceRange{boundary, boundary}, synthetic: true},
+		)
+		previous = boundary
+	}
+	pieces = append(pieces, projectionPiece{text: string(source[previous.runeOffset-start.runeOffset:]), source: sourceRange{previous, end}})
+	return projectText(pieces)
+}
+
+func projectSourceRows(rows []textProjection, area textarea.Model, firstY int, logical textProjection, end sourcePosition, display string) {
 	shown := []rune(display)
 	for i := range rows {
 		from := min(len(shown), area.PositionAt(0, firstY+i).Col)

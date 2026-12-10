@@ -58,11 +58,6 @@ type treeRow struct {
 	Root                bool
 }
 
-func actionForSequence(sequence string) string {
-	action, _ := ActionForSequence(sequence, 0, FlavorAny)
-	return action.LegacyID
-}
-
 func leaderHints(width int) (string, string) {
 	first, second := "Ctrl+G", ""
 	const quit = "q quit"
@@ -106,6 +101,8 @@ type Model struct {
 	ScanOffset                 int
 	SelectedTagKey             string
 	Rows                       []treeRow
+	treeSelection              treeSelection
+	treeBatch                  *treeBatchState
 	Selected                   int
 	SelectedTag                string
 	Expanded                   map[string]bool
@@ -116,6 +113,7 @@ type Model struct {
 	ActiveReloadStamp          string
 	Editor                     *Editor
 	Saved                      [32]byte
+	tagTarget                  notebook.Note
 	Dirty                      bool
 	notebookWrite              *notebookWrite
 	LastEdit                   time.Time
@@ -154,6 +152,9 @@ type Model struct {
 	ExitFailure                error
 	NoteSearch                 string
 	NoteSearchWord             bool // set by * and #: match whole words only
+	noteSearchLiteral          bool // set by g* and g#: match a literal substring
+	noteSearchOffset           searchOffset
+	noteSearchLanding          searchLanding
 	noteSearchDirection        searchDirection
 	noteSearchInput            *noteSearchInput
 	noteSearchHistory          []string
@@ -166,10 +167,20 @@ type Model struct {
 	deferMarkdown              bool
 	realCursor                 bool
 	editorFrame                editorProjection
+	pointerFrame               pointerFrame
+	pointerClick               mouseClick
+	pointerDrag                mouseDrag
+	paletteMouseRows           map[int]int
+	paletteHistory             *paletteRecentsStore
+	settingsMouseRows          map[int]int
+	dialogCursor               *tea.Cursor
+	terminalTheme              terminalThemeState
 	markdownCompiling          bool
+	markdownSyntaxCache        *markdownSyntaxCache
 	TagPreview                 string
-	HelpOffset                 int
-	helpTopic                  string
+	help                       shortcutHelpState
+	macros                     MacroState
+	macroSteps                 int
 	sessionTheme               string
 	CommandPrompt              textinput.Model
 	CommandSelection           int
@@ -308,7 +319,7 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 }
 func (m *Model) Init() tea.Cmd {
 	tick := tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
-	return tea.Batch(tick, m.queueMarkdownCompile())
+	return tea.Batch(tick, m.queueMarkdownCompile(), m.terminalThemeCommands())
 }
 func noteInTag(n notebook.Note, tag string) bool {
 	switch tag {
@@ -712,8 +723,29 @@ func (m *Model) open(id string) error {
 	if e := m.replaceActive(n); e != nil {
 		return e
 	}
+	snapshotFound := false
+	for _, note := range m.Notes {
+		if note.ID == n.ID {
+			snapshotFound = true
+			break
+		}
+	}
+	if !snapshotFound {
+		m.upsertNoteSnapshot(n)
+	}
+	m.revealOpenNote(n)
+	if recents := m.paletteRecents(); recents != nil {
+		_ = recents.RecordNote(n.ID)
+	}
 	m.Message = "Opened " + n.ID
 	return nil
+}
+
+func (m *Model) paletteRecents() *paletteRecentsStore {
+	if m.paletteHistory == nil && m.Store != nil {
+		m.paletteHistory = newPaletteRecentsStore(m.Store.StateDir, m.Store.Repo)
+	}
+	return m.paletteHistory
 }
 func ptrEditor(e Editor) *Editor { return &e }
 func (m *Model) markChanged(id string) {
@@ -864,6 +896,9 @@ func (m *Model) saveCopyAndQuit() error {
 	return nil
 }
 func (m *Model) focus(area string) {
+	if m.Focus == "tree" && area != "tree" {
+		m.treeSelection = treeSelection{}
+	}
 	if area != m.Focus {
 		m.previousFocus = m.Focus
 	}
@@ -1046,11 +1081,25 @@ func (m *Model) openNew() {
 	m.Fields[0].Focus()
 }
 func (m *Model) openTags() {
-	if m.Active == nil {
-		m.Message = "Open a note first"
+	m.openTagsFor(m.focusedNoteID())
+}
+
+func (m *Model) openTagsFor(id string) {
+	if id == "" {
+		m.Message = "Select or open a note first"
 		return
 	}
-	m.promptFor("tags", strings.Join(m.Active.Tags, " "))
+	if m.Active != nil && m.Active.ID == id {
+		m.tagTarget = *m.Active
+	} else {
+		note, err := m.Store.Read(m.Context, id)
+		if err != nil {
+			m.Message = termtext.Line(err.Error())
+			return
+		}
+		m.tagTarget = note
+	}
+	m.promptFor("tags", strings.Join(m.tagTarget.Tags, " "))
 }
 
 // gotoLine implements :N (line N) and :$ (last line).
@@ -1059,7 +1108,9 @@ func (m *Model) gotoLine(line int) {
 		m.Message = "Open a note first"
 		return
 	}
+	from := m.Editor.jumpPosition()
 	m.Editor.jumpLine(line)
+	m.Editor.recordJumpFrom(from)
 	m.focus("editor")
 }
 
@@ -1106,10 +1157,27 @@ func (m *Model) action(a string) tea.Cmd {
 	case "journal":
 		return m.openJournal()
 	case "tags":
+		ids := m.focusedNoteIDs()
+		if len(ids) > 1 {
+			return m.openTreeBatch("Tags", ids)
+		}
+		m.treeSelection = treeSelection{}
+		id := ""
+		if len(ids) > 0 {
+			id = ids[0]
+		}
 		return m.afterSave("edit tags", func() tea.Cmd {
-			m.openTags()
+			m.openTagsFor(id)
 			return nil
 		})
+	case "copy-link":
+		return m.copyNoteLink()
+	case "move-note":
+		return m.openTreeBatch("Move", m.focusedNoteIDs())
+	case "delete-note":
+		return m.openTreeBatch("Delete", m.focusedNoteIDs())
+	case "restore-note":
+		return m.openTreeBatch("Restore", nil)
 	case "find":
 		m.find(searchForward)
 	case "search":

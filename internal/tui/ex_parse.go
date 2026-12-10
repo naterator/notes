@@ -315,6 +315,10 @@ var exCommandDefs = []exCommandDef{
 	{canonical: "sync", exact: []string{"sync"}},
 	{canonical: "refresh", exact: []string{"refresh"}},
 	{canonical: "warnings", exact: []string{"warnings"}},
+	{canonical: "copy-link", exact: []string{"copylink"}},
+	{canonical: "move-note", exact: []string{"movenote"}},
+	{canonical: "delete-note", exact: []string{"deletenote"}},
+	{canonical: "restore-note", exact: []string{"restorenote"}},
 }
 
 func lookupExCommand(alias string) (exCommandDef, bool) {

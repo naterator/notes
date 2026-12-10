@@ -70,6 +70,9 @@ func (m *Model) leaderForKey(key string) bool {
 	if key == "ctrl+g" {
 		return true
 	}
+	if m.windowPending {
+		return false
+	}
 	if !((key == "space" && m.Config.TUI.Leader == "space") || (key == `\` && m.Config.TUI.Leader == "backslash")) {
 		return false
 	}
@@ -197,24 +200,54 @@ func (m *Model) leaderFrame(content string) string {
 	if !m.Leader || !m.leaderPopup || m.Height < 20 || m.Width < 80 {
 		return content
 	}
-	var entries []string
+	width := min(72, m.Width-8)
+	columnWidth := (width - 4) / 3
+	groupRows := map[string][]string{}
+	background := m.fieldBackground()
+	palette := m.palette()
+	keys := m.textStyle(palette.Key, background).Inherit(m.textStyle(palette.Muted, background))
+	heading := m.textStyle(palette.Accent, background)
+	if m.colored() {
+		keys, heading = keys.Bold(true), heading.Bold(true)
+	}
 	for _, action := range actionRegistry {
 		if len(action.LeaderKeys) == 0 || m.Overlay != "" && action.ID != ActionHelpID && action.ID != ActionPaletteID {
 			continue
 		}
-		entries = append(entries, strings.Join(action.LeaderKeys, "/")+" "+action.LegacyID)
+		group := action.Group
+		if group == "Search" {
+			group = "Note"
+		}
+		if m.Overlay == "" && !action.Available(m) {
+			continue
+		}
+		label := strings.ReplaceAll(action.LegacyID, "-", " ")
+		groupRows[group] = append(groupRows[group], keys.Render(keyLabel(action.Leader))+" "+m.textStyle(palette.Muted, background).Render(label))
 	}
-	width := min(60, m.Width-8)
-	const columns = 3
-	rows := make([]string, 0, (len(entries)+columns-1)/columns)
-	for i := 0; i < len(entries); i += columns {
+	var columns [3][]string
+	for i, groups := range [3][]string{{"Note"}, {"Go to", "View"}, {"Notebook", "App"}} {
+		for _, group := range groups {
+			if len(groupRows[group]) > 0 {
+				columns[i] = append(columns[i], heading.Render(group))
+				columns[i] = append(columns[i], groupRows[group]...)
+			}
+		}
+	}
+	rowCount := max(len(columns[0]), max(len(columns[1]), len(columns[2])))
+	rows := make([]string, 0, rowCount)
+	for i := 0; i < rowCount; i++ {
 		var row strings.Builder
-		for _, entry := range entries[i:min(i+columns, len(entries))] {
-			row.WriteString(paletteCell(entry, (width-4)/columns))
+		for _, entries := range columns {
+			entry := ""
+			if i < len(entries) {
+				entry = clipText(entries[i], columnWidth-1)
+			}
+			row.WriteString(entry)
+			row.WriteString(strings.Repeat(" ", columnWidth-ansi.StringWidth(entry)))
 		}
 		rows = append(rows, row.String())
 	}
-	panel := m.panel(keyLabel(m.leaderKey)+" shortcuts", strings.Join(rows, "\n"), width, len(rows)+5, true)
+	panel := m.panel(keyLabel(m.leaderKey)+" shortcuts", strings.Join(rows, "\n"), width, len(rows)+4, true)
 	screen := strings.Split(content, "\n")
 	panelLines := strings.Split(panel, "\n")
 	start := m.Height - 3 - len(panelLines)

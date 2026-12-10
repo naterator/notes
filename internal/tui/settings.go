@@ -316,6 +316,9 @@ func (m *Model) settingsSaved(msg settingsSavedMsg) tea.Cmd {
 		s.CloseOnReturn = s.Direct
 		s.home()
 	}
+	if msg.Key == "theme" {
+		return m.queryTerminalTheme()
+	}
 	return nil
 }
 func (m *Model) applySetting(resolved config.Config, key string) {

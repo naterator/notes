@@ -18,8 +18,8 @@ func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 	if m.Overlay != "command" {
 		t.Fatalf("Palette leader opened %q, want command palette", m.Overlay)
 	}
-	if width := lipgloss.Width(m.commandPaletteView()); width != 50 {
-		t.Fatalf("compact palette width = %d, want 50", width)
+	if width := lipgloss.Width(m.commandPaletteView()); width != 72 {
+		t.Fatalf("compact palette width = %d, want 72", width)
 	}
 	press(m, tea.KeyUp, "", 0)
 	last := m.matchingCommands(m.paletteCommands(), "")[m.CommandSelection]
@@ -58,8 +58,8 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	if !strings.Contains(frame, "Command palette") {
 		t.Fatal("command palette title is missing")
 	}
-	if width := lipgloss.Width(m.commandPaletteView()); width != 56 {
-		t.Fatalf("palette width = %d, want 56", width)
+	if width := lipgloss.Width(m.commandPaletteView()); width != 92 {
+		t.Fatalf("palette width = %d, want 92", width)
 	}
 	if got, want := lipgloss.Height(m.View().Content), 30; got != want {
 		t.Fatalf("palette changed the terminal height: got %d, want %d", got, want)
@@ -257,6 +257,11 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 	t.Run("tree", func(t *testing.T) {
 		m := modelFixture(t, "vim")
 		m.focus("tree")
+		// The model restores All notes expanded by default. Exercise the
+		// palette's expand action from its collapsed state so the label and
+		// expected result describe the same transition.
+		m.Expanded[allGroupKey] = false
+		m.rebuildRows()
 		if !m.highlightTreeRoot(allGroupKey) {
 			t.Fatal("All notes is missing")
 		}

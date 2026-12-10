@@ -122,6 +122,15 @@ func TestMarkdownRolesMeetProfileContrast(t *testing.T) {
 			{"FrontMatterValue", m.FrontMatterValue, canvas, readableContrast, false},
 			{"Search", m.Search, m.SearchBackground, readableContrast, false},
 			{"CurSearch", m.CurSearch, m.CurSearchBackground, readableContrast, false},
+			{"SyntaxKeyword", m.Syntax.Keyword, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxString", m.Syntax.String, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxNumber", m.Syntax.Number, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxComment", m.Syntax.Comment, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxFunction", m.Syntax.Function, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxBuiltin", m.Syntax.Builtin, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxType", m.Syntax.Type, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxOperator", m.Syntax.Operator, m.CodeBlockBackground, readableContrast, false},
+			{"SyntaxPunctuation", m.Syntax.Punctuation, m.CodeBlockBackground, readableContrast, false},
 		}
 		for _, role := range checks {
 			for _, profile := range []colorprofile.Profile{colorprofile.TrueColor, colorprofile.ANSI256} {

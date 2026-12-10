@@ -34,6 +34,10 @@ func (a *App) configCommands() {
 			b = append(b, '\n')
 		} else {
 			b, e = config.RenderTOML(c)
+			if e == nil && c.Theme == theme.Default {
+				variant := theme.ResolveDefaultID(c.Theme, a.terminalDark())
+				b = append([]byte("# Resolved theme: "+variant+"\n"), b...)
+			}
 		}
 		if e != nil {
 			return e

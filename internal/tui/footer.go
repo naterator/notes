@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -19,6 +20,11 @@ func actionHint(id, key, label string) footerHint {
 		}
 	}
 	return footerHint{key, label}
+}
+
+func leaderActionHint(leader, id, label string) footerHint {
+	action, _ := ActionByID(id)
+	return footerHint{leader + " " + action.Leader, label}
 }
 
 func (m *Model) configuredLeader() string {
@@ -53,7 +59,18 @@ func (m *Model) footerHints() []footerHint {
 	case ContextCommand:
 		return []footerHint{{"i", "edit"}, {leader, "actions"}, actionHint(ActionPaletteID, "", "commands"), {"?", "help"}}
 	case ContextTree:
-		return []footerHint{{"enter", "open"}, {leader + " n", "new"}, {leader + " t", "tags"}, {"/", "search"}, {"?", "help"}}
+		if m.treeSelection.active {
+			count := fmt.Sprintf(" %d", len(m.focusedNoteIDs()))
+			return []footerHint{
+				leaderActionHint(leader, ActionTagsID, "tags"+count), leaderActionHint(leader, ActionMoveNoteID, "move"+count),
+				leaderActionHint(leader, ActionDeleteNoteID, "delete"+count), {"esc", "cancel"},
+			}
+		}
+		return []footerHint{
+			{"enter", "open"}, {"V", "select"}, leaderActionHint(leader, ActionNewID, "new"),
+			leaderActionHint(leader, ActionMoveNoteID, "move"), leaderActionHint(leader, ActionDeleteNoteID, "delete"),
+			leaderActionHint(leader, ActionTagsID, "tags"), {"/", "search"}, {"?", "help"},
+		}
 	case ContextSearchInput:
 		return []footerHint{{"enter", "open"}, {"↑↓", "results"}, {"esc", "navigate"}, actionHint(ActionNextFocusID, "", "tree")}
 	case ContextSearchNavigation:
@@ -98,6 +115,9 @@ func (m *Model) modePill() string {
 	switch m.Focus {
 	case "tree":
 		mode = "TREE"
+		if m.treeSelection.active {
+			mode, color = "VISUAL", p.Warning
+		}
 	case "editor":
 		mode, color = "NORMAL", p.Accent
 		if m.Editor != nil {

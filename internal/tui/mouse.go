@@ -1,0 +1,329 @@
+//go:build !plan9
+
+package tui
+
+import (
+	"fmt"
+	"image"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+)
+
+const (
+	doubleClickWindow = 400 * time.Millisecond
+	mouseEdgeInterval = 50 * time.Millisecond
+)
+
+// Mouse events refer to the last frame, which may have a different editor
+// width or visible source from the frame drawn after changing focus.
+type pointerFrame struct {
+	search, editor, tree, overlay image.Rectangle
+	treeStart                     int
+}
+
+func centeredPointerOverlay(screenWidth, screenHeight, width, height int) image.Rectangle {
+	x, y := (screenWidth-width)/2, (screenHeight-height)/2
+	return image.Rect(x, y, x+width, y+height)
+}
+
+func (l screenLayout) pointerFrame(searchHeight, first, last int) pointerFrame {
+	editor := l.editorCursorOrigin(searchHeight)
+	width, height := l.editorSize()
+	treeX, treeY := editor.X+l.editorWidth+2, editor.Y+1
+	return pointerFrame{
+		search:    image.Rect(2, 1, 2+l.width, 1+searchHeight),
+		editor:    image.Rect(editor.X, editor.Y, editor.X+width, editor.Y+height),
+		tree:      image.Rect(treeX, treeY, treeX+l.sidebarWidth, treeY+last-first),
+		treeStart: first,
+	}
+}
+
+type mouseClick struct {
+	pane       string
+	point      image.Point
+	row, count int
+	when       time.Time
+}
+
+type mouseDrag struct {
+	editor *Editor
+	anchor int
+	point  image.Point
+	count  int
+	moved  bool
+	armed  bool
+	epoch  uint64
+}
+
+type mouseEdgeTick uint64
+
+func (m *Model) registerClick(pane string, point image.Point, row int) int {
+	now := time.Now()
+	previous := m.pointerClick
+	count := 1
+	if pane == previous.pane && row == previous.row && now.Sub(previous.when) <= doubleClickWindow &&
+		(pane != "editor" || point == previous.point) && previous.count < 3 {
+		count = previous.count + 1
+	}
+	m.pointerClick = mouseClick{pane, point, row, count, now}
+	return count
+}
+
+func (e *Editor) positionAtCell(x, y int) int {
+	return e.clampPos(e.sourcePosition(e.Area.PositionAt(max(0, x), max(0, y))))
+}
+
+func (m *Model) positionAtPointer(point image.Point) (int, bool) {
+	editor := m.Editor
+	if editor == nil || m.editorFrame.editor != editor || m.editorFrame.revision != editor.Revision() {
+		return 0, false
+	}
+	origin := m.pointerFrame.editor.Min
+	x, y := point.X-origin.X, point.Y-origin.Y
+	if source, ok := m.editorFrame.sourceAt(x, y); ok {
+		return editor.clampPos(source.runeOffset), true
+	}
+	return editor.positionAtCell(x, y), true
+}
+
+func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
+	if !m.Config.TUI.Mouse || m.afterWriteDiscard != nil || m.notebookWriteOwnsDialog() {
+		m.pointerDrag.editor = nil
+		return nil
+	}
+	event := msg.Mouse()
+	point := image.Pt(event.X, event.Y)
+	if m.leaderPopup && m.Leader {
+		return nil
+	}
+	if m.Overlay != "" {
+		m.pointerDrag.editor = nil
+		if !point.In(m.pointerFrame.overlay) {
+			return nil
+		}
+		return m.overlayMouse(msg, point.Y-m.pointerFrame.overlay.Min.Y)
+	}
+	switch msg.(type) {
+	case tea.MouseClickMsg:
+		if event.Button == tea.MouseLeft {
+			return m.clickFrame(point)
+		}
+	case tea.MouseMotionMsg:
+		return m.extendPointerDrag(point)
+	case tea.MouseReleaseMsg:
+		if event.Button == tea.MouseLeft || event.Button == tea.MouseNone {
+			return m.finishPointerDrag()
+		}
+	case tea.MouseWheelMsg:
+		return m.scrollPointer(event, point)
+	}
+	return nil
+}
+
+func (m *Model) clickFrame(point image.Point) tea.Cmd {
+	frame := m.pointerFrame
+	switch {
+	case point.In(frame.search):
+		return m.action("search")
+	case point.In(frame.tree):
+		row := frame.treeStart + point.Y - frame.tree.Min.Y
+		if row >= len(m.Rows) {
+			return nil
+		}
+		m.focus("tree")
+		m.Selected = row
+		if m.registerClick("tree", point, row) == 2 {
+			return m.openSelected()
+		}
+	case point.In(frame.editor):
+		pos, ok := m.positionAtPointer(point)
+		if !ok {
+			return nil
+		}
+		editor := m.Editor
+		if editor.inVisual() {
+			editor.leaveVisual()
+		}
+		editor.Selecting = false
+		editor.completion.Cancel()
+		if editor.Mode == "REPLACE" && pos != editor.Pos {
+			editor.replaceHistory = editor.replaceHistory[:0]
+			editor.replaceMoved = true
+		}
+		editor.Pos = pos
+		editor.render()
+		m.focus("editor")
+		count := m.registerClick("editor", point, -1)
+		m.pointerDrag = mouseDrag{editor: editor, anchor: pos, point: point, count: count, epoch: m.pointerDrag.epoch + 1}
+		switch count {
+		case 2:
+			a, b, ok := editor.wordObjectRange(pos, wordClass, false, 1)
+			if ok && a < b {
+				m.selectPointerRange(a, editor.stepBackward(b), false)
+			}
+		case 3:
+			m.selectPointerRange(editor.lineStart(pos), pos, true)
+		}
+	}
+	return nil
+}
+
+func (m *Model) selectPointerRange(anchor, head int, linewise bool) {
+	e := m.Editor
+	if e.Flavor == "traditional" {
+		if linewise {
+			anchor, head = e.lineStart(anchor), e.nextLine(head)
+		} else if head < anchor {
+			anchor = e.stepForward(anchor)
+		} else {
+			head = e.stepForward(head)
+		}
+		if e.Mode != "ENTRY" {
+			e.beginInsert()
+		}
+		e.Selecting, e.SelectionStart = true, anchor
+	} else {
+		if e.Mode == "INSERT" || e.Mode == "REPLACE" {
+			e.Escape()
+		}
+		e.Mode, e.VisualStart = "VISUAL", anchor
+		if linewise {
+			e.Mode = "VISUAL_LINE"
+		}
+	}
+	e.Pos = head
+	e.render()
+	m.pointerDrag.moved = true
+}
+
+func (m *Model) extendPointerDrag(point image.Point) tea.Cmd {
+	drag := &m.pointerDrag
+	if drag.editor == nil || drag.editor != m.Editor || drag.point == point {
+		return nil
+	}
+	drag.point = point
+	frame := m.pointerFrame.editor
+	if frame.Empty() {
+		return nil
+	}
+	target := image.Pt(max(frame.Min.X, min(point.X, frame.Max.X-1)), max(frame.Min.Y, min(point.Y, frame.Max.Y-1)))
+	if pos, ok := m.positionAtPointer(target); ok && (pos != drag.anchor || drag.moved) {
+		m.selectPointerRange(drag.anchor, pos, drag.count == 3)
+	}
+	if !drag.armed && target.Y != point.Y {
+		return m.armPointerEdge()
+	}
+	return nil
+}
+
+func (m *Model) armPointerEdge() tea.Cmd {
+	m.pointerDrag.armed = true
+	epoch := m.pointerDrag.epoch
+	return tea.Tick(mouseEdgeInterval, func(time.Time) tea.Msg { return mouseEdgeTick(epoch) })
+}
+
+func (m *Model) scrollPointerEdge(epoch mouseEdgeTick) tea.Cmd {
+	drag := &m.pointerDrag
+	if drag.editor == nil || drag.editor != m.Editor || !m.Config.TUI.Mouse || drag.epoch != uint64(epoch) {
+		return nil
+	}
+	drag.armed = false
+	frame := m.pointerFrame.editor
+	if frame.Empty() || drag.point.Y >= frame.Min.Y && drag.point.Y < frame.Max.Y {
+		return nil
+	}
+	y, direction := 0, "ctrl+y"
+	if drag.point.Y >= frame.Max.Y {
+		y, direction = frame.Dy()-1, "ctrl+e"
+	}
+	e := drag.editor
+	e.scrollBy(direction, 1)
+	head := e.positionAtCell(drag.point.X-frame.Min.X, y)
+	m.selectPointerRange(drag.anchor, head, drag.count == 3)
+	return m.armPointerEdge()
+}
+
+func (m *Model) finishPointerDrag() tea.Cmd {
+	drag := m.pointerDrag
+	m.pointerDrag.editor = nil
+	if drag.editor == nil || drag.editor != m.Editor || !drag.moved || m.Config.TUI.Clipboard == "off" {
+		return nil
+	}
+	a, b, ok := m.Editor.selectionRange()
+	if !ok || a >= b {
+		return nil
+	}
+	copyText := strings.ReplaceAll(string(m.Editor.Text[a:b]), "\r\n", "\n")
+	if lines := strings.Count(strings.TrimSuffix(copyText, "\n"), "\n") + 1; lines > 1 || strings.HasSuffix(copyText, "\n") || drag.count == 3 {
+		m.Message = fmt.Sprintf("Copied %d lines", lines)
+	} else {
+		m.Message = fmt.Sprintf("Copied %d characters", len([]rune(copyText)))
+	}
+	return copyToClipboard(m.Context, m.Config.TUI.Clipboard, copyText)
+}
+
+func (m *Model) scrollPointer(event tea.Mouse, point image.Point) tea.Cmd {
+	if event.Button != tea.MouseWheelUp && event.Button != tea.MouseWheelDown {
+		return nil
+	}
+	down := event.Button == tea.MouseWheelDown
+	switch {
+	case point.In(m.pointerFrame.tree):
+		step := -3
+		if down {
+			step = 3
+		}
+		m.Selected = min(max(0, m.Selected+step), max(0, len(m.Rows)-1))
+	case point.In(m.pointerFrame.editor) && m.Editor != nil:
+		key := "ctrl+y"
+		if down {
+			key = "ctrl+e"
+		}
+		m.Editor.scrollBy(key, 3)
+	}
+	return nil
+}
+
+func (m *Model) overlayMouse(msg tea.MouseMsg, row int) tea.Cmd {
+	switch event := msg.(type) {
+	case tea.MouseWheelMsg:
+		if event.Button != tea.MouseWheelUp && event.Button != tea.MouseWheelDown {
+			return nil
+		}
+		step, key := -3, "up"
+		if event.Button == tea.MouseWheelDown {
+			step, key = 3, "down"
+		}
+		switch m.Overlay {
+		case "help":
+			m.help.Offset = max(0, m.help.Offset+step)
+		case "warnings":
+			m.ScanOffset = max(0, m.ScanOffset+step)
+		case "command":
+			for range 3 {
+				m.commandPaletteKey(pressForKeyName(key))
+			}
+		}
+	case tea.MouseClickMsg:
+		if event.Button != tea.MouseLeft {
+			return nil
+		}
+		switch m.Overlay {
+		case "command":
+			if index, ok := m.paletteMouseRows[row]; ok {
+				m.CommandSelection = index
+				if m.registerClick("palette", image.Pt(event.X, event.Y), index) == 2 {
+					return m.commandPaletteKey(pressForKeyName("enter"))
+				}
+			}
+		case "settings":
+			if index, ok := m.settingsMouseRows[row]; ok && m.Settings != nil {
+				m.Settings.Selected = index
+				m.previewSetting()
+			}
+		}
+	}
+	return nil
+}

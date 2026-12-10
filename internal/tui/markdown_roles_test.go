@@ -18,7 +18,7 @@ func TestMarkdownCompiledRolesAndPrecedence(t *testing.T) {
 		role markdownRole
 	}{
 		{1, "color:", roleFrontMatterKey}, {1, "#fff", roleFrontMatterValue},
-		{4, "Top", roleH1}, {5, "Heading", roleH2},
+		{4, "Top", roleH1}, {5, "Heading", roleStrong},
 		{7, "▌", roleQuoteBar}, {7, "quote", roleQuoteText}, {7, "#work", roleTag},
 		{9, "☑", roleTaskDone}, {9, "done", roleTaskDoneText}, {9, "link with", roleLink}, {9, "chip", roleCode}, {9, "↗ example.org", roleURL},
 		{11, "```", roleCodeFence}, {11, "go", roleCodeLanguage}, {12, "code", roleCodeBlock},
@@ -97,4 +97,20 @@ func TestSetextUnderlineFillsItsOwnRow(t *testing.T) {
 			t.Fatalf("Setext underline = %+v", underline)
 		}
 	}
+}
+
+func TestMarkdownStyledATXHeadingKeepsFollowingColumns(t *testing.T) {
+	raw := "## **Bold** and [link](https://example.test) ##"
+	preview := buildMarkdownPreview(raw, 1)
+	line, ok := preview.lineForView(0, 80, false)
+	view := ansi.Strip((markdownStyles{}).render(line))
+	if !ok || ansi.StringWidth(view) != ansi.StringWidth(raw) {
+		t.Fatalf("styled heading changed width: %q to %q", raw, view)
+	}
+	for _, span := range line {
+		if span.text == "Bold" && markdownRoleFor(span) == roleStrong {
+			return
+		}
+	}
+	t.Fatal("strong heading text lost its own role")
 }

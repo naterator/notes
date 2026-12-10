@@ -8,6 +8,31 @@ import (
 	"testing"
 )
 
+func TestMouseAndCodeHighlightingConfigRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, setting := range []string{"tui-mouse", "tui-code-highlighting"} {
+		for _, test := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"get"}, "true\n"},
+			{[]string{"set", "false"}, ""},
+			{[]string{"get"}, "false\n"},
+			{[]string{"unset"}, ""},
+			{[]string{"get"}, "true\n"},
+		} {
+			args := append([]string{"--config", path, "config", setting}, test.args...)
+			out, err := run(t, "", args...)
+			if err != nil || test.want != "" && out != test.want {
+				t.Fatalf("%s %v: %q / %v", setting, test.args, out, err)
+			}
+		}
+		if out, err := run(t, "", "--config", path, "config", setting, "list"); err != nil || !strings.Contains(out, "true") || !strings.Contains(out, "false") {
+			t.Fatalf("%s list: %q / %v", setting, out, err)
+		}
+	}
+}
+
 func TestMarkdownViewConfigMigrationAndCompletion(t *testing.T) {
 	for _, tc := range []struct{ stored, effective string }{
 		{"true", "rendered"}, {"false", "source"},

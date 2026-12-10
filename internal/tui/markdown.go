@@ -63,6 +63,7 @@ type markdownSpan struct {
 	level              uint8
 	byteStart, byteEnd int
 	generated          bool
+	syntax             markdownSyntaxRole
 }
 
 type markdownLine []markdownSpan
@@ -76,16 +77,22 @@ type markdownRows struct {
 type markdownPreview struct {
 	revision uint64
 	source   string
+	syntax   bool
 	markdownRows
 }
 
 type markdownSource struct {
-	data []byte
+	data   []byte
+	syntax *markdownSyntaxCache
 	markdownRows
 }
 
 func compileMarkdown(data []byte) markdownRows {
-	source := markdownSource{data: data, markdownRows: markdownRows{
+	return compileMarkdownWithSyntax(data, nil)
+}
+
+func compileMarkdownWithSyntax(data []byte, syntax *markdownSyntaxCache) markdownRows {
+	source := markdownSource{data: data, syntax: syntax, markdownRows: markdownRows{
 		lines: make(map[int]markdownLine), tableWidths: make(map[int]int), starts: []int{0},
 	}}
 	for i, b := range data {
@@ -270,20 +277,41 @@ func (s markdownSource) prose(block ast.Node) {
 }
 
 func (s markdownSource) finishATX(row int, line markdownLine, level uint8) markdownLine {
-	last := line[len(line)-1].byteEnd
-	if level == 1 {
-		line = append(line, s.span(last, last, " ", mdHeading))
+	// Keep inline syntax in headings so entering the source row does not
+	// move later text on the line. Content spans still carry their roles.
+	start, end := s.starts[row], s.starts[row]+len(s.rawLine(row))
+	last := start
+	out := make(markdownLine, 0, len(line)+2)
+	for i, span := range line {
+		if span.byteStart < last || span.byteEnd > end || span.byteStart >= span.byteEnd {
+			continue
+		}
+		if span.byteStart > last {
+			out = append(out, s.span(last, span.byteStart, string(s.data[last:span.byteStart]), mdMarker))
+		}
+		if i > 0 && span.generated {
+			original := string(s.data[span.byteStart:span.byteEnd])
+			if ansi.StringWidth(original) != ansi.StringWidth(span.text) {
+				span.text, span.generated = original, false
+			}
+		}
+		out = append(out, span)
+		last = span.byteEnd
 	}
-	end := s.starts[row] + len(s.rawLine(row))
+	if level == 1 {
+		out = append(out, s.span(last, last, " ", mdHeading))
+	}
 	if last >= end {
-		return line
+		return out
 	}
 	tail := string(s.data[last:end])
 	markers := strings.TrimSpace(tail)
 	if strings.Trim(markers, "#") == "" {
-		line = append(line, s.span(last, end, tail, mdHeadingMarker))
+		out = append(out, s.span(last, end, tail, mdHeadingMarker))
+	} else {
+		out = append(out, s.span(last, end, tail, mdMarker))
 	}
-	return line
+	return out
 }
 
 func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[int]markdownLine) bool {
@@ -522,6 +550,9 @@ func (s markdownSource) code(block ast.Node) {
 				s.span(start, end, string(s.data[start:end]), mdCodeLanguage),
 				s.span(end, rowEnd, string(s.data[end:rowEnd]), mdCodeFence),
 			}
+			if s.syntax != nil {
+				s.highlightFence(string(s.data[start:end]), lines)
+			}
 		}
 	}
 	closing := open + 1
@@ -624,11 +655,12 @@ func markdownWidth(line markdownLine) int {
 }
 
 type markdownStyles struct {
-	text           lipgloss.Style
-	roles          *markdownRoleStyles
-	preserveSyntax bool
-	highlighted    bool
-	activeSyntax   bool
+	text             lipgloss.Style
+	roles            *markdownRoleStyles
+	preserveSyntax   bool
+	highlighted      bool
+	activeSyntax     bool
+	codeHighlighting bool
 }
 
 func (m *Model) markdownFormatting() bool {
@@ -649,7 +681,11 @@ func (m *Model) setMarkdownView(mode string) {
 
 func (m *Model) markdownStyles() markdownStyles {
 	roles := m.markdownRoleCache.roles(m.palette(), m.schemeName(), m.canvasBackground(), m.colored())
-	return markdownStyles{text: roles.colors[roleText], roles: roles, preserveSyntax: !m.colored(), highlighted: m.markdownViewMode() == "highlighted", activeSyntax: m.realCursor}
+	return markdownStyles{text: roles.colors[roleText], roles: roles, preserveSyntax: !m.colored(), highlighted: m.markdownViewMode() == "highlighted", activeSyntax: m.realCursor, codeHighlighting: m.markdownCodeHighlighting()}
+}
+
+func (m *Model) markdownCodeHighlighting() bool {
+	return m.Config.TUI.CodeHighlighting && m.colored()
 }
 
 func (s markdownStyles) render(line markdownLine) string {
@@ -659,6 +695,9 @@ func (s markdownStyles) render(line markdownLine) string {
 		style := s.text
 		format := span.format
 		if s.roles != nil {
+			if !s.codeHighlighting {
+				span.syntax = markdownSyntaxText
+			}
 			style = s.roles.colors[markdownRoleFor(span)]
 		}
 		style = style.Bold(format&(mdHeading|mdStrong|mdLink|mdTaskOpen|mdTaskDone) != 0).
@@ -720,11 +759,18 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 	if _, _, selected := e.selectionRange(); selected || len(e.Text) > markdownPreviewLimit {
 		return view
 	}
-	if e.markdown == nil || e.markdown.revision != e.rev {
+	if e.markdown == nil || e.markdown.revision != e.rev || styles.codeHighlighting && !e.markdown.syntax {
 		if !compileInline {
-			return view
+			if e.markdown == nil || e.markdown.revision != e.rev {
+				return view
+			}
+		} else {
+			var syntax *markdownSyntaxCache
+			if styles.codeHighlighting {
+				syntax = defaultMarkdownSyntaxCache()
+			}
+			e.markdown = buildMarkdownPreviewWithSyntax(e.Value(), e.rev, syntax)
 		}
-		e.markdown = buildMarkdownPreview(e.Value(), e.rev)
 	}
 	if len(e.markdown.lines) == 0 {
 		return view
@@ -741,7 +787,11 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		sourceRow := e.displayFirst + position.Row
 		if (styles.highlighted && position.Row != area.Line()) || (position.Row == area.Line() && styles.activeSyntax) {
 			if line, ok := e.markdown.highlightedLine(sourceRow); ok {
-				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line))
+				var band *lipgloss.Style
+				if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
+					band = &styles.roles.colors[roleCodeBlock]
+				}
+				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line), band)
 			}
 			y = end
 			continue
@@ -832,7 +882,7 @@ func (p *markdownPreview) highlightedLine(row int) (markdownLine, bool) {
 	return out, true
 }
 
-func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, styled string) {
+func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, styled string, band *lipgloss.Style) {
 	plain := []rune(ansi.Strip(styled))
 	for i := range rows {
 		start := area.PositionAt(0, firstY+i)
@@ -842,11 +892,18 @@ func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, sty
 			to = min(next.Col, len(plain))
 		}
 		if from >= to {
+			if band != nil {
+				rows[i] = band.Render(strings.Repeat(" ", area.Width()))
+			}
 			continue
 		}
 		column := ansi.StringWidth(string(plain[:from]))
 		width := ansi.StringWidth(string(plain[from:to]))
-		rows[i] = ansi.Cut(styled, column, column+width) + ansi.Cut(rows[i], width, ansi.StringWidth(rows[i]))
+		tail := ansi.Cut(rows[i], width, ansi.StringWidth(rows[i]))
+		if band != nil {
+			tail = band.Render(strings.Repeat(" ", max(0, area.Width()-width)))
+		}
+		rows[i] = ansi.Cut(styled, column, column+width) + tail
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	categorypath "github.com/naterator/notes/internal/category"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/internal/tui"
 	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
@@ -198,6 +199,9 @@ func (a *App) outputNotes(c config.Config, notes []notebook.Note, f queryFlags, 
 		if _, e := fmt.Fprintf(a.Out, "base: %s/\n", strings.TrimRight(c.Repo, "/")); e != nil {
 			return e
 		}
+	}
+	if f.Long && !f.Matches && !f.Print0 && len(notes) > 0 && c.Theme == theme.Default {
+		c.Theme = theme.ResolveDefaultID(c.Theme, a.terminalDark())
 	}
 	for _, n := range notes {
 		p := n.Path

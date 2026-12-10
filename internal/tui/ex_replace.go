@@ -125,7 +125,8 @@ func (m *Model) startSubstitution(first, last int, sub exSubstitution, flags str
 		m.closeOverlay()
 	}
 	m.lastSubstitution = &sub
-	m.NoteSearch, m.NoteSearchWord = sub.pattern, false
+	m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral = sub.pattern, false, false
+	m.noteSearchOffset, m.noteSearchLanding = searchOffset{}, searchLanding{}
 	m.noteSearchDirection = searchForward
 	m.noteSearchHighlighted = true
 	m.focus("editor")

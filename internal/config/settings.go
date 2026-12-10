@@ -24,6 +24,8 @@ func Settings() []Setting {
 		{"tui.editor_mode", "Editor keys", "Editing", "Vim or Traditional; ask selects keys on the next launch", "enum", "Switches to command mode; ask applies next launch", []string{"vim", "traditional", "ask"}},
 		{"tui.search_case", "Note search case", "Editing", `Smart matches uppercase patterns exactly; \c ignores case and \C matches case`, "enum", "Applies immediately", []string{"smart", "ignore", "match"}},
 		{"tui.clipboard", "Copy to clipboard", "Keys and mouse", "Use a local helper and OSC 52, only OSC 52, or disable clipboard access", "enum", "Applies to the next copy", []string{"auto", "osc52", "off"}},
+		{"tui.mouse", "Mouse", "Keys and mouse", "Click panes and select editor text with the mouse", "bool", "Applies immediately", []string{"true", "false"}},
+		{"tui.code_highlighting", "Code highlighting", "Appearance", "Color syntax in supported fenced code blocks", "bool", "Applies immediately", []string{"true", "false"}},
 		{"tui.yank_to_clipboard", "Send yanks and deletes to clipboard", "Editing", "Send Vim yanks and deletes to the system clipboard by default", "bool", "Applies immediately", []string{"true", "false"}},
 		{"tui.leader", "Leader key", "Keys and mouse", "Use Space or backslash as a second leader, or use Ctrl+G by itself", "enum", "Applies immediately", []string{"space", "backslash", "off"}},
 		{"tui.leader_delay", "Leader popup delay", "Keys and mouse", "A nonnegative duration, such as 300ms or 0s, or off", "duration", "Applies on the next leader key", nil},

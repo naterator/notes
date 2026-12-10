@@ -386,6 +386,7 @@ func (m *Model) createNote(options notebook.NewOptions) tea.Cmd {
 					m.upsertNoteSnapshot(*m.Active)
 				}
 				m.focus("editor")
+				m.startNewNoteBody()
 			}
 			return nil
 		},

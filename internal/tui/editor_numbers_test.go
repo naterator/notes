@@ -2,7 +2,16 @@
 
 package tui
 
-import "testing"
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
 
 func TestFindEditorNumberAtOrAfterCursor(t *testing.T) {
 	for _, test := range []struct {
@@ -122,6 +131,100 @@ func TestEditorNumberAndJoinUndoAsOneSnapshot(t *testing.T) {
 			if e.Value() != test.want {
 				t.Fatalf("value = %q, want %q", e.Value(), test.want)
 			}
+			e.UndoEdit()
+			if e.Value() != test.text {
+				t.Fatalf("undo = %q, want %q", e.Value(), test.text)
+			}
+		})
+	}
+}
+
+func TestEditorNumberMatchesNeovim(t *testing.T) {
+	nvim, err := exec.LookPath("nvim")
+	if err != nil {
+		t.Skip("nvim is not installed")
+	}
+	type fixture struct {
+		name, text string
+		pos, delta int
+	}
+	fixtures := []fixture{
+		{name: "count decimal", text: "item 5", pos: 0, delta: 3},
+		{name: "hex", text: "0x0f", pos: 0, delta: 3},
+		{name: "binary", text: "0b0011", pos: 0, delta: -2},
+		{name: "signed", text: "value -9", pos: 0, delta: 1},
+		{name: "crlf", text: "one 2\r\nnext 4\r\n", pos: 0, delta: 1},
+	}
+	resultsPath := filepath.Join(t.TempDir(), "nvim-number-results.jsonl")
+	var script strings.Builder
+	script.WriteString("set nomore\nset nrformats=bin,hex\n")
+	for _, test := range fixtures {
+		lines := strings.Split(strings.ReplaceAll(test.text, "\r\n", "\n"), "\n")
+		quoted := make([]string, len(lines))
+		for i, line := range lines {
+			quoted[i] = strconv.Quote(line)
+		}
+		script.WriteString("enew!\ncall setline(1, [" + strings.Join(quoted, ", ") + "])\n")
+		script.WriteString("call cursor(1, 1)\n")
+		key := "C-X"
+		amount := -test.delta
+		if test.delta > 0 {
+			key, amount = "C-A", test.delta
+		}
+		script.WriteString(fmt.Sprintf("execute \"normal! %d\\<%s>\"\n", amount, key))
+		script.WriteString("call writefile([json_encode({'name': " + strconv.Quote(test.name) + ", 'text': join(getline(1, '$'), \"\\n\"), 'line': line('.'), 'col': col('.')})], " + strconv.Quote(resultsPath) + ", 'a')\n")
+	}
+	script.WriteString("qa!\n")
+	scriptPath := filepath.Join(t.TempDir(), "nvim-number-fixtures.vim")
+	if err := os.WriteFile(scriptPath, []byte(script.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(nvim, "--clean", "--headless", "-n", "-u", "NONE", "-i", "NONE", "-S", scriptPath)
+	cmd.Dir = t.TempDir()
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("nvim numeric fixture: %v\n%s\nscript:\n%s", err, output, script.String())
+	}
+	data, err := os.ReadFile(resultsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []struct {
+		Name string `json:"name"`
+		Text string `json:"text"`
+		Line int    `json:"line"`
+		Col  int    `json:"col"`
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if line == "" {
+			continue
+		}
+		var result struct {
+			Name string `json:"name"`
+			Text string `json:"text"`
+			Line int    `json:"line"`
+			Col  int    `json:"col"`
+		}
+		if err := json.Unmarshal([]byte(line), &result); err != nil {
+			t.Fatalf("decode nvim result %q: %v", line, err)
+		}
+		got = append(got, result)
+	}
+	if len(got) != len(fixtures) {
+		t.Fatalf("nvim returned %d fixtures, want %d", len(got), len(fixtures))
+	}
+	for i, test := range fixtures {
+		t.Run(test.name, func(t *testing.T) {
+			e := NewEditor("vim", test.text)
+			e.Pos = test.pos
+			before := e.snapshot()
+			if !e.changeNumber(test.delta) {
+				t.Fatal("number did not change")
+			}
+			line, col := e.lineCol(e.Pos)
+			if got[i].Text != strings.ReplaceAll(e.Value(), "\r\n", "\n") || got[i].Line != line+1 || got[i].Col != col+1 {
+				t.Fatalf("Notes text=%q line=%d col=%d, Neovim text=%q line=%d col=%d", e.Value(), line+1, col+1, got[i].Text, got[i].Line, got[i].Col)
+			}
+			e.pushUndo(before)
 			e.UndoEdit()
 			if e.Value() != test.text {
 				t.Fatalf("undo = %q, want %q", e.Value(), test.text)

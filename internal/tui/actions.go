@@ -70,27 +70,31 @@ type Action struct {
 }
 
 const (
-	ActionHelpID      = "app.help"
-	ActionSettingsID  = "app.settings"
-	ActionPaletteID   = "app.palette"
-	ActionQuitID      = "app.quit"
-	ActionSaveQuitID  = "app.save-quit"
-	ActionNewID       = "note.new"
-	ActionJournalID   = "note.journal"
-	ActionTagsID      = "note.tags"
-	ActionSaveID      = "note.save"
-	ActionFindID      = "search.note"
-	ActionOpenNoteID  = "note.open"
-	ActionSearchID    = "pane.search"
-	ActionTreeID      = "pane.tree"
-	ActionEditorID    = "pane.editor"
-	ActionNextFocusID = "pane.next"
-	ActionPrevFocusID = "pane.previous"
-	ActionSyncID      = "notebook.sync"
-	ActionRefreshID   = "notebook.refresh"
-	ActionWarningsID  = "notebook.warnings"
-	ActionMarkdownID  = "view.markdown"
-	ActionThemesID    = "view.themes"
+	ActionHelpID        = "app.help"
+	ActionSettingsID    = "app.settings"
+	ActionPaletteID     = "app.palette"
+	ActionQuitID        = "app.quit"
+	ActionSaveQuitID    = "app.save-quit"
+	ActionNewID         = "note.new"
+	ActionJournalID     = "note.journal"
+	ActionTagsID        = "note.tags"
+	ActionCopyLinkID    = "note.copy-link"
+	ActionMoveNoteID    = "note.move"
+	ActionDeleteNoteID  = "note.delete"
+	ActionRestoreNoteID = "note.restore"
+	ActionSaveID        = "note.save"
+	ActionFindID        = "search.note"
+	ActionOpenNoteID    = "note.open"
+	ActionSearchID      = "pane.search"
+	ActionTreeID        = "pane.tree"
+	ActionEditorID      = "pane.editor"
+	ActionNextFocusID   = "pane.next"
+	ActionPrevFocusID   = "pane.previous"
+	ActionSyncID        = "notebook.sync"
+	ActionRefreshID     = "notebook.refresh"
+	ActionWarningsID    = "notebook.warnings"
+	ActionMarkdownID    = "view.markdown"
+	ActionThemesID      = "view.themes"
 )
 
 type actionSpec struct {
@@ -105,6 +109,10 @@ func actionAlways(*Model) bool { return true }
 
 func actionNeedsEditor(m *Model) bool {
 	return m != nil && m.Active != nil && m.Editor != nil
+}
+
+func actionHasNoteTarget(m *Model) bool {
+	return m != nil && len(m.focusedNoteIDs()) > 0
 }
 
 func actionRun(legacy string) func(*Model) tea.Cmd {
@@ -136,12 +144,12 @@ func allActionSpecs() []actionSpec {
 	navigation := ContextTree | ContextSearchNavigation | ContextNormal | ContextVisual
 	return []actionSpec{
 		{id: ActionHelpID, legacy: "help", label: "Show all shortcuts", description: "Show all shortcuts", group: "App", keys: []ActionBinding{
-			{Keys: "?", Contexts: ContextTree | ContextSearchNavigation | ContextVisual | ContextCommand | ContextDialog, Scope: "navigation", Priority: 0},
+			{Keys: "?", Contexts: ContextTree | ContextSearchNavigation | ContextCommand | ContextDialog, Scope: "navigation", Priority: 0},
 			{Keys: "ctrl+g h", Contexts: all, Scope: "all", Priority: 0},
 			{Keys: "ctrl+g ?", Contexts: all, Scope: "all", Priority: 0},
 		}, commands: []string{"help"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
 		{id: ActionNextFocusID, legacy: "next-focus", label: "Next pane", description: "Move focus to the next pane", group: "Go to", keys: []ActionBinding{
-			{Keys: "tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
+			{Keys: "tab", Contexts: (navigation &^ ContextNormal) | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
 		}, footer: footer(ContextTree, ContextSearchNavigation, ContextNormal), available: actionAlways},
 		{id: ActionPrevFocusID, legacy: "previous-focus", label: "Previous pane", description: "Move focus to the previous pane", group: "Go to", keys: []ActionBinding{
 			{Keys: "shift+tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
@@ -164,10 +172,20 @@ func allActionSpecs() []actionSpec {
 		}, commands: []string{"journal"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
 		{id: ActionTagsID, legacy: "tags", label: "Edit active note tags", description: "Edit the active note's tags", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+g t", Contexts: all, Scope: "all", Priority: 3},
-		}, commands: []string{"tags"}, footer: footer(ContextNormal), available: actionNeedsEditor},
+		}, commands: []string{"tags"}, footer: footer(ContextNormal, ContextTree), available: actionHasNoteTarget},
+		{id: ActionCopyLinkID, legacy: "copy-link", label: "Copy note link", description: "Copy a Markdown link to the note", group: "Note", keys: []ActionBinding{
+			{Keys: "ctrl+g l", Contexts: all, Scope: "all", Priority: 3},
+		}, commands: []string{"copylink"}, available: actionHasNoteTarget},
+		{id: ActionMoveNoteID, legacy: "move-note", label: "Move or rename note", description: "Move a note or selection to a new path", group: "Note", keys: []ActionBinding{
+			{Keys: "ctrl+g m", Contexts: all, Scope: "all", Priority: 3},
+		}, commands: []string{"movenote"}, available: actionHasNoteTarget},
+		{id: ActionDeleteNoteID, legacy: "delete-note", label: "Delete note", description: "Make recovery copies and delete the selected notes", group: "Note", keys: []ActionBinding{
+			{Keys: "ctrl+g d", Contexts: all, Scope: "all", Priority: 3},
+		}, commands: []string{"deletenote"}, available: actionHasNoteTarget},
+		{id: ActionRestoreNoteID, legacy: "restore-note", label: "Restore deleted notes", description: "Restore from a Notes recovery bundle", group: "Note", commands: []string{"restorenote"}, available: actionAlways},
 		{id: ActionFindID, legacy: "find", label: "Find within the active note", description: "Find within the active note", group: "Search", keys: []ActionBinding{
 			{Keys: "ctrl+g f", Contexts: all, Scope: "all", Priority: 3},
-			{Keys: "/", Contexts: ContextSearchInput | ContextCommand, Scope: "search/command", Priority: 3},
+			{Keys: "/", Contexts: ContextSearchInput | ContextSearchNavigation | ContextCommand, Scope: "search/command", Priority: 3},
 		}, commands: []string{"find"}, footer: footer(ContextNormal, ContextSearchInput), available: actionNeedsEditor},
 		{id: ActionSearchID, legacy: "search", label: "Focus all-notes search", description: "Focus the all-notes search", group: "Go to", keys: []ActionBinding{
 			{Keys: "ctrl+g a", Contexts: all, Scope: "all", Priority: 3},
@@ -204,7 +222,7 @@ func allActionSpecs() []actionSpec {
 			{Keys: "ctrl+g q", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"q", "quit"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
 		{id: ActionPaletteID, legacy: "command", label: "Open the command palette", description: "Open the command palette", group: "App", keys: []ActionBinding{
-			{Keys: "ctrl+p", Contexts: all, Flavor: FlavorTraditional, Scope: "all", Priority: 3},
+			{Keys: "ctrl+p", Contexts: all &^ ContextTree, Flavor: FlavorTraditional, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g p", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: ":", Contexts: navigation, Scope: "navigation", Priority: 3},
 		}, footer: footer(ContextNormal, ContextTree), available: actionAlways},

@@ -125,6 +125,10 @@ func TestVimCtrlPAndCtrlQDoNotRunAppActions(t *testing.T) {
 	if quit != nil {
 		t.Fatal("Vim Ctrl+Q attempted to quit")
 	}
+	if m.Editor.Mode != "VISUAL_BLOCK" {
+		t.Fatalf("Vim Ctrl+Q did not enter Visual Block: %s", m.Editor.Mode)
+	}
+	press(m, tea.KeyEsc, "", 0)
 	press(m, 'i', "i", 0)
 	press(m, 'q', "", tea.ModCtrl)
 	press(m, 'c', "", tea.ModCtrl)

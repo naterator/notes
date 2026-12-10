@@ -13,8 +13,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/syncgit"
 	"github.com/naterator/notes/internal/termtext"
+	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/pkg/notebook"
 )
 
@@ -25,6 +27,33 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case treeBatchDone:
+		return m, m.finishTreeBatch(v)
+	case tea.MouseMsg:
+		return m, m.handleMouse(v)
+	case mouseEdgeTick:
+		return m, m.scrollPointerEdge(v)
+	case tea.BackgroundColorMsg:
+		if v.Color != nil {
+			m.terminalTheme.light = !v.IsDark()
+			m.terminalTheme.pending = false
+		}
+		return m, nil
+	case uv.DarkColorSchemeEvent:
+		return m, m.terminalSchemeChanged(false)
+	case uv.LightColorSchemeEvent:
+		return m, m.terminalSchemeChanged(true)
+	case terminalThemeDeadline:
+		m.terminalTheme.pending = false
+		return m, nil
+	case tea.ResumeMsg:
+		if m.terminalTheme.active {
+			if m.schemeName() == theme.Default {
+				return m, tea.Sequence(tea.Raw(ansi.SetModeLightDark), tea.RequestBackgroundColor)
+			}
+			return m, tea.Raw(ansi.SetModeLightDark)
+		}
+		return m, nil
 	case leaderPopupDue:
 		if m.Leader && uint64(v) == m.leaderGeneration {
 			m.leaderPopup = true
@@ -163,6 +192,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				prompt, cmd := m.Prompt.Update(v)
 				m.Prompt = prompt
 				return m, cmd
+			} else if m.Overlay == "note-batch" && m.treeBatch.editingPrompt() {
+				prompt, cmd := m.Prompt.Update(v)
+				m.Prompt = prompt
+				return m, cmd
 			}
 			return m, nil
 		}
@@ -267,10 +300,14 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 }
 
 func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	m.pointerDrag.editor = nil
 	if m.afterWriteDiscard != nil {
 		return m, nil
 	}
 	key := keyName(k)
+	if m.Overlay == "note-batch" && m.treeBatch != nil && m.treeBatch.cancel != nil {
+		return m, m.treeBatchKey(k)
+	}
 	if key == "ctrl+c" && !m.Quoted && m.cancelNotebookWrite() {
 		return m, nil
 	}
@@ -304,6 +341,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if cmd, handled := m.macroKey(k, key); handled {
+		return m, cmd
+	}
 	if key == "ctrl+g" || !m.Leader && m.leaderForKey(key) {
 		return m, m.startLeader(key)
 	}
@@ -311,9 +351,12 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.resolveLeaderKey(key)
 	}
 	if key == "ctrl+z" {
+		if m.terminalTheme.active {
+			return m, tea.Sequence(tea.Raw(ansi.ResetModeLightDark), tea.Suspend)
+		}
 		return m, tea.Suspend
 	}
-	if key == "ctrl+p" && m.Flavor == "traditional" && m.Overlay != "command" {
+	if key == "ctrl+p" && m.Flavor == "traditional" && m.Overlay != "command" && (m.Focus != "tree" || m.Overlay != "") {
 		if m.Overlay != "settings" || m.Settings == nil || settingsAction(m.Settings, key) != "previous" {
 			return m, m.action("command")
 		}
@@ -336,7 +379,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.NavPrefix = ""
 		m.NavCount = 0
 		if m.Focus == "editor" && m.Editor != nil {
-			m.Editor.Escape()
+			m.escapeEditor()
 		} else if m.Focus == "search" {
 			m.leaveSearchInput()
 		}
@@ -349,6 +392,22 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		replacing = m.QueryVim.AwaitingChar()
 	}
 	if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+		if m.Editor.Prefix == "g" && (key == "*" || key == "#") {
+			m.Editor.Prefix, m.Editor.Count = "", 0
+			direction := searchForward
+			if key == "#" {
+				direction = searchBackward
+			}
+			m.searchWordKind(direction, true)
+			return m, nil
+		}
+		if m.Editor.Prefix == "" && key == "&" {
+			cmd := m.runEx(ParseEx(":&"))
+			if m.DialogMessage != "" {
+				m.Message, m.DialogMessage = m.DialogMessage, ""
+			}
+			return m, cmd
+		}
 		if m.Editor.Prefix == "g" && (key == "f" || key == "x") {
 			m.Editor.Prefix, m.Editor.Count = "", 0
 			target := m.Editor.linkAtCursor()
@@ -373,12 +432,17 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 	}
-	if key == "?" && !entry && !replacing {
-		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+	if (key == "?" || key == "/") && !entry && !replacing && m.Focus == "editor" && m.Editor != nil && m.Editor.inVisual() {
+		if key == "?" {
 			m.find(searchBackward)
-			return m, nil
+		} else {
+			m.find(searchForward)
 		}
-		return m, m.action(actionForSequence("?"))
+		return m, nil
+	}
+	if key == "?" && !entry && !replacing && m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+		m.find(searchBackward)
+		return m, nil
 	}
 	if entry && (key == "ctrl+v" || key == "ctrl+q" && m.Focus == "editor" && m.Flavor == "vim") {
 		m.Quoted = true
@@ -389,9 +453,11 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.NavPrefix = ""
 		m.NavCount = 0
 		if m.Focus == "editor" && m.Editor != nil {
-			m.Editor.Escape()
+			m.escapeEditor()
 		} else if m.Focus == "search" {
 			m.leaveSearchInput()
+		} else if m.Focus == "tree" && m.treeSelection.active {
+			m.treeSelection = treeSelection{}
 		} else {
 			m.SelectedTag = "all"
 			m.SelectedTagKey = allGroupKey
@@ -400,6 +466,10 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "tab" || key == "shift+tab" {
+		if key == "tab" && m.Focus == "editor" && m.Editor != nil && m.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+			m.Editor.handleJumpKey(key)
+			return m, nil
+		}
 		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
 			if key == "tab" {
 				if m.Editor.Paste("\t") {
@@ -411,23 +481,15 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		return m, m.cycle(key == "shift+tab")
-	}
-	if key == "ctrl+s" {
-		return m, m.action(actionForSequence(key))
-	}
-	if key == "ctrl+o" && m.Focus == "editor" && m.Editor != nil && m.Flavor == "traditional" {
-		return m, m.action(actionForSequence(key))
-	}
-	if key == "ctrl+q" && m.Flavor == "traditional" {
-		return m, m.action(actionForSequence(key))
-	}
-	if key == "/" && m.Focus == "search" {
-		return m, m.action(actionForSequence(key))
 	}
 	if !entry && !replacing && key == ":" {
 		m.openCommandPalette(":")
 		return m, nil
+	}
+	if !replacing || strings.HasPrefix(key, "ctrl+") {
+		if action, ok := ActionForSequence(key, m.actionContext(), m.Flavor); ok && action.Available(m) {
+			return m, action.Run(m)
+		}
 	}
 	switch m.Focus {
 	case "search":
@@ -474,13 +536,29 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, m.scheduleSearch()
 		}
 	case "tree":
+		if key == "v" || key == "V" {
+			m.startTreeSelection()
+			return m, nil
+		}
+		if m.NavPrefix == "z" {
+			m.NavPrefix = ""
+			m.treeFold(key)
+			return m, nil
+		}
+		if key == "z" {
+			m.NavCount = 0
+			m.NavPrefix = "z"
+			return m, nil
+		}
 		if m.listKey(key) {
 			return m, nil
 		}
-		if key == "enter" || key == "l" || key == "right" {
+		if key == "enter" || key == "l" || key == "o" || key == "right" {
 			return m, m.openSelected()
 		} else if key == "h" || key == "left" {
 			m.collapseSelected()
+		} else if key == "/" {
+			return m, m.action("search")
 		}
 	case "editor":
 		if m.Editor == nil {
@@ -516,6 +594,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+
+func (m *Model) escapeEditor() {
+	revision := m.Editor.Revision()
+	m.Editor.Escape()
+	if m.Editor.Revision() != revision {
+		m.Dirty = true
+		m.LastEdit = time.Now()
+	}
+}
+
 func (m *Model) stepResult(down bool, count int) {
 	for count > 0 {
 		next := m.Selected
@@ -578,7 +666,7 @@ func (m *Model) listKey(key string) bool {
 	count := max(1, m.NavCount)
 	m.NavCount = 0
 	switch key {
-	case "j", "down", "ctrl+f", "ctrl+d":
+	case "j", "down", "ctrl+f", "ctrl+d", "ctrl+n":
 		if key == "ctrl+f" {
 			count *= max(1, m.Height-10)
 		} else if key == "ctrl+d" {
@@ -590,7 +678,7 @@ func (m *Model) listKey(key string) bool {
 			m.Selected = min(max(0, len(m.Rows)-1), m.Selected+count)
 		}
 		return true
-	case "k", "up", "ctrl+b", "ctrl+u":
+	case "k", "up", "ctrl+b", "ctrl+u", "ctrl+p":
 		if key == "ctrl+b" {
 			count *= max(1, m.Height-10)
 		} else if key == "ctrl+u" {
@@ -616,15 +704,17 @@ func (m *Model) listKey(key string) bool {
 	return false
 }
 func (m *Model) openSelected() tea.Cmd {
-	if len(m.Rows) == 0 {
+	r, ok := m.currentTreeRow()
+	if !ok {
 		return nil
 	}
-	r := m.Rows[m.Selected]
 	if r.Root {
-		m.SelectedTag = r.Tag
-		m.SelectedTagKey = r.Key
-		m.Expanded[r.Key] = true
-		m.rebuildRows()
+		if !m.Expanded[r.Key] {
+			m.SelectedTag, m.SelectedTagKey = r.Tag, r.Key
+		} else if m.selectedTagKey() == r.Key {
+			m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
+		}
+		m.treeFold("a")
 		return nil
 	}
 	return m.openAfterSave(r.ID)
@@ -652,6 +742,12 @@ func (m *Model) collapseSelected() {
 	}
 }
 func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.Overlay == "help" {
+		return m, m.shortcutOverlayKey(k)
+	}
+	if m.Overlay == "note-batch" {
+		return m, m.treeBatchKey(k)
+	}
 	if m.Overlay == "settings" {
 		return m, m.settingsKey(k)
 	}
@@ -681,22 +777,6 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			} else {
 				m.choose("vim")
 			}
-		}
-	case "help":
-		if key == "enter" || key == "?" {
-			m.closeOverlay()
-		} else if key == "j" || key == "down" {
-			m.HelpOffset++
-		} else if key == "k" || key == "up" {
-			m.HelpOffset = max(0, m.HelpOffset-1)
-		} else if key == "ctrl+f" {
-			m.HelpOffset += max(1, m.Height-10)
-		} else if key == "ctrl+b" {
-			m.HelpOffset = max(0, m.HelpOffset-max(1, m.Height-10))
-		} else if key == "G" {
-			m.HelpOffset = len(helpLines(m))
-		} else if key == "g" {
-			m.HelpOffset = 0
 		}
 	case "warnings":
 		window := max(5, m.Height-10)
@@ -787,7 +867,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "enter" {
-			_, removed, err := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
+			_, removed, err := notebook.ReplaceTags(m.tagTarget.Content, strings.Fields(m.Prompt.Value()))
 			if err != nil {
 				m.Message = termtext.Line(err.Error())
 				m.DialogMessage = m.Message
@@ -795,7 +875,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			if len(removed) > 0 {
 				m.Overlay = "confirm-tags"
-				m.TagPreview = tagRemovalPreview(m.Active.Content, removed)
+				m.TagPreview = tagRemovalPreview(m.tagTarget.Content, removed)
 				m.Message = ""
 				m.DialogMessage = ""
 				return m, nil
@@ -888,22 +968,22 @@ func editorAfterTagEdit(previous *Editor, content string, width, height int) *Ed
 	return &next
 }
 func (m *Model) applyTags() tea.Cmd {
-	if m.Active == nil {
+	if m.tagTarget.ID == "" {
 		return nil
 	}
-	content, _, err := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
+	content, _, err := notebook.ReplaceTags(m.tagTarget.Content, strings.Fields(m.Prompt.Value()))
 	if err != nil {
 		m.showNotebookWriteNotice(err.Error(), m.Overlay)
 		return nil
 	}
-	store, id, expected := m.Store, m.Active.ID, m.Saved
+	store, id, expected := m.Store, m.tagTarget.ID, m.tagTarget.Revision()
 	return m.queueNotebookWrite(notebookAction{
 		label: "apply tags to " + termtext.Line(id),
 		mutate: func(ctx context.Context) notebookWriteResult {
 			return writeNoteContent(ctx, store, id, expected, content)
 		},
 		finish: func(note notebook.Note) tea.Cmd {
-			if revision := note.Revision(); revision != m.Saved {
+			if revision := note.Revision(); m.Active != nil && m.Active.ID == note.ID && revision != m.Saved {
 				m.Active = &note
 				w, h := m.layout().editorSize()
 				m.Editor = editorAfterTagEdit(m.Editor, string(note.Content), w, h)

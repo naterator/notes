@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/termtext"
@@ -46,7 +47,9 @@ func (m *Model) settingsView() string {
 			lines = append(lines, "Remove the saved value of "+s.Key+"?", termtext.Line(m.resetDetail()))
 		} else {
 			label := focusLabel("Value", true) + " "
+			s.Input.SetVirtualCursor(!m.realCursor || s.Saving)
 			lines = append(lines, label+inputView(&s.Input, inner-lipgloss.Width(label)))
+			m.dialogCursor = offsetFrameCursor(s.Input.Cursor(), tea.Position{X: 2 + lipgloss.Width(label), Y: len(lines) + 2}, tea.CursorBlock)
 		}
 		if s.Error != "" {
 			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+termtext.Line(s.Error))
@@ -61,7 +64,11 @@ func (m *Model) settingsView() string {
 		}
 		filterFocused := s.Focus == "filter"
 		focus := focusLabel("List", !filterFocused) + " · " + focusLabel("Filter", filterFocused) + " "
+		s.Filter.SetVirtualCursor(!m.realCursor || !filterFocused || s.Saving)
 		lines = append(lines, focus+inputView(&s.Filter, inner-lipgloss.Width(focus)))
+		if filterFocused {
+			m.dialogCursor = offsetFrameCursor(s.Filter.Cursor(), tea.Position{X: 2 + lipgloss.Width(focus), Y: len(lines) + 2}, tea.CursorBlock)
+		}
 		rows := s.rows()
 		row, selected := s.selected()
 		details := []string{"No matching settings", "Change or clear the filter"}
@@ -72,8 +79,12 @@ func (m *Model) settingsView() string {
 				if s.Preview != "" {
 					name = s.Preview
 				}
-				scheme, _ := theme.Lookup(name)
-				details = []string{"Preview: " + scheme.Name + " · " + scheme.Kind + " · temporary", "Preference: " + termtext.Line(s.Initial) + " · Active: " + termtext.Line(m.Config.Theme), m.themeSample()}
+				scheme := theme.Resolve(name, !m.terminalTheme.light)
+				active := m.Config.Theme
+				if active == theme.Default {
+					active += " (" + theme.ResolveDefaultID(active, !m.terminalTheme.light) + ")"
+				}
+				details = []string{"Preview: " + scheme.Name + " · " + scheme.Kind + " · temporary", "Preference: " + termtext.Line(s.Initial) + " · Active: " + termtext.Line(active), m.themeSample()}
 				if source := s.Snapshot.Sources[s.Key]; source != "default" && source != "file" {
 					details[0] += " · overridden by " + source
 				}
@@ -88,6 +99,7 @@ func (m *Model) settingsView() string {
 		}
 		window = max(1, window)
 		display, currentLine, group := []string{}, 0, ""
+		rowIndices := make(map[int]int)
 		for i, r := range rows {
 			if r.Group != "" && r.Group != group {
 				display = append(display, m.textStyle(m.palette().Accent, m.panelBackground()).Bold(true).Render(r.Group))
@@ -101,7 +113,13 @@ func (m *Model) settingsView() string {
 			label := r.Label
 			if s.View == "picker" {
 				value, _ := config.Get(s.Snapshot.Effective, s.Key)
-				if r.Key == config.ValueText(value) {
+				current := config.ValueText(value)
+				if s.Key == "theme" {
+					if scheme, ok := theme.Lookup(current); ok {
+						current = scheme.ID
+					}
+				}
+				if r.Key == current {
 					label += " [CURRENT]"
 				}
 				if r.Detail != "" {
@@ -123,12 +141,21 @@ func (m *Model) settingsView() string {
 			if i == s.Selected {
 				line = m.selectedStyle().Width(inner).Render(line)
 			}
+			rowIndices[len(display)] = i
 			display = append(display, line)
 		}
 		if len(display) == 0 {
 			display = []string{"(no results)"}
 		}
 		start := max(0, currentLine-window+1)
+		if m.Config.TUI.Mouse {
+			m.settingsMouseRows = make(map[int]int)
+			for i := start; i < min(len(display), start+window); i++ {
+				if index, ok := rowIndices[i]; ok {
+					m.settingsMouseRows[3+len(lines)+i-start] = index
+				}
+			}
+		}
 		lines = append(lines, display[start:min(len(display), start+window)]...)
 		lines = append(lines, details...)
 		if s.Saving {

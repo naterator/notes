@@ -26,10 +26,17 @@ type noteSearchInput struct {
 type noteSearchCache struct {
 	query, caseMode string
 	word            bool
+	literal         bool
 	revision        uint64
 	valid           bool
 	matches         []searchMatch
 	err             error
+}
+
+type searchLanding struct {
+	valid      bool
+	start, pos int
+	revision   uint64
 }
 
 func (m *Model) find(direction searchDirection) {
@@ -47,13 +54,17 @@ func (m *Model) find(direction searchDirection) {
 	m.setOverlay("find")
 }
 
-func (m *Model) collectSearchMatches(cache *noteSearchCache, query string, word bool) {
+func (m *Model) collectSearchMatches(cache *noteSearchCache, query string, word, literal bool) {
 	caseMode, revision := m.Config.TUI.SearchCase, m.Editor.Revision()
-	if cache.valid && cache.query == query && cache.word == word && cache.caseMode == caseMode && cache.revision == revision {
+	if cache.valid && cache.query == query && cache.word == word && cache.literal == literal && cache.caseMode == caseMode && cache.revision == revision {
 		return
 	}
-	*cache = noteSearchCache{query: query, word: word, caseMode: caseMode, revision: revision, valid: true}
-	cache.matches, cache.err = findVimPatternMatches(m.Editor.Value(), query, caseMode, word)
+	*cache = noteSearchCache{query: query, word: word, literal: literal, caseMode: caseMode, revision: revision, valid: true}
+	if literal {
+		cache.matches, cache.err = findLiteralSearchMatches(m.Editor.Value(), query, caseMode)
+	} else {
+		cache.matches, cache.err = findVimPatternMatches(m.Editor.Value(), query, caseMode, word)
+	}
 }
 
 func searchPrompt(direction searchDirection) string {
@@ -166,35 +177,50 @@ func (e *Editor) searchWordAt(pos int) (string, int) {
 }
 
 func (m *Model) previewNoteSearch(input *noteSearchInput) {
-	query := input.field.Value()
+	raw := input.field.Value()
 	input.current, input.status = -1, ""
-	if query != "" {
-		m.collectSearchMatches(&input.cache, query, false)
-		input.current, input.status = noteSearchResult(input.cache, input.start, input.direction)
+	if raw == "" {
+		m.Editor.restoreSearchPosition(input.start, input.scroll)
+		return
+	}
+	command, err := parseSearchCommand(searchPrompt(input.direction) + raw)
+	if err == nil {
+		m.collectInputSearch(input, command)
+		input.current, input.status = noteSearchResult(input.cache, input.start, input.direction, m.searchOffsets(command.Offset))
+	} else {
+		input.status = err.Error()
 	}
 	if input.current == -1 {
 		m.Editor.restoreSearchPosition(input.start, input.scroll)
 		return
 	}
-	m.Editor.Pos = input.cache.matches[input.current].Start
+	m.Editor.Pos = m.Editor.positionForSearch(input.cache.matches[input.current], command.Offset)
 	m.Editor.render()
 }
 
 func (m *Model) acceptNoteSearch(input *noteSearchInput) {
-	query := input.field.Value()
-	if query == "" && m.NoteSearch == "" {
+	raw := input.field.Value()
+	command, err := parseSearchCommand(searchPrompt(input.direction) + raw)
+	if err != nil {
+		input.status = err.Error()
+		return
+	}
+	if command.Pattern == "" && m.NoteSearch == "" {
 		m.closeOverlay()
 		m.Message = "No previous search pattern"
 		return
 	}
-	if query != "" {
-		m.collectSearchMatches(&input.cache, query, false)
+	if raw != "" {
+		m.collectInputSearch(input, command)
 		if input.cache.err != nil {
 			input.status = input.cache.err.Error()
 			return
 		}
-		m.rememberNoteSearch(query)
-		m.NoteSearch, m.NoteSearchWord = query, false
+		m.rememberNoteSearch(raw)
+		if command.Pattern != "" {
+			m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral = command.Pattern, false, false
+		}
+		m.noteSearchOffset = command.Offset
 		m.noteSearchCache = input.cache
 	}
 	// Use the original cursor even if an incremental match is visible.
@@ -202,10 +228,20 @@ func (m *Model) acceptNoteSearch(input *noteSearchInput) {
 	m.noteSearchInput = nil
 	m.closeOverlay()
 	m.focus("editor")
-	m.Editor.Escape()
+	if !m.Editor.inVisual() {
+		m.Editor.Escape()
+	}
 	m.Editor.Pos = input.start
 	m.noteSearchDirection = input.direction
 	m.match(input.direction)
+}
+
+func (m *Model) collectInputSearch(input *noteSearchInput, command searchCommand) {
+	if command.Pattern == "" && m.NoteSearch != "" {
+		m.collectSearchMatches(&input.cache, m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral)
+		return
+	}
+	m.collectSearchMatches(&input.cache, command.Pattern, false, false)
 }
 
 func (m *Model) rememberNoteSearch(query string) {
@@ -222,29 +258,64 @@ func (m *Model) match(direction searchDirection) {
 	if m.Editor == nil || m.NoteSearch == "" {
 		return
 	}
-	m.collectSearchMatches(&m.noteSearchCache, m.NoteSearch, m.NoteSearchWord)
-	index, status := noteSearchResult(m.noteSearchCache, m.Editor.Pos, direction)
+	m.collectSearchMatches(&m.noteSearchCache, m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral)
+	index, status := noteSearchResult(m.noteSearchCache, m.Editor.Pos, direction, m.searchOffsets(m.noteSearchOffset))
 	m.Message = status
 	m.noteSearchHighlighted = index >= 0
 	if index >= 0 {
-		m.Editor.Pos = m.noteSearchCache.matches[index].Start
+		from := m.Editor.jumpPosition()
+		match := m.noteSearchCache.matches[index]
+		m.Editor.Pos = m.Editor.positionForSearch(match, m.noteSearchOffset)
+		m.noteSearchLanding = searchLanding{true, match.Start, m.Editor.Pos, m.Editor.Revision()}
 		m.Editor.render()
+		m.Editor.recordJumpFrom(from)
 	}
 }
 
 func (m *Model) searchWord(direction searchDirection) {
+	m.searchWordKind(direction, false)
+}
+
+func (m *Model) searchWordKind(direction searchDirection, literal bool) {
 	word, start := m.Editor.SearchWord()
 	if word == "" {
 		m.Message = "No word under cursor"
 		return
 	}
-	m.NoteSearch, m.NoteSearchWord = word, true
+	m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral = word, !literal, literal
+	m.noteSearchOffset = searchOffset{}
 	m.noteSearchDirection = direction
 	m.Editor.Pos = start
 	m.match(direction)
 }
 
-func noteSearchResult(cache noteSearchCache, pos int, direction searchDirection) (int, string) {
+func (m *Model) searchOffsets(offset searchOffset) func(searchMatch) int {
+	return func(match searchMatch) int { return m.Editor.positionForSearch(match, offset) }
+}
+
+func (e *Editor) positionForSearch(match searchMatch, offset searchOffset) int {
+	pos := match.Start
+	if offset.Kind == searchOffsetNone {
+		return pos
+	}
+	if offset.Kind == searchOffsetLine {
+		line, _ := e.lineCol(match.Start)
+		delta := min(len(e.Text), max(-len(e.Text), offset.Delta))
+		return e.firstNonblank(e.lineStartAt(max(1, line+1+delta)))
+	}
+	if offset.Kind == searchOffsetEnd && match.End > match.Start {
+		pos = e.stepBackward(match.End)
+	}
+	for delta := offset.Delta; delta > 0 && pos < len(e.Text); delta-- {
+		pos = e.stepForward(pos)
+	}
+	for delta := offset.Delta; delta < 0 && pos > 0; delta++ {
+		pos = e.stepBackward(pos)
+	}
+	return e.clampPos(pos)
+}
+
+func noteSearchResult(cache noteSearchCache, pos int, direction searchDirection, position func(searchMatch) int) (int, string) {
 	if cache.err != nil {
 		return -1, cache.err.Error()
 	}
@@ -252,7 +323,7 @@ func noteSearchResult(cache noteSearchCache, pos int, direction searchDirection)
 		return -1, "Pattern not found: " + cache.query
 	}
 	index, _ := slices.BinarySearchFunc(cache.matches, pos, func(match searchMatch, pos int) int {
-		return match.Start - pos
+		return position(match) - pos
 	})
 	var wrap string
 	if direction == searchBackward {
@@ -262,7 +333,7 @@ func noteSearchResult(cache noteSearchCache, pos int, direction searchDirection)
 			wrap = " · search hit TOP, continuing at BOTTOM"
 		}
 	} else {
-		for index < len(cache.matches) && cache.matches[index].Start <= pos {
+		for index < len(cache.matches) && position(cache.matches[index]) <= pos {
 			index++
 		}
 		if index == len(cache.matches) {

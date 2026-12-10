@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
@@ -51,6 +52,12 @@ func humanColor(out io.Writer, c config.Config, kind, value string) string {
 	return fmt.Sprintf("\x1b[38;2;%d;%d;%dm%s\x1b[0m", r, g, b, value)
 }
 
+func (a *App) terminalDark() bool {
+	in, inputOK := a.In.(*os.File)
+	out, outputOK := a.Out.(*os.File)
+	return !inputOK || !outputOK || !term.IsTerminal(out.Fd()) || lipgloss.HasDarkBackground(in, out)
+}
+
 // writeThemeList shows background swatches on color terminals and hex values
 // for plain output.
 func (a *App) writeThemeList() error {
@@ -70,6 +77,13 @@ func (a *App) writeThemeList() error {
 		}
 	}
 	schemes := theme.List()
+	for i := range schemes {
+		if schemes[i].ID == theme.Default {
+			variant := theme.Resolve(theme.Default, a.terminalDark())
+			schemes[i].Palette = variant.Palette
+			break
+		}
+	}
 	nameWidth, titleWidth := len("NAME"), len("TITLE")
 	for _, scheme := range schemes {
 		nameWidth = max(nameWidth, len(scheme.ID))

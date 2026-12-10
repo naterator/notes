@@ -18,7 +18,7 @@ func (m *Model) searchHighlightRanges() []searchMatch {
 		return nil
 	}
 	if m.noteSearchHighlighted {
-		m.collectSearchMatches(&m.noteSearchCache, m.NoteSearch, m.NoteSearchWord)
+		m.collectSearchMatches(&m.noteSearchCache, m.NoteSearch, m.NoteSearchWord, m.noteSearchLiteral)
 		return m.noteSearchCache.matches
 	}
 	return nil
@@ -35,7 +35,13 @@ func (m *Model) searchView(view string, frame editorProjection, roleStyles *mark
 	if len(matches) == 0 {
 		return view
 	}
-	return paintSearchRows(view, frame, matches, m.Editor.Pos, roleStyles.colors[roleSearch], roleStyles.colors[roleCurSearch].Bold(true))
+	current := m.Editor.Pos
+	if input := m.noteSearchInput; m.Overlay == "find" && input != nil && input.current >= 0 {
+		current = input.cache.matches[input.current].Start
+	} else if landed := m.noteSearchLanding; landed.valid && landed.pos == current && landed.revision == m.Editor.Revision() {
+		current = landed.start
+	}
+	return paintSearchRows(view, frame, matches, current, roleStyles.colors[roleSearch], roleStyles.colors[roleCurSearch].Bold(true))
 }
 
 type searchCellSpan struct {

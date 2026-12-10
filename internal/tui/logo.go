@@ -40,8 +40,8 @@ func (m *Model) textLogo(level float64) string {
 	ink := badge.Bold()
 	if m.fixedColor() {
 		field := color.RGBAModel.Convert(lipgloss.Color(m.fieldBackground())).(color.RGBA)
-		badgeColor := dimPaneRGBA(logoGray(logoFaceGray, field), level)
-		inkColor := dimPaneRGBA(logoGray(logoInkGray, field), level)
+		badgeColor := m.fadePaneRGBA(logoGray(logoFaceGray, field), level, true)
+		inkColor := m.fadePaneRGBA(logoGray(logoInkGray, field), level, false)
 		badge = ansi.Style{}.BackgroundColor(badgeColor)
 		ink = badge.Bold().ForegroundColor(inkColor)
 	} else if level < 1 {

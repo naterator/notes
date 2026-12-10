@@ -145,7 +145,7 @@ func pendingOperatorPrefix(prefix string) bool {
 	if prefix == "" {
 		return false
 	}
-	return isOperator(prefix[:1])
+	return isOperator(prefix[:1]) || strings.HasPrefix(prefix, "gu") || strings.HasPrefix(prefix, "gU") || strings.HasPrefix(prefix, "g~")
 }
 
 // cursorShapeForOwner gives all text inputs the command/search block shape;
@@ -193,6 +193,15 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 		widget = m.Prompt.Cursor()
 		width, height := overlayFrameSize(m.overlayView())
 		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 8, 3)
+	case m.Overlay == "note-batch" && m.treeBatch.editingPrompt():
+		owner = cursorOwnerPalette
+		widget = m.Prompt.Cursor()
+		width, height := overlayFrameSize(m.overlayView())
+		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 2, 4)
+	case (m.Overlay == "settings" || m.Overlay == "help") && m.dialogCursor != nil:
+		owner = cursorOwnerPalette
+		widget = m.dialogCursor
+		origin = tea.Position{X: m.pointerFrame.overlay.Min.X, Y: m.pointerFrame.overlay.Min.Y}
 	case m.Overlay == "find" && m.noteSearchInput != nil:
 		owner = cursorOwnerFooter
 		widget = m.noteSearchInput.field.Cursor()

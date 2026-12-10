@@ -223,17 +223,17 @@ func TestMarkdownViewPreservesPrintableControlPlaceholder(t *testing.T) {
 }
 
 func TestMarkdownPreviewFitsWrappedSourceRows(t *testing.T) {
-	content := "# " + strings.Repeat("Long **heading** ", 7) + "\nTail"
+	content := strings.Repeat("Long **phrase** ", 7) + "\n\nTail"
 	e := NewEditor("vim", content)
 	e.SetSize(24, 16)
-	if active := ansi.Strip(e.markdownView(markdownStyles{})); !strings.Contains(active, "**heading**") {
-		t.Fatalf("wrapped active heading lost source: %q", active)
+	if active := ansi.Strip(e.markdownView(markdownStyles{})); !strings.Contains(active, "**phrase**") {
+		t.Fatalf("wrapped active paragraph lost source: %q", active)
 	}
-	e.Pos = e.nextLine(0)
+	e.Pos = e.lastLine()
 	e.render()
 	src := ansi.Strip(e.view())
 	got := ansi.Strip(e.markdownView(markdownStyles{}))
-	if strings.Contains(got, "**") || strings.Count(got, "heading") != 7 {
+	if strings.Contains(got, "**") || strings.Count(got, "phrase") != 7 {
 		t.Fatalf("wrapped preview lost text or kept syntax: %q", got)
 	}
 	if strings.Count(src, "\n") != strings.Count(got, "\n") || strings.Index(src, "\nTail") < 0 ||

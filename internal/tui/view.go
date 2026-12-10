@@ -47,7 +47,7 @@ func (m *Model) paneTitleAt(title string, width int, focused bool, background st
 		style = style.Bold(true)
 	}
 	if focused && m.fixedColor() {
-		style = style.Foreground(paneColor(m.palette().Accent, brightness))
+		style = style.Foreground(m.paneColor(m.palette().Accent, brightness, false))
 	}
 	return style.Render(focusLabel(clipText(title, width-2), focused))
 }
@@ -143,6 +143,7 @@ func (m *Model) treeView(height, width int, level float64) string {
 		return "(no notes)"
 	}
 	start, end := m.treeViewport(height)
+	first, last, selecting := m.treeSelectionRange()
 	lines := make([]string, 0, end-start)
 	for i := start; i < end; i++ {
 		r := m.Rows[i]
@@ -150,63 +151,24 @@ func (m *Model) treeView(height, width int, level float64) string {
 		if i == m.Selected {
 			prefix = "› "
 		}
+		if m.Active != nil && r.ID == m.Active.ID {
+			prefix = "● "
+			if i == m.Selected {
+				prefix = "◆ "
+			}
+		}
+		selected := selecting && !r.Root && i >= first && i <= last
+		if selected && !m.colored() {
+			prefix = "* "
+		}
 		line := prefix + termtext.Line(r.Label)
 		line = clipText(line, width)
-		if i == m.Selected {
+		if i == m.Selected || selected {
 			line = m.selectedPaneStyle(level).Width(width).Render(line)
 		}
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
-}
-func helpLines(m *Model) []string {
-	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
-	lines := []string{"General actions"}
-	for _, action := range actionRegistry {
-		for _, key := range action.Keys {
-			if key.Flavor != "" && key.Flavor != m.Flavor {
-				continue
-			}
-			switch key.Scope {
-			case "all", "navigation", "command":
-				mark := "  "
-				if key.Scope == "all" || key.Scope == "navigation" && !entry {
-					mark = "› "
-				}
-				label := keyLabel(key.Keys)
-				if key.Scope == "command" {
-					label = ":" + label
-				}
-				lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, label, action.Label))
-			}
-		}
-	}
-	lines = append(lines, "", "Search and tree")
-	for _, action := range actionRegistry {
-		for _, key := range action.Keys {
-			if key.Scope == "search/command" {
-				lines = append(lines, fmt.Sprintf("› %-18s %s", keyLabel(key.Keys), action.Label))
-			}
-		}
-	}
-	lines = append(lines, "  j/k or arrows       Previous/next result", "  h/l                 Collapse/open a tree row", "  gg/G                First/last result", "  Ctrl+F/B/D/U        Page or half-page", "  Enter               Open selected note", "", "Editor modes")
-	for _, action := range actionRegistry {
-		for _, key := range action.Keys {
-			if key.Scope == "traditional entry" {
-				mark := "  "
-				if m.Flavor == "traditional" && entry && m.Focus == "editor" {
-					mark = "› "
-				}
-				lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, keyLabel(key.Keys), action.Label))
-			}
-		}
-	}
-	lines = append(lines, "  Vim NORMAL          h/j/k/l w/b/e W/B/E 0/^/$ | gg/G Ctrl+F/B/D/U; counts", "  Vim lines           { } paragraphs; + - _ and Enter to a line's first character", "  Vim find            f/F/t/T then a character; ; and , repeat it; gf/gx follow links", "  Vim INSERT          i/a/I/A/o/O; Ctrl+W/U delete word/to indent; Esc to NORMAL", "  Vim edits           x X s S r ~ J D C Y dd/dw/d$ cc/cw/c$ yy/yw p/P u Ctrl+R .", "  Vim indent          >> and << (2 spaces); >} >j >gg and other motions", "  Vim selection       v/V, motion, then y/d/c > < J u/U/~ p r; gv reselects", "  Search              / forward, ? backward, n/N repeat; * and # search the word", "  Ex commands         :42, :$, :e, :s, :noh and :wq; :q! discards edits", "  Traditional ENTRY   Ctrl+A/E line edges; Ctrl+K/U cut/uncut", "  Traditional COMMAND Esc from ENTRY; i/Enter resumes", "  Text entry          ? types ?; Ctrl+V quotes next key; Tab inserts tab", "  Ctrl+C              Cancel prompt/operator or leave entry", "", "Esc closes help · j/k scroll · Ctrl+F/B page")
-	lines = append(lines, "", "Settings")
-	for _, b := range settingsBindings {
-		lines = append(lines, fmt.Sprintf("  %-18s %s", b.Sequence, b.Description))
-	}
-	return lines
 }
 func (m *Model) overlayView() string {
 	width := max(40, min(m.Width-4, 90))
@@ -226,25 +188,7 @@ func (m *Model) overlayView() string {
 			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
 	case "help":
-		lines := helpLines(m)
-		if m.helpTopic != "" {
-			topic := strings.ToLower(m.helpTopic)
-			filtered := make([]string, 0, len(lines))
-			for _, line := range lines {
-				if strings.Contains(strings.ToLower(line), topic) {
-					filtered = append(filtered, line)
-				}
-			}
-			if len(filtered) == 0 {
-				filtered = append(filtered, "No shortcuts match "+termtext.Line(m.helpTopic))
-			}
-			lines = filtered
-		}
-		window := max(5, m.Height-10)
-		m.HelpOffset = min(max(0, m.HelpOffset), max(0, len(lines)-window))
-		end := min(len(lines), m.HelpOffset+window)
-		title = fmt.Sprintf("Keyboard shortcuts (%d-%d/%d)", m.HelpOffset+1, end, len(lines))
-		body = strings.Join(lines[m.HelpOffset:end], "\n") + "\n\nEsc close · j/k scroll · Ctrl+F/B page"
+		return m.shortcutOverlayView()
 	case "warnings":
 		lines := scanWarningLines(m.ScanIssues)
 		window := max(5, m.Height-10)
@@ -268,6 +212,8 @@ func (m *Model) overlayView() string {
 		if m.DialogMessage != "" {
 			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
+	case "note-batch":
+		title, body = m.treeBatchView(inner)
 	case "confirm-tags":
 		title = "Confirm tag changes"
 		body = m.TagPreview
@@ -315,8 +261,16 @@ func (m *Model) searchBar(width int, field string, level float64) string {
 }
 
 func (m *Model) View() tea.View {
-	m.refreshStyles()
 	m.editorFrame = editorProjection{}
+	m.pointerFrame = pointerFrame{}
+	m.dialogCursor = nil
+	m.paletteMouseRows, m.settingsMouseRows = nil, nil
+	if m.terminalTheme.pending {
+		v := tea.NewView("")
+		v.AltScreen = true
+		return v
+	}
+	m.refreshStyles()
 	if m.Width < 80 || m.Height < 16 {
 		v := tea.NewView("Resize terminal to at least 80×16. Your notes remain open.")
 		v.AltScreen = true
@@ -335,8 +289,14 @@ func (m *Model) View() tea.View {
 		m.noteSearchInput.field.SetVirtualCursor(!m.realCursor)
 	}
 	if m.Overlay != "" && m.Overlay != "find" && m.Overlay != "substitute" {
-		v := tea.NewView(m.finishView(m.leaderFrame(lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, m.overlayView()))))
+		overlay := m.overlayView()
+		width, height := overlayFrameSize(overlay)
+		m.pointerFrame.overlay = centeredPointerOverlay(m.Width, m.Height, width, height)
+		v := tea.NewView(m.finishView(m.leaderFrame(lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, overlay))))
 		v.AltScreen = true
+		if m.Config.TUI.Mouse {
+			v.MouseMode = tea.MouseModeCellMotion
+		}
 		if m.realCursor && !m.leaderPopup {
 			v.Cursor = m.frameCursor(m.layout(), nil)
 		}
@@ -346,6 +306,8 @@ func (m *Model) View() tea.View {
 		m.sizeEditor() // The native logo arrived or color was toggled.
 	}
 	l := m.layout()
+	treeFirst, treeLast := m.treeViewport(l.treeHeight())
+	m.pointerFrame = l.pointerFrame(m.searchBarHeight(), treeFirst, treeLast)
 	p := m.palette()
 	appearance := m.paneAppearance()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
@@ -367,14 +329,19 @@ func (m *Model) View() tea.View {
 		}
 		styles := m.markdownStyles()
 		var projectionStyles *markdownStyles
-		if m.markdownFormatting() {
+		if m.markdownFormatting() && m.Editor.Mode != "VISUAL_BLOCK" {
 			content = m.Editor.renderMarkdown(styles, !m.deferMarkdown)
 			projectionStyles = &styles
 		} else {
 			content = m.Editor.view()
 		}
 		m.editorFrame = m.Editor.projectVisibleRows(content, projectionStyles)
-		content = m.searchView(content, m.editorFrame, styles.roles)
+		if m.Editor.Mode == "VISUAL_BLOCK" && m.colored() {
+			selected := m.selectedStyle()
+			content = paintSearchRows(content, m.editorFrame, m.Editor.visualBlockRanges(m.editorFrame), m.Editor.Pos, selected, selected)
+		} else {
+			content = m.searchView(content, m.editorFrame, styles.roles)
+		}
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)
@@ -415,6 +382,9 @@ func (m *Model) View() tea.View {
 	frame := m.leaderFrame(m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas))
 	v := tea.NewView(m.protectTrailingBackground(frame))
 	v.AltScreen = true
+	if m.Config.TUI.Mouse {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	if m.realCursor && !m.leaderPopup && !m.Leader {
 		v.Cursor = m.frameCursor(l, &m.editorFrame)
 	}
@@ -481,6 +451,10 @@ func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, 
 	}
 	m.animatePanes = !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
 	m.realCursor = m.animatePanes
+	m.enableTerminalThemeProbe()
+	if m.terminalTheme.active {
+		defer func() { _, _ = io.WriteString(out, ansi.ResetModeLightDark) }()
+	}
 	m.deferMarkdown = true
 	m.sizeEditor()
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
