@@ -242,6 +242,33 @@ func TestMarkdownPreviewFitsWrappedSourceRows(t *testing.T) {
 	}
 }
 
+func TestMarkdownCursorFallbackStylesSourceAndKeepsWideCursor(t *testing.T) {
+	t.Setenv("TERM", "dumb")
+	m := markdownViewModel(t, "**你** tail\r\n\r\n**other**\r\n")
+	m.Config.Color, m.Config.Theme = "always", "default-dark"
+	m.realCursor = false
+	m.Editor.Pos = 2
+	m.Editor.Area.SetVirtualCursor(true)
+	m.Editor.Area.Focus()
+	m.Editor.render()
+	styles := m.markdownStyles()
+	view := m.Editor.markdownView(styles)
+	row := strings.Split(view, "\n")[0]
+	if got := ansi.Strip(row); !strings.HasPrefix(got, "**你** tail") {
+		t.Fatalf("virtual cursor source row concealed markup: %q", got)
+	}
+	if !strings.Contains(row, styles.roles.colors[roleMarker].Render("**")) {
+		t.Fatalf("virtual cursor source row did not color its markers: %q", row)
+	}
+	cell := ansi.Cut(row, 2, 4)
+	if ansi.Strip(cell) != "你" || !strings.Contains(cell, "\x1b[7;37m你") {
+		t.Fatalf("virtual cursor did not survive on the wide rune: %q", cell)
+	}
+	if strings.Contains(ansi.Strip(view), "**other**") {
+		t.Fatal("inactive row stopped rendering markup in the fallback")
+	}
+}
+
 func TestMarkdownViewAlignsTableAndFallsBackAtNarrowWidths(t *testing.T) {
 	const content = "| Project | Count |\n| ------- | ----: |\n| **Notes** | 2 |\n\nTail"
 	e := NewEditor("vim", content)

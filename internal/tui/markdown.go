@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/pkg/notebook"
@@ -680,8 +681,9 @@ func (m *Model) setMarkdownView(mode string) {
 }
 
 func (m *Model) markdownStyles() markdownStyles {
-	roles := m.markdownRoleCache.roles(m.palette(), m.schemeName(), m.canvasBackground(), m.colored())
-	return markdownStyles{text: roles.colors[roleText], roles: roles, preserveSyntax: !m.colored(), highlighted: m.markdownViewMode() == "highlighted", activeSyntax: m.realCursor, codeHighlighting: m.markdownCodeHighlighting()}
+	colored := m.colored()
+	roles := m.markdownRoleCache.roles(m.palette(), m.schemeName(), m.canvasBackground(), colored)
+	return markdownStyles{text: roles.colors[roleText], roles: roles, preserveSyntax: !colored, highlighted: m.markdownViewMode() == "highlighted", activeSyntax: m.realCursor || colored, codeHighlighting: m.markdownCodeHighlighting()}
 }
 
 func (m *Model) markdownCodeHighlighting() bool {
@@ -777,6 +779,11 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 	}
 	rows := strings.Split(view, "\n")
 	area, width := e.Area, e.Area.Width()
+	var virtual *tea.Cursor
+	if styles.activeSyntax && area.VirtualCursor() && area.Focused() {
+		geometry := area
+		virtual = cursorWidgetCursor(&geometry, true)
+	}
 	blank := styles.text.Render(strings.Repeat(" ", width))
 	for y := 0; y < len(rows); {
 		position := area.PositionAt(0, y)
@@ -791,7 +798,7 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 				if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
 					band = &styles.roles.colors[roleCodeBlock]
 				}
-				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line), band)
+				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line), band, virtual)
 			}
 			y = end
 			continue
@@ -882,7 +889,7 @@ func (p *markdownPreview) highlightedLine(row int) (markdownLine, bool) {
 	return out, true
 }
 
-func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, styled string, band *lipgloss.Style) {
+func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, styled string, band *lipgloss.Style, virtual *tea.Cursor) {
 	plain := []rune(ansi.Strip(styled))
 	for i := range rows {
 		start := area.PositionAt(0, firstY+i)
@@ -891,8 +898,9 @@ func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, sty
 		if next.Row == start.Row {
 			to = min(next.Col, len(plain))
 		}
+		keepCursor := virtual != nil && virtual.Y == firstY+i
 		if from >= to {
-			if band != nil {
+			if band != nil && !keepCursor {
 				rows[i] = band.Render(strings.Repeat(" ", area.Width()))
 			}
 			continue
@@ -903,7 +911,17 @@ func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, sty
 		if band != nil {
 			tail = band.Render(strings.Repeat(" ", max(0, area.Width()-width)))
 		}
-		rows[i] = ansi.Cut(styled, column, column+width) + tail
+		painted := ansi.Cut(styled, column, column+width) + tail
+		if keepCursor {
+			// Keep the textarea's virtual cursor and its entire grapheme.
+			cursorColumn := virtual.X
+			cursorRune := min(max(from, area.Column()), to)
+			_, cursorWidth := ansi.FirstGraphemeCluster(string(plain[cursorRune:to]), ansi.GraphemeWidth)
+			cursorEnd := cursorColumn + max(1, cursorWidth)
+			painted = ansi.Cut(painted, 0, cursorColumn) + ansi.Cut(rows[i], cursorColumn, cursorEnd) +
+				ansi.Cut(painted, cursorEnd, max(cursorEnd, ansi.StringWidth(painted)))
+		}
+		rows[i] = painted
 	}
 }
 
