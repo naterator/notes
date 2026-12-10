@@ -3,12 +3,15 @@
 package tui
 
 import (
+	"math"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/lucasb-eyer/go-colorful"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -368,8 +371,102 @@ func (m *Model) markdownStyles() markdownStyles {
 	p, bg := m.palette(), m.canvasBackground()
 	return markdownStyles{
 		text: m.textStyle(p.Text, bg), accent: m.textStyle(p.Accent, bg),
-		code: m.textStyle(p.Key, bg), muted: m.textStyle(p.Muted, bg),
+		code: m.textStyle(markdownCodeForeground(p.Key, p.Accent, bg), bg), muted: m.textStyle(p.Muted, bg),
 	}
+}
+
+// markdownCodeForeground keeps the code-color workaround local to the
+// Markdown renderer. Palette.Key is also used by the footer and key hints,
+// so filling it in or adjusting it globally would change unrelated parts of
+// the interface. An explicit key color is kept when it meets the contrast
+// gate; otherwise only the Markdown copy is adjusted for the active canvas.
+func markdownCodeForeground(key, accent, canvas string) string {
+	foreground := key
+	if foreground == "" {
+		foreground = accent
+	}
+	return markdownEnsureContrast(foreground, canvas, 4.5)
+}
+
+func markdownParseColor(value string) (colorful.Color, bool) {
+	parsed, err := colorful.Hex(value)
+	return parsed, err == nil
+}
+
+func markdownLuminance(value colorful.Color) float64 {
+	channel := func(c float64) float64 {
+		if c <= 0.04045 {
+			return c / 12.92
+		}
+		return math.Pow((c+0.055)/1.055, 2.4)
+	}
+	return 0.2126*channel(value.R) + 0.7152*channel(value.G) + 0.0722*channel(value.B)
+}
+
+func markdownContrast(a, b colorful.Color) float64 {
+	x, y := markdownLuminance(a), markdownLuminance(b)
+	if x < y {
+		x, y = y, x
+	}
+	return (x + 0.05) / (y + 0.05)
+}
+
+func markdownProfileColor(value colorful.Color, profile colorprofile.Profile) colorful.Color {
+	if profile == colorprofile.TrueColor {
+		return value
+	}
+	converted, ok := colorful.MakeColor(profile.Convert(value))
+	if !ok {
+		return value
+	}
+	return converted
+}
+
+// markdownMinimumContrast includes the two fixed-color profiles that can
+// represent the Notes palettes. A color that is readable in truecolor but
+// collapses below the threshold after xterm-256 quantization is not a useful
+// fallback on a real terminal.
+func markdownMinimumContrast(foreground, canvas colorful.Color) float64 {
+	minimum := markdownContrast(foreground, canvas)
+	minimum = min(minimum, markdownContrast(
+		markdownProfileColor(foreground, colorprofile.ANSI256),
+		markdownProfileColor(canvas, colorprofile.ANSI256),
+	))
+	return minimum
+}
+
+func markdownMix(a, b colorful.Color, amount float64) colorful.Color {
+	return a.BlendRgb(b, amount).Clamped()
+}
+
+// markdownEnsureContrast is deliberately renderer-local. Phase 1 moves this
+// logic into the theme package with the complete Markdown role derivation;
+// phase 0 only needs a readable inline-code fallback for schemes without Key.
+func markdownEnsureContrast(foreground, canvas string, minimum float64) string {
+	fg, fgOK := markdownParseColor(foreground)
+	bg, bgOK := markdownParseColor(canvas)
+	if !fgOK || !bgOK || markdownMinimumContrast(fg, bg) >= minimum {
+		return foreground
+	}
+
+	black, white := colorful.Color{}, colorful.Color{R: 1, G: 1, B: 1}
+	order := [2]colorful.Color{black, white}
+	if markdownLuminance(bg) < 0.5 {
+		order = [2]colorful.Color{white, black}
+	}
+	for _, target := range order {
+		for step := 1; step <= 24; step++ {
+			candidate := markdownMix(fg, target, float64(step)/24)
+			if markdownMinimumContrast(candidate, bg) >= minimum {
+				return candidate.Hex()
+			}
+		}
+	}
+
+	if markdownMinimumContrast(white, bg) >= markdownMinimumContrast(black, bg) {
+		return white.Hex()
+	}
+	return black.Hex()
 }
 
 func (s markdownStyles) render(line markdownLine) string {

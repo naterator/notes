@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/pkg/notebook"
 )
 
@@ -182,6 +184,46 @@ func TestMarkdownStylesApplyToRenderedSpans(t *testing.T) {
 	}
 	if got := ansi.Strip(rendered); got != "Heading" {
 		t.Fatalf("styling changed heading text: %q", got)
+	}
+}
+
+func TestMarkdownCodeForegroundCoversFixedColorProfiles(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Color = "always"
+	for _, scheme := range theme.List() {
+		if scheme.Kind == "terminal" {
+			// terminal-native intentionally stays on its existing terminal-color
+			// path until the complete Markdown role palette lands.
+			continue
+		}
+		m.Config.Theme = scheme.ID
+		p, canvas := m.palette(), m.canvasBackground()
+		code := markdownCodeForeground(p.Key, p.Accent, canvas)
+		if code == "" {
+			t.Fatalf("%s: inline code has no foreground", scheme.ID)
+		}
+		foreground, ok := markdownParseColor(code)
+		if !ok {
+			t.Fatalf("%s: inline code foreground is not fixed-color hex: %q", scheme.ID, code)
+		}
+		background, ok := markdownParseColor(canvas)
+		if !ok {
+			t.Fatalf("%s: editor canvas is not fixed-color hex: %q", scheme.ID, canvas)
+		}
+		for _, profile := range []colorprofile.Profile{colorprofile.TrueColor, colorprofile.ANSI256} {
+			fg := markdownProfileColor(foreground, profile)
+			bg := markdownProfileColor(background, profile)
+			if ratio := markdownContrast(fg, bg); ratio < 4.5 {
+				t.Errorf("%s: inline code contrast in %s profile is %.2f:1 (%s on %s)", scheme.ID, profile, ratio, code, canvas)
+			}
+		}
+		rendered := m.markdownStyles().render(markdownLine{{text: "inline", format: mdCode}})
+		if !strings.Contains(rendered, "\x1b[") {
+			t.Fatalf("%s: inline code has no terminal foreground style: %q", scheme.ID, rendered)
+		}
+		if got := theme.Get(scheme.ID).Key; got != scheme.Palette.Key {
+			t.Fatalf("%s: Markdown rendering changed shared palette Key from %q to %q", scheme.ID, scheme.Palette.Key, got)
+		}
 	}
 }
 
