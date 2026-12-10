@@ -47,3 +47,37 @@ func TestFencedSyntaxUsesOriginalRangesAndFollowsMarkdownView(t *testing.T) {
 		t.Fatal("moving an unchanged fenced block did not reuse cached tokens")
 	}
 }
+
+func TestFencedSyntaxRendersLexerRolesInBothDefaults(t *testing.T) {
+	raw := strings.Join([]string{
+		"# Example", "",
+		"```go", "var sample = 7", "```", "",
+		"```sh", "echo ok", "```", "",
+		"```json", `{"count": 42}`, "```", "",
+		"```yaml", "# named comment", "enabled: true", "```", "",
+	}, "\n")
+	e := NewEditor("vim", raw)
+	e.SetSize(48, 20)
+	m := modelFixture(t, "vim")
+	m.Config.Color = "always"
+	for _, scheme := range []string{"default-dark", "default-light"} {
+		t.Run(scheme, func(t *testing.T) {
+			m.Config.Theme = scheme
+			styles := m.markdownStyles()
+			view := e.markdownView(styles)
+			for _, expected := range []struct {
+				role markdownRole
+				text string
+			}{
+				{roleSyntaxKeyword, "var"},
+				{roleSyntaxBuiltin, "echo"},
+				{roleSyntaxNumber, "42"},
+				{roleSyntaxComment, "# named comment"},
+			} {
+				if !strings.Contains(view, styles.roles.colors[expected.role].Render(expected.text)) {
+					t.Errorf("%q did not render with syntax role %d", expected.text, expected.role)
+				}
+			}
+		})
+	}
+}

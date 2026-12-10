@@ -229,6 +229,76 @@ func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsDisablesFencedCodeHighlighting(t *testing.T) {
+	for _, scheme := range []string{"default-dark", "default-light"} {
+		t.Run(scheme, func(t *testing.T) {
+			m := settingsFixture(t, "vim")
+			m.Config.Theme, m.Config.Color = scheme, "always"
+			initial, err := toml.Marshal(m.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(m.Config.Path, initial, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.open("question.md"); err != nil {
+				t.Fatal(err)
+			}
+			m.focus("editor")
+			m.sizeEditor()
+			m.Editor.replaceText("# Example\n\n```go\nvar sample = \"notes\"\n```\n", 0)
+
+			styles := m.markdownStyles()
+			keyword := styles.roles.colors[roleSyntaxKeyword].Render("var")
+			highlighted := m.Editor.markdownView(styles)
+			if !strings.Contains(highlighted, keyword) {
+				t.Fatal("fixture did not show a highlighted Go keyword")
+			}
+
+			settingsCmd(t, m, m.openSettings(false))
+			settingsSelect(m, "tui.code_highlighting")
+			settingsPress(t, m, tea.KeyEnter, "", 0)
+			if m.Settings.View != "picker" || m.Settings.Key != "tui.code_highlighting" {
+				t.Fatal("could not edit code highlighting in Settings")
+			}
+			settingsSelect(m, "false")
+			settingsPress(t, m, tea.KeyEnter, "", 0)
+			press(m, tea.KeyEsc, "", 0)
+			saved, err := config.Load(m.Config.Path)
+			if err != nil || saved.TUI.CodeHighlighting || m.Config.TUI.CodeHighlighting {
+				t.Fatalf("code highlighting did not turn off on disk and in the editor: %v", err)
+			}
+			plain := m.Editor.markdownView(m.markdownStyles())
+			if strings.Contains(plain, keyword) {
+				t.Fatal("Go keyword retained its syntax style")
+			}
+			if ansi.Strip(plain) != ansi.Strip(highlighted) {
+				t.Fatal("turning code highlighting off changed the text or geometry")
+			}
+		})
+	}
+}
+
+func TestSettingsThemePickerMarksConfiguredDefaultVariants(t *testing.T) {
+	for _, id := range []string{"default", "default-dark", "default-light", "arctic"} {
+		t.Run(id, func(t *testing.T) {
+			m := settingsFixture(t, "vim")
+			if err := os.WriteFile(m.Config.Path, []byte("theme = "+strconv.Quote(id)+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			settingsCmd(t, m, m.openSettings(true))
+			row, ok := m.Settings.selected()
+			if !ok || row.Key != id {
+				t.Fatalf("selected theme = %q, want %q", row.Key, id)
+			}
+			if view := ansi.Strip(m.View().Content); !strings.Contains(view, row.Label+" [CURRENT]") {
+				t.Fatalf("theme picker did not mark %q as current", row.Label)
+			}
+		})
+	}
+}
+
 func TestSettingsValidationConflictsAndMalformedFile(t *testing.T) {
 	m := settingsFixture(t, "vim")
 	settingsCmd(t, m, m.openSettings(false))
