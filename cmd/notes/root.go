@@ -17,6 +17,7 @@ import (
 	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/internal/tui"
+	"github.com/naterator/notes/internal/update"
 	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
 )
@@ -57,6 +58,7 @@ type App struct {
 	ConfigFile, Repo, Theme, Color string
 	NoColor                        bool
 	Root                           *cobra.Command
+	updater                        update.Client
 }
 
 func New(in io.Reader, out, errOut io.Writer) *App {

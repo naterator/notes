@@ -30,6 +30,41 @@ func initTestRepo(t *testing.T, args []string) {
 	}
 }
 
+func TestConfigMutationWarnsAboutEnvironmentOverride(t *testing.T) {
+	t.Setenv("NOTES_THEME", "arctic")
+	path := filepath.Join(t.TempDir(), "config.toml")
+	var out, errOut bytes.Buffer
+	for _, action := range [][]string{{"set", "nord"}, {"unset"}} {
+		out.Reset()
+		errOut.Reset()
+		app := New(strings.NewReader(""), &out, &errOut)
+		args := append([]string{"--config", path, "config", "theme"}, action...)
+		if err := app.Execute(context.Background(), args); err != nil {
+			t.Fatal(err)
+		}
+		if got := errOut.String(); got != "theme remains overridden by NOTES_THEME\n" || out.Len() != 0 {
+			t.Fatalf("config theme %s: stdout %q, stderr %q", action[0], out.String(), got)
+		}
+		if got, err := config.Load(path); err != nil || got.Theme != "arctic" {
+			t.Fatalf("effective theme %q, error %v", got.Theme, err)
+		}
+	}
+}
+
+func TestConfigEditLeavesAbsentFileWithoutWorkingEditor(t *testing.T) {
+	t.Setenv("VISUAL", "")
+	for _, editor := range []string{"", "notes-test-missing-editor"} {
+		path := filepath.Join(t.TempDir(), "settings", "config.toml")
+		t.Setenv("EDITOR", editor)
+		if _, err := run(t, "", "--config", path, "config", "edit"); err == nil {
+			t.Fatalf("accepted unavailable editor %q", editor)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("edit with unavailable editor %q materialized config: %v", editor, err)
+		}
+	}
+}
+
 func TestVersionOutput(t *testing.T) {
 	for _, arg := range []string{"version", "v", "--version", "-v", "-V"} {
 		if out, err := run(t, "", arg); err != nil || out != "notes "+Version+"\n" {

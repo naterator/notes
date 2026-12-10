@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -74,19 +72,9 @@ func (a *App) configCommands() {
 		if e != nil {
 			c = config.Defaults(path)
 		}
-		if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
-			return e
-		}
-		f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
-		if e != nil {
-			return e
-		}
-		f.Close()
-		if e = a.launchEditor(cmd.Context(), c, path); e != nil {
-			return e
-		}
-		_, e = config.Load(path)
-		return e
+		return config.EditFile(cmd.Context(), path, func(draft string) error {
+			return a.launchEditor(cmd.Context(), c, draft)
+		})
 	}})
 	themes := &cobra.Command{Use: "themes", Hidden: true, Short: "List CLI and TUI color themes", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		for _, scheme := range theme.List() {
@@ -152,7 +140,11 @@ func (a *App) setConfigValue(ctx context.Context, key, value string) error {
 	if err := config.ValidateText(path, key, value); err != nil {
 		return UsageError{err}
 	}
-	return config.SetContext(ctx, path, key, value)
+	if err := config.SetContext(ctx, path, key, value); err != nil {
+		return err
+	}
+	a.warnConfigEnvironmentOverride(key)
+	return nil
 }
 
 func (a *App) unsetConfigValue(ctx context.Context, key string) error {
@@ -165,14 +157,18 @@ func (a *App) unsetConfigValue(ctx context.Context, key string) error {
 	if err := config.UnsetContext(ctx, config.SelectedPath(a.ConfigFile), key); err != nil {
 		return err
 	}
-	for _, pair := range [][2]string{{"repo", "NOTES_REPO"}, {"theme", "NOTES_THEME"}, {"color", "NOTES_COLOR"}} {
-		if key == pair[0] {
-			if _, set := os.LookupEnv(pair[1]); set {
-				_, _ = fmt.Fprintf(a.Err, "%s remains overridden by %s\n", key, pair[1])
-			}
+	a.warnConfigEnvironmentOverride(key)
+	return nil
+}
+
+func (a *App) warnConfigEnvironmentOverride(key string) {
+	for _, override := range config.EnvironmentOverrides() {
+		if override.Key == key {
+			name := strings.TrimPrefix(override.Source, "env ")
+			_, _ = fmt.Fprintf(a.Err, "%s remains overridden by %s\n", key, name)
+			return
 		}
 	}
-	return nil
 }
 
 func (a *App) configSettingCommand(setting config.Setting) *cobra.Command {
@@ -334,7 +330,7 @@ func (a *App) miscCommands() {
 		}
 		return tui.Run(cmd.Context(), c, s, start, a.In, a.Out)
 	}})
-	var check, dryRun bool
+	var check, dryRun, jsonOutput bool
 	var releaseVersion string
 	u := &cobra.Command{Use: "update", Short: "Check and install GitHub releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		checkOnly := check || dryRun
@@ -344,26 +340,36 @@ func (a *App) miscCommands() {
 		if cmd.Flags().Changed("version") && !update.ValidVersion(releaseVersion) {
 			return usage("--version must be MAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH")
 		}
-		client := update.Client{}
-		result, release, e := client.Check(cmd.Context(), Version, releaseVersion)
+		result, release, e := a.updater.Check(cmd.Context(), Version, releaseVersion)
 		if e != nil {
 			return e
 		}
-		if _, e = fmt.Fprintf(a.Out, "current: %s\nlatest: %s\navailable: %t\n", termtext.Line(result.Current), termtext.Line(result.Latest), result.Available); e != nil {
+		if !jsonOutput {
+			if _, e = fmt.Fprintf(a.Out, "current: %s\nlatest: %s\navailable: %t\n", termtext.Line(result.Current), termtext.Line(result.Latest), result.Available); e != nil {
+				return e
+			}
+		}
+		installed := !checkOnly && result.Available
+		if installed {
+			if e = a.updater.Install(cmd.Context(), release); e != nil {
+				return e
+			}
+		}
+		if jsonOutput {
+			return json.NewEncoder(a.Out).Encode(struct {
+				update.CheckResult
+				Installed bool `json:"installed"`
+			}{result, installed})
+		}
+		if installed {
+			_, e = fmt.Fprintln(a.Out, "installed", termtext.Line(release.Tag))
 			return e
 		}
-		if checkOnly || !result.Available {
-			return nil
-		}
-
-		if e = client.Install(cmd.Context(), release); e != nil {
-			return e
-		}
-		_, e = fmt.Fprintln(a.Out, "installed", termtext.Line(release.Tag))
-		return e
+		return nil
 	}}
 	u.Flags().BoolVar(&check, "check", false, "check without replacing binary")
 	u.Flags().BoolVar(&dryRun, "dry-run", false, "alias for --check")
+	u.Flags().BoolVar(&jsonOutput, "json", false, "print structured update status")
 	u.Flags().StringVar(&releaseVersion, "version", "", "install one release tag")
 	a.Root.AddCommand(u)
 }

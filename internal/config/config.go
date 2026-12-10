@@ -101,7 +101,11 @@ func SelectedPath(flag string) string {
 func absExpand(s, base string) string {
 	if s == "~" || strings.HasPrefix(s, "~/") {
 		h, _ := os.UserHomeDir()
-		s = filepath.Join(h, strings.TrimPrefix(s, "~/"))
+		if s == "~" && h != "" {
+			s = h
+		} else {
+			s = filepath.Join(h, strings.TrimPrefix(s, "~/"))
+		}
 	}
 	if !filepath.IsAbs(s) {
 		if base == "" {
@@ -514,8 +518,12 @@ func readRaw(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseRawConfig(b)
+}
+
+func parseRawConfig(b []byte) (map[string]any, error) {
 	var m map[string]any
-	if err = toml.Unmarshal(b, &m); err != nil {
+	if err := toml.Unmarshal(b, &m); err != nil {
 		return nil, err
 	}
 	// Older config files can still contain the release source setting.
@@ -560,7 +568,11 @@ func writeRawTarget(target string, m map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+	return writeConfigTarget(target, b)
+}
+
+func writeConfigTarget(target string, b []byte) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(filepath.Dir(target), ".config-*")

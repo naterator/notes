@@ -177,7 +177,10 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 		return Note{}, err
 	}
 	if err := os.Link(filepath.Join(srcParent.Name(), srcName), filepath.Join(dstParent.Name(), dstName)); err != nil {
-		return Note{}, err
+		if errors.Is(err, fs.ErrExist) {
+			return Note{}, fmt.Errorf("destination note %s already exists: %w", dstRel, err)
+		}
+		return Note{}, fmt.Errorf("move %s to %s requires a hard link on the same filesystem: %w", srcRel, dstRel, err)
 	}
 	linkedStat, err := statAt(dstParent, dstName)
 	if err != nil || !sameStat(sourceStat, linkedStat) {

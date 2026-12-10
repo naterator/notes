@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -53,14 +54,29 @@ type Query struct {
 	Limit     int // zero means all
 }
 
+func (q Query) validateSortAndLimit() error {
+	if q.Limit < 0 {
+		return fmt.Errorf("%w: query limit cannot be negative", ErrInvalidInput)
+	}
+	switch q.Sort {
+	case "", "path", "modified", "title", "category":
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid query sort %q", ErrInvalidInput, q.Sort)
+	}
+}
+
 // Query reads the current notebook and filters the resulting snapshot.
 func (s *Store) Query(ctx context.Context, q Query) ([]Note, error) {
+	if err := q.validateSortAndLimit(); err != nil {
+		return nil, err
+	}
 	records, err := s.List(ctx)
 	var scanErr *ScanError
 	if err != nil && !errors.As(err, &scanErr) {
 		return nil, err
 	}
-	filtered, filterErr := FilterNotes(ctx, records, q)
+	filtered, filterErr := filterNotes(ctx, records, q)
 	if filterErr != nil {
 		return nil, filterErr
 	}
@@ -73,6 +89,13 @@ func (s *Store) Query(ctx context.Context, q Query) ([]Note, error) {
 // FilterNotes matches a snapshot without reading from disk. It leaves the
 // input order and records intact. With no sort, results are ordered by ID.
 func FilterNotes(ctx context.Context, notes []Note, f Query) ([]Note, error) {
+	if err := f.validateSortAndLimit(); err != nil {
+		return nil, err
+	}
+	return filterNotes(ctx, notes, f)
+}
+
+func filterNotes(ctx context.Context, notes []Note, f Query) ([]Note, error) {
 	if f.Category != "" {
 		canonical, err := category.Normalize(f.Category)
 		if err != nil {

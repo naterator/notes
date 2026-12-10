@@ -53,6 +53,43 @@ func TestRelativeXDGValuesFallBackToHome(t *testing.T) {
 		t.Fatalf("relative XDG state value was used: %q", got)
 	}
 }
+
+func TestHomePathExpansion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("home", home)
+
+	for _, tc := range []struct{ input, want string }{
+		{"~", home},
+		{"~/notes", filepath.Join(home, "notes")},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			t.Setenv("NOTES_CONFIG", tc.input)
+			if got := SelectedPath(""); got != tc.want {
+				t.Fatalf("NOTES_CONFIG: got %q, want %q", got, tc.want)
+			}
+			if got := SelectedPath(tc.input); got != tc.want {
+				t.Fatalf("--config: got %q, want %q", got, tc.want)
+			}
+
+			path := filepath.Join(t.TempDir(), "config.toml")
+			if err := Set(path, "repo", tc.input); err != nil {
+				t.Fatal(err)
+			}
+			stored, err := Inspect(path, nil)
+			if err != nil || stored.Effective.Repo != tc.want {
+				t.Fatalf("stored repo: got %q, want %q (error: %v)", stored.Effective.Repo, tc.want, err)
+			}
+			t.Setenv("NOTES_REPO", tc.input)
+			effective, err := Load(path)
+			if err != nil || effective.Repo != tc.want {
+				t.Fatalf("NOTES_REPO: got %q, want %q (error: %v)", effective.Repo, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestConfigRoundTripAndReject(t *testing.T) {
 	base := t.TempDir()
 	path := filepath.Join(base, "config.toml")

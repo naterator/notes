@@ -67,6 +67,21 @@ git -C "$repo" remote add origin YOUR_REMOTE_URL
 
 Git sync needs `user.name`, `user.email`, and a reachable `origin` remote. A local Git repository without an origin supports normal editing. You can turn off automatic sync with `notes config git-auto-sync set false`.
 
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `XDG_CONFIG_HOME` | Absolute base directory for the default settings file and notebook. Defaults to `~/.config`. |
+| `NOTES_CONFIG` | Selects the settings file. `--config` takes precedence. |
+| `NOTES_REPO` | Overrides the saved `repo` setting. `--repo` takes precedence. |
+| `NOTES_THEME` | Overrides the saved theme. `--theme` takes precedence. |
+| `NOTES_COLOR` | Overrides the saved color policy with `auto`, `always`, or `never`. `--color` takes precedence, and `--no-color` disables color. |
+| `NO_COLOR`, `TERM` | In `auto` mode, a nonempty `NO_COLOR` value or `TERM=dumb` disables color. |
+| `XDG_STATE_HOME` | Absolute base directory for user-level state. Defaults to `~/.local/state`. Notes stores sync receipts, recovery bundles, and recent selections under its `notes` directory, outside the default notebook. |
+| `VISUAL`, `EDITOR` | External editor command when the saved `editor` list is empty. `VISUAL` is tried first. |
+
+Relative paths in the saved `repo` setting resolve beside the settings file. Relative paths supplied through flags or environment variables resolve from the current directory. Use `notes config render` to inspect the effective settings.
+
 ## Quick start
 
 ```sh
@@ -91,9 +106,11 @@ Use `/` to nest tags. For example, `planning/release` appears under `planning` i
 - An explicit `--path` selects the destination directory even when `--category` is also set. Notes tries that directory’s `.template.md`, then the notebook-root `.template.md`. Both must be regular files inside the notebook. An explicit `--template FILE` takes precedence and can select an external file.
 - `notes show NOTE` prints exact Markdown. `notes edit NOTE` opens the TUI unless you’ve configured an external editor. Use `notes edit NOTE --stdin < revised.md` to replace the entire note with exact Markdown from stdin.
 - `notes list` (`l`, `ls`) shows `base: REPO/` and repository-relative paths without a leading slash in a terminal. Each entry can be used with `notes delete NOTE`. In a pipeline it prints absolute paths. `notes find QUERY` also prints paths. Use `--tag` for exact tags, `--tag-prefix` for a tag and its descendants, or `--untagged`. Both commands also accept `--category`, `--sort`, `--limit`, `--relative`, `--print0`, `--json`, and `--long`. Use `notes find QUERY --note NOTE --matches` to print every matching source line with its line number, including in CRLF files. A match on the filename-derived title alone prints zero lines. `--limit` counts notes. Add `--regex` for a regular expression.
+- `--sort modified` orders notes from oldest to newest. Add `--reverse` for newest first.
 - Category paths use `/` separators. The repository root is `.` and a trailing `/` is ignored, so `--category .` selects root notes and `--category work/` selects `work` and its descendants. Hidden, parent, empty, absolute, and backslash-containing components remain invalid.
 - `notes tags`, `notes tags add NOTE TAG...`, and `notes tags remove NOTE TAG...` manage `#tags` in Markdown. Use slash-separated tags such as `planning/release`; `notes tags --tree --counts` shows the sidebar’s tag counts, including ancestors. `notes tags set NOTE TAG...` replaces the tag set. Pass `--yes` to remove omitted tags. Notes reuses a leading `Tags:` line, including after front matter. It takes the display title from a leading, top-level H1 (ATX or Setext), falling back to the filename. New tag metadata goes just below that heading or at the start of the note body. Removing a tag deletes its token from the managed `Tags:` line. In inline prose it removes the hash and keeps the word. Code, URLs, and escaped hashes are ignored.
 - `notes move NOTE DESTINATION` (`mv`), `notes delete NOTE --yes` (`rm`), and `notes categories` (`cats`) manage files and folders.
+- Moving notes requires hard-link support. The source and destination must be on the same filesystem.
 - `notes journal` prints today's journal path. `notes journal add "Reviewed notes" --section actions --tag work` appends an entry; use `--date YYYY-MM-DD` for another day.
 - `notes sync` (`save`) syncs pending Markdown with `origin`. `notes sync status` reports local branch, dirty notes, and tracking state without network access even when a write is blocked; blockers are shown in human output and as structured `blockers` in `--json`. Unavailable tracking counts and legacy unscoped sync receipts are reported as unknown.
 - Run `notes config` to browse settings or `notes config OPTION` for help on one option. Use `get` to read its effective value, `set VALUE` to save a preference, `unset` to remove it, and `list` to see choices where available. `notes config render` shows all effective settings. `notes config path` and `notes config edit` work with the TOML file. The original `get KEY`, `set KEY VALUE`, and `unset KEY` forms still work in scripts.
@@ -165,7 +182,7 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 - From a source checkout, run `go run ./scripts/theme_preview -all` to see the same Markdown sample in every theme.
 - Open interactive settings with `Ctrl+G c` or `:settings`. Search grouped settings, press Enter to edit/save one value, and use `Ctrl+R` to remove its saved preference. Esc cancels an edit or closes settings; `Ctrl+G h` shows help.
 - `:themes` previews each theme as you browse. Press Enter to save it or Esc to go back to the theme you started with. Settings shows the saved values and where the active values come from, including environment variables and flags.
-- Repository changes apply on the next launch and do not move notes. Editor keys, colors, and future autosave/sync settings can change during the session; selecting editor mode `ask` restores the prompt on the next launch. Config edits use the same validation and TOML rewriting as `notes config OPTION set VALUE`, including its comment/formatting behavior.
+- Repository changes apply on the next launch and do not move notes. Editor keys, colors, and future autosave/sync settings can change during the session; selecting editor mode `ask` restores the prompt on the next launch. Changing an individual setting from the CLI or TUI rewrites the TOML. Use `notes config edit` to edit a draft of the full file and preserve its formatting. If the draft is invalid or the config changes while the editor is open, Notes keeps the original and reports where it saved the draft.
 - Use `notes config render` for effective settings. Explicit flags override supported environment variables, which override TOML and defaults. `--theme`, `--color auto|always|never`, and `--no-color` control colors.
 - Notes checks whether sync is due after CLI writes and when leaving the TUI with saved edits. On a clean launch the TUI waits one `git.max_interval` before its first check. A recent per-notebook sync receipt defers the next remote poll. With no origin configured, Notes saves locally. While the TUI is open, it periodically checks for a newly added origin. Manual sync runs immediately. If you want sync to run at a set time while Notes is closed, schedule `notes sync` with your OS if needed.
 - Sync fetches the current branch’s configured remote branch from `origin`, commits pending Markdown, merges the fetched commit and pushes the verified revision. It records the successfully pushed commit separately for each notebook. A slow fetch or push leaves the notebook available for editing. Changes saved after the sync snapshot stay pending for the next run. If a merge conflicts, your local note commit is preserved. Resolve the conflict with Git and retry `notes sync`.
@@ -176,11 +193,24 @@ notes find 'thought' --print0 | xargs -0 -n 1 cat
 
 `notes update --check` (or `--dry-run`) checks [naterator/notes releases](https://github.com/naterator/notes/releases) without changing the binary. `notes update` installs a newer release. A development build needs `--version X.Y.Z` (or `vX.Y.Z`) to install a specific release.
 
+Use `notes update --json` for a single result with the current version, release tag and URL, availability, and whether the binary was installed. Add `--check` to report availability without installing.
+
 Before replacing the binary, Notes checks the downloaded asset’s SHA-256 and verifies GitHub’s signed release attestation against the repository, tag, and asset. Older releases without an attestation can still be downloaded manually. Use the same account or permissions you used to install Notes.
+
+For a manual download from an immutable release, use GitHub CLI to verify the release and the exact file you downloaded. Set `tag` to the release tag and `asset` to your local path, including the archive extension if you downloaded an archive.
+
+```sh
+tag=1.3.0
+asset=./notes-darwin-arm64.gz
+gh release verify "$tag" --repo naterator/notes
+gh release verify-asset "$tag" "$asset" --repo naterator/notes
+```
 
 ## Build and release checks
 
-Run `make ci` for the local checks. Run `bash scripts/build.sh` to build and package the release targets into `dist/`.
+Run `make ci` for the native checks, or run `make fmt-check`, `make vet`, `make test-race`, and `make smoke` individually. Use `make fmt` to format Go files. The smoke test uses Python 3, a pseudoterminal on Unix, and disposable notebooks and Git remotes. The test suite uses loopback HTTP fixtures for updater tests. [CI jobs](.github/workflows/ci.yml) · [Native smoke harness](scripts/smoke_native.py)
+
+Run `bash scripts/build.sh` to build and package the release targets into `dist/`.
 
 Tag the commit that passed CI on `main` with a signed, annotated version tag. The draft workflow builds and checks the assets before attaching them to a GitHub release draft. Enable release immutability so GitHub signs the release and its assets. Publish the draft with Latest disabled, then mark it Latest once the published verification passes. [Draft workflow](.github/workflows/release.yml) · [Published verification](.github/workflows/release-verify.yml) · [GitHub’s release immutability settings](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/establish-provenance-and-integrity/prevent-release-changes)
 

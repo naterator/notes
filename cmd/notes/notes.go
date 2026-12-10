@@ -102,7 +102,7 @@ func addQueryFlags(cmd *cobra.Command, f *queryFlags, find bool) {
 	cmd.Flags().StringVar(&f.TagPrefix, "tag-prefix", "", "require a tag or any descendant of it")
 	cmd.Flags().BoolVar(&f.Untagged, "untagged", false, "show only notes without tags")
 	cmd.Flags().StringVar(&f.Category, "category", "", "category and descendants")
-	cmd.Flags().StringVar(&f.Sort, "sort", "path", "path, modified, title, or category")
+	cmd.Flags().StringVar(&f.Sort, "sort", "path", "path, modified (oldest first), title, or category")
 	cmd.Flags().BoolVar(&f.Reverse, "reverse", false, "reverse sort")
 	cmd.Flags().IntVar(&f.Limit, "limit", 0, "maximum notes (0 means all)")
 	cmd.Flags().BoolVar(&f.Relative, "relative", false, "print repository-relative paths")

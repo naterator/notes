@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCheckAndVerifiedReplacement(t *testing.T) {
@@ -244,6 +245,91 @@ func TestBinaryDownloadIsBoundedOnDisk(t *testing.T) {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() > maxDownload+1 {
 		t.Fatalf("download exceeded size bound: %v, %v", info, err)
+	}
+}
+
+func TestInstallCancellationDuringSlowDownloadPreservesExecutableAndCleansStaging(t *testing.T) {
+	targetDir := t.TempDir()
+	target := filepath.Join(targetDir, "notes")
+	original := []byte("original executable\x00\n")
+	if err := os.WriteFile(target, original, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	bodyStopped := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/binary" {
+			http.NotFound(w, r)
+			return
+		}
+		close(started)
+		_, _ = w.Write([]byte("partial download"))
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-r.Context().Done()
+		close(bodyStopped)
+	}))
+	defer server.Close()
+
+	client := Client{
+		HTTP:       server.Client(),
+		Executable: target,
+		OS:         "darwin",
+		Arch:       "arm64",
+		VerifyAsset: func(context.Context, Release, Asset, string) error {
+			return nil
+		},
+	}
+	release := Release{
+		Tag: "v1.3.1",
+		Assets: []Asset{{
+			Name:   "notes-darwin-arm64",
+			URL:    server.URL + "/binary",
+			Digest: "sha256:" + strings.Repeat("0", 64),
+		}},
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	installErr := make(chan error, 1)
+	go func() {
+		installErr <- client.Install(ctx, release)
+	}()
+	select {
+	case <-started:
+		cancel()
+	case <-time.After(5 * time.Second):
+		t.Fatal("download did not start")
+	}
+
+	var err error
+	select {
+	case err = <-installErr:
+	case <-time.After(5 * time.Second):
+		t.Fatal("canceled download did not return")
+	}
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Install error = %v, want context cancellation", err)
+	}
+	select {
+	case <-bodyStopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("slow download handler did not observe cancellation")
+	}
+
+	kept, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(kept, original) {
+		t.Fatalf("canceled update changed installed executable: %q, want %q", kept, original)
+	}
+	for _, entry := range mustReadDir(t, targetDir) {
+		if strings.HasPrefix(entry.Name(), ".notes-update-") {
+			t.Fatalf("download staging directory was not removed: %s", entry.Name())
+		}
 	}
 }
 
