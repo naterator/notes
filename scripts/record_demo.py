@@ -24,6 +24,9 @@ import time
 from pathlib import Path
 
 
+ROWS, COLUMNS = 32, 112
+
+
 class Recording:
     def __init__(self, binary: Path, base: Path):
         self.events = []
@@ -32,7 +35,7 @@ class Recording:
         self.started = time.monotonic()
         self.timestamp = int(time.time())
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 96, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLUMNS, 0, 0))
         (base / "bin").mkdir()
         (base / "bin" / "notes").symlink_to(binary)
         config = base / "config.toml"
@@ -133,26 +136,35 @@ class Recording:
         self.key(b"\r", slug + ".md")
         self.hold(0.6)
 
-    def append(self, text):
-        self.key(b"G")
-        self.key(b"o", "INSERT")
+    def append(self, text, ready=False):
+        if not ready:
+            self.key(b"G")
+            self.key(b"o", "INSERT")
         self.type(text, 0.04)
         self.key(b"\x1b", "NORMAL")
         self.key(b"\x07")
         self.key(b"s", "Saved ")
         self.hold(1.7)
 
+    def ex(self, command, expected):
+        self.key(b":", "Command palette")
+        self.type(command, 0.06)
+        self.key(b"\r", expected)
+
     def markdown_preview(self):
-        """Show source-preserving Markdown formatting, then return to source."""
-        self.mark("Preview Markdown formatting")
-        self.key(b":", "Find a command")
-        self.type("markdown", 0.06)
-        self.key(b"\r", "Showing Markdown source")
-        self.hold(1.2)
-        self.key(b":", "Find a command")
-        self.type("markdown", 0.06)
-        self.key(b"\r", "Markdown formatting enabled")
-        self.hold(1.2)
+        self.key(b"ggj")
+        self.mark("Highlighted Markdown source")
+        for mode in ("highlighted", "source", "rendered"):
+            self.ex("markdown", "Markdown view: " + mode)
+            self.hold(0.9)
+        self.mark("Light Markdown palette")
+        self.ex("colorscheme default-light", "Color scheme: default-light")
+        self.hold(1.5)
+        self.mark("Light palette screenshot")
+        self.mark("Dark Markdown palette")
+        self.ex("colorscheme default-dark", "Color scheme: default-dark")
+        self.hold(1.5)
+        self.mark("Dark palette screenshot")
 
     def close(self):
         if self.proc.poll() is None:
@@ -162,7 +174,7 @@ class Recording:
 
     def save(self, path, version):
         header = {
-            "version": 2, "width": 96, "height": 28,
+            "version": 2, "width": COLUMNS, "height": ROWS,
             "timestamp": self.timestamp, "title": f"Notes {version} TUI walkthrough",
             "env": {"TERM": "xterm-256color", "SHELL": "/bin/bash"},
         }
@@ -191,10 +203,16 @@ def main():
             session.hold(1)
             session.mark("Create and tag notes")
             session.new_note("Weekend plans", "trip/plan ideas")
-            session.append("# Weekend plans\n\n- **Pick a trail**\n- [ ] Pack lunch\n\n[Trail map](https://example.test/map)")
+            session.append(
+                "## Route\n\n- **Pick a trail**\n- [ ] Pack lunch\n\n"
+                "[Trail map](https://example.test/map)\n\n"
+                "Remember the `weather` check.\n\n"
+                "```go\nfmt.Println(\"Trail ready\")\n```",
+                ready=True,
+            )
             session.markdown_preview()
             session.new_note("Gear checklist", "trip/gear")
-            session.append("- Water bottle\n- Lightweight jacket")
+            session.append("- Water bottle\n- Lightweight jacket", ready=True)
             session.mark("Search and edit")
             session.key(b"\x07")
             session.key(b"a")
@@ -203,14 +221,12 @@ def main():
             session.key(b"\r", "weekend-plans.md")
             session.append("- Invite a friend")
             session.mark("Open the daily journal")
-            session.key(b":", "Find a command")
-            session.type("journal")
-            session.key(b"\r", "Activities")
+            session.ex("journal", "Activities")
             session.hold(1)
             session.append("- Trail map is ready")
             session.mark("Restore the tag tree")
             session.key(b"\x07")
-            session.key(b"b", "Tree NAVIGATION")
+            session.key(b"b", "TREE")
             session.key(b"G")
             session.key(b"k")
             session.key(b"k")
