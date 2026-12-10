@@ -115,19 +115,20 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	}
 	press(m, tea.KeyEsc, "", 0)
 	press(m, tea.KeyTab, "", 0)
-	if m.Focus != "tree" {
-		t.Fatal(m.Focus)
-	}
-	if !strings.Contains(m.View().Content, "{Tags / notes}") {
-		t.Fatal("Tab did not move the visible marker to the tree")
-	}
-	press(m, tea.KeyTab, "", 0)
 	if m.Focus != "editor" {
 		t.Fatal(m.Focus)
 	}
 	if !strings.Contains(m.View().Content, "{Note editor}") {
 		t.Fatal("Tab did not move the visible marker to the editor")
 	}
+	press(m, tea.KeyTab, "", 0)
+	if m.Focus != "tree" {
+		t.Fatal(m.Focus)
+	}
+	if !strings.Contains(m.View().Content, "{Tags / notes}") {
+		t.Fatal("Tab did not move the visible marker to the tree")
+	}
+	m.focus("editor")
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
 	}
@@ -138,8 +139,8 @@ func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	}
 	press(m, tea.KeyEsc, "", 0)
 	press(m, tea.KeyTab, "", 0)
-	if m.Focus != "editor" {
-		t.Fatalf("Tab in Vim Normal changed pane: %s", m.Focus)
+	if m.Focus != "tree" {
+		t.Fatalf("Tab in Vim Normal did not move to tree: %s", m.Focus)
 	}
 	press(m, 'w', "", tea.ModCtrl)
 	press(m, 'w', "w", 0)
@@ -1006,6 +1007,8 @@ func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
 	m.focus("editor")
 	m.Editor.insert("freshword ")
 	m.Dirty = true
+	press(m, 'w', "", tea.ModCtrl)
+	press(m, 'w', "w", 0)
 	press(m, 'w', "", tea.ModCtrl)
 	press(m, 'w', "w", 0)
 	if m.Focus != "search" || m.Dirty {

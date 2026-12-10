@@ -388,7 +388,7 @@ func shortcutHelpReferenceSections() []shortcutHelpSection {
 			row([]string{"%", "ge", "gE"}, "match bracket or go to previous word end"),
 			row([]string{"{", "}", "+", "-", "_", "enter"}, "paragraph and line starts"),
 			row([]string{"ma", "'a", "`a"}, "set or jump to mark a"),
-			row([]string{"ctrl+o", "tab"}, "older or newer jump"),
+			row([]string{"ctrl+o", "ctrl+i"}, "older or newer jump"),
 			row([]string{"g;", "g,", "gi"}, "change list and last insert"),
 			row([]string{"qa", "q", "@a", "@@"}, "record, stop, or play a macro"),
 		}},
@@ -431,7 +431,7 @@ func shortcutHelpDifferences() shortcutHelpSection {
 	rows := []shortcutHelpRow{
 		{Keys: keyLabel("ctrl+g"), Label: "Leader in every mode", Description: "Vim uses Ctrl+G for position and undo commands; Notes keeps one leader key everywhere", Available: true},
 		{Keys: keyLabel("ctrl+s"), Label: "Save", Description: "Vim leaves this key unused or reserves it for LSP signature help", Available: true},
-		{Keys: helpKeyAlternatives("tab", "shift+tab"), Label: "Pane shortcuts outside the editor", Description: "Vim Normal uses Tab to jump forward. Use Ctrl+W w to change panes.", Available: true},
+		{Keys: helpKeyAlternatives("tab", "shift+tab"), Label: "Pane focus", Description: "Move between search, the note editor and the Tags / notes pane.", Available: true},
 		{Keys: helpKeyAlternatives(":new", ":tags", ":find"), Label: "Notes actions", Description: "These commands are useful Notes actions instead of Vim's new window, tag stack and error", Available: true},
 	}
 	return shortcutHelpSection{Title: "Differences from Vim", Rows: rows}

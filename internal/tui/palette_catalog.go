@@ -61,11 +61,7 @@ func (m *Model) paletteCommands() []commandItem {
 			commandItem{label: "Insert a tab", keys: "tab", keyHint: "Tab", group: paletteEntry},
 			commandItem{label: "Return to command mode", keys: "esc", keyHint: "Esc / Ctrl+C", group: paletteEntry})
 	} else {
-		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
-			items = append(items, commandItem{label: "Jump forward", keys: "tab", keyHint: "Tab", group: paletteMovement})
-		} else {
-			items = append(items, commandItem{label: "Focus next pane", keys: "tab", keyHint: "Tab", group: paletteNavigate})
-		}
+		items = append(items, commandItem{label: "Focus next pane", keys: "tab", keyHint: "Tab", group: paletteNavigate})
 		items = append(items, commandItem{label: "Focus previous pane", keys: "shift+tab", keyHint: "Shift+Tab", group: paletteNavigate})
 	}
 	if insert || searchInput {

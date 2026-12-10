@@ -49,7 +49,7 @@ func TestActionRegistryIsConsistent(t *testing.T) {
 
 func TestRegistryPreservesVimKeysByMode(t *testing.T) {
 	used := map[ActionContext]string{
-		ContextNormal: "ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+h ctrl+i ctrl+j ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+t ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z tab space backspace enter esc left right up down",
+		ContextNormal: "ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+h ctrl+i ctrl+j ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+t ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z space backspace enter esc left right up down",
 		ContextInsert: "ctrl+a ctrl+c ctrl+d ctrl+e ctrl+h ctrl+i ctrl+j ctrl+k ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+t ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z tab space backspace enter esc left right up down",
 		ContextVisual: "ctrl+a ctrl+b ctrl+c ctrl+d ctrl+e ctrl+f ctrl+h ctrl+j ctrl+k ctrl+l ctrl+m ctrl+n ctrl+o ctrl+p ctrl+q ctrl+r ctrl+u ctrl+v ctrl+w ctrl+x ctrl+y ctrl+z space backspace enter esc left right up down",
 	}
@@ -86,6 +86,8 @@ func TestActionRegistryPrecedenceAndContexts(t *testing.T) {
 		{sequence: "ctrl+g h", id: ActionHelpID, context: ContextNormal, flavor: FlavorVim},
 		{sequence: "ctrl+g a", id: ActionSearchID, context: ContextTree, flavor: FlavorVim},
 		{sequence: "ctrl+g 1", id: ActionSearchID, context: ContextNormal, flavor: FlavorVim},
+		{sequence: "tab", id: ActionNextFocusID, context: ContextNormal, flavor: FlavorVim},
+		{sequence: "shift+tab", id: ActionPrevFocusID, context: ContextNormal, flavor: FlavorVim},
 		{sequence: "ctrl+o", id: ActionSaveID, context: ContextEntry, flavor: FlavorTraditional},
 		{sequence: "wq", id: ActionSaveQuitID, context: ContextCommand, flavor: FlavorVim},
 		{command: ":e", id: "", context: ContextNormal}, // Ex owns :e; it is not a Notes alias.

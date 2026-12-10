@@ -23,7 +23,7 @@ func TestSingleLineChromeWithAndWithoutColor(t *testing.T) {
 			m.Message = "failed\nagain\x1b[31m"
 			v := m.View().Content
 			plain := ansi.Strip(v)
-			for _, want := range []string{"Heading␊part␉end", "id␍␦.md", "failed␊again␛[31m", "Tab tree"} {
+			for _, want := range []string{"Heading␊part␉end", "id␍␦.md", "failed␊again␛[31m", "Tab editor"} {
 				if !strings.Contains(plain, want) {
 					t.Fatalf("missing %q in view:\n%s", want, plain)
 				}

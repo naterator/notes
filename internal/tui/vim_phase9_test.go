@@ -63,9 +63,21 @@ func TestVimMarksJumpsAndMacrosThroughModel(t *testing.T) {
 	if m.Editor.Pos != 3 {
 		t.Fatalf("Ctrl+O reached %d, want 3", m.Editor.Pos)
 	}
-	press(m, tea.KeyTab, "", 0)
+	press(m, 'i', "", tea.ModCtrl)
 	if m.Editor.Pos != 14 || m.Focus != "editor" {
-		t.Fatalf("Tab reached %s/%d, want editor/14", m.Focus, m.Editor.Pos)
+		t.Fatalf("Ctrl+I reached %s/%d, want editor/14", m.Focus, m.Editor.Pos)
+	}
+	press(m, 'o', "", tea.ModCtrl)
+	if m.Editor.Pos != 3 {
+		t.Fatalf("second Ctrl+O reached %d, want 3", m.Editor.Pos)
+	}
+	press(m, tea.KeyTab, "", 0)
+	if m.Focus != "tree" || m.Editor.Pos != 3 {
+		t.Fatalf("Tab reached %s/%d, want tree/3", m.Focus, m.Editor.Pos)
+	}
+	press(m, tea.KeyTab, "", tea.ModShift)
+	if m.Focus != "editor" || m.Editor.Pos != 3 {
+		t.Fatalf("Shift+Tab reached %s/%d, want editor/3", m.Focus, m.Editor.Pos)
 	}
 	keys("'a")
 	if m.Editor.Pos != 2 {

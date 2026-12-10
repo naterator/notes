@@ -216,6 +216,7 @@ func editorMotionPaletteCommands() []commandItem {
 		paletteEditorItem("Page up", "ctrl+b", "Ctrl+B", paletteMovement),
 		paletteEditorItem("Half page down", "ctrl+d", "Ctrl+D", paletteMovement),
 		paletteEditorItem("Half page up", "ctrl+u", "Ctrl+U", paletteMovement),
+		paletteEditorItem("Jump to the newer location", "ctrl+i", "Ctrl+I", paletteMovement),
 		paletteEditorItem("Move to first line", "g g", "gg", paletteMovement),
 		paletteEditorItem("Move to last line", "G", "G", paletteMovement),
 		paletteEditorItem("Start a g command", "g", "g …", paletteMovement),

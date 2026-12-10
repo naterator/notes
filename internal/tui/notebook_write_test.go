@@ -215,8 +215,7 @@ func TestSaveFirstActionsWaitForLock(t *testing.T) {
 		{"sync", func(m *Model) tea.Cmd { return m.action("sync") }, func(m *Model) bool { return m.SyncRunning && m.SyncGeneration == 1 }},
 		{"search shortcut", func(m *Model) tea.Cmd { return m.action("search") }, func(m *Model) bool { return m.Focus == "search" && m.SearchMode == "INPUT" }},
 		{"next pane", func(m *Model) tea.Cmd {
-			_, _ = m.update(tea.KeyPressMsg{Code: 'w', Mod: tea.ModCtrl})
-			_, cmd := m.update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+			_, cmd := m.update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 			return cmd
 		}, func(m *Model) bool { return m.Focus == "search" }},
 	} {

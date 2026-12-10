@@ -928,7 +928,11 @@ func (m *Model) focus(area string) {
 	}
 }
 func (m *Model) cycle(back bool) tea.Cmd {
-	order := []string{"search", "tree", "editor"}
+	// Follow the visual reading order across the main panes. Search is the
+	// top pane, the editor is the center pane, and the tree is the right pane.
+	// Keeping this order shared by Tab and Ctrl+W w makes both navigation paths
+	// land on the same component.
+	order := []string{"search", "editor", "tree"}
 	n := 0
 	for i, v := range order {
 		if v == m.Focus {
@@ -942,10 +946,7 @@ func (m *Model) cycle(back bool) tea.Cmd {
 	}
 	target := order[n]
 	if target == "search" {
-		return m.afterSave("focus search", func() tea.Cmd {
-			m.focus(target)
-			return nil
-		})
+		return m.action("search")
 	}
 	m.focus(target)
 	return nil

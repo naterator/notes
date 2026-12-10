@@ -149,7 +149,7 @@ func allActionSpecs() []actionSpec {
 			{Keys: "ctrl+g ?", Contexts: all, Scope: "all", Priority: 0},
 		}, commands: []string{"help"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
 		{id: ActionNextFocusID, legacy: "next-focus", label: "Next pane", description: "Move focus to the next pane", group: "Go to", keys: []ActionBinding{
-			{Keys: "tab", Contexts: (navigation &^ ContextNormal) | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
+			{Keys: "tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
 		}, footer: footer(ContextTree, ContextSearchNavigation, ContextNormal), available: actionAlways},
 		{id: ActionPrevFocusID, legacy: "previous-focus", label: "Previous pane", description: "Move focus to the previous pane", group: "Go to", keys: []ActionBinding{
 			{Keys: "shift+tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},

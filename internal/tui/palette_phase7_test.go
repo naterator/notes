@@ -90,7 +90,7 @@ func TestPalettePrefixParserUsesUnicodeRunes(t *testing.T) {
 	}
 }
 
-func TestPaletteCatalogUsesVimNormalTabJump(t *testing.T) {
+func TestPaletteCatalogUsesVimNormalTabForPaneFocus(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
@@ -102,14 +102,25 @@ func TestPaletteCatalogUsesVimNormalTabJump(t *testing.T) {
 			continue
 		}
 		if item.label == "Focus next pane" {
-			t.Fatal("Vim NORMAL palette still advertises Tab as pane focus")
-		}
-		if item.label == "Jump forward" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatal("Vim NORMAL palette omitted the Tab jump")
+		t.Fatal("Vim NORMAL palette omitted pane focus for Tab")
+	}
+	start := m.Editor.jumpPosition()
+	destination := start
+	destination.Offset++
+	destination.Column++
+	m.Editor.jumps.RecordJumpTransition(start, destination)
+	if _, ok := m.Editor.jumps.PreviousJump(); !ok {
+		t.Fatal("jump fixture did not expose an older location")
+	}
+	m.Editor.Pos = start.Offset
+	m.openCommandPalette(">newer")
+	press(m, tea.KeyEnter, "", 0)
+	if m.Editor.Pos != destination.Offset || m.Focus != "editor" {
+		t.Fatalf("palette Ctrl+I reached %s/%d, want editor/%d", m.Focus, m.Editor.Pos, destination.Offset)
 	}
 }
 

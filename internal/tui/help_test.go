@@ -190,7 +190,7 @@ func TestShortcutHelpFormatsKeysAliasesAndDifferences(t *testing.T) {
 	if !strings.Contains(text, "Leader in every mode") {
 		t.Fatalf("Differences from Vim rows missing: %q", text)
 	}
-	for _, keys := range []string{"Ctrl+N / Ctrl+P", "qa / q / @a / @@", "Ctrl+O / Tab", `\zs / \ze`, "/plan/e"} {
+	for _, keys := range []string{"Ctrl+N / Ctrl+P", "qa / q / @a / @@", "Ctrl+O / Ctrl+I", `\zs / \ze`, "/plan/e"} {
 		if !strings.Contains(text, keys) {
 			t.Errorf("Vim reference is missing %s", keys)
 		}

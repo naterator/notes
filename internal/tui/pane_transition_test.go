@@ -106,6 +106,7 @@ func TestPaneTransitionUpdatesEditorAndIgnoresFramesFromBeforeResize(t *testing.
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}
+	m.focus("editor")
 	m.Rows[0].Label = strings.Repeat("界", 20)
 	m.animatePanes = true
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
@@ -128,7 +129,7 @@ func TestPaneTransitionUpdatesEditorAndIgnoresFramesFromBeforeResize(t *testing.
 		t.Fatalf("editor still uses %d columns during slide, want %d", m.Editor.Area.Width(), width)
 	}
 
-	press(m, tea.KeyTab, "", 0)
+	press(m, tea.KeyTab, "", tea.ModShift)
 	if m.paneTransition.from != visible {
 		t.Fatal("rapid focus change jumped away from the rendered frame")
 	}

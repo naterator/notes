@@ -466,28 +466,23 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if key == "tab" || key == "shift+tab" {
-		if key == "tab" && m.Focus == "editor" && m.Editor != nil && m.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
-			m.Editor.handleJumpKey(key)
-			return m, nil
-		}
-		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
-			if key == "tab" {
-				if m.Editor.Paste("\t") {
-					m.Dirty = true
-					m.LastEdit = time.Now()
-				}
-			} else {
-				m.Message = "Esc, then Shift+Tab to move focus"
+	if (key == "tab" || key == "shift+tab") && m.Focus == "editor" && m.Editor != nil &&
+		(m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
+		if key == "tab" {
+			if m.Editor.Paste("\t") {
+				m.Dirty = true
+				m.LastEdit = time.Now()
 			}
-			return m, nil
+		} else {
+			m.Message = "Esc, then Shift+Tab to move focus"
 		}
+		return m, nil
 	}
 	if !entry && !replacing && key == ":" {
 		m.openCommandPalette(":")
 		return m, nil
 	}
-	if !replacing || strings.HasPrefix(key, "ctrl+") {
+	if !replacing || key == "tab" || key == "shift+tab" || strings.HasPrefix(key, "ctrl+") {
 		if action, ok := ActionForSequence(key, m.actionContext(), m.Flavor); ok && action.Available(m) {
 			return m, action.Run(m)
 		}

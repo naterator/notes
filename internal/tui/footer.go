@@ -72,9 +72,9 @@ func (m *Model) footerHints() []footerHint {
 			leaderActionHint(leader, ActionTagsID, "tags"), {"/", "search"}, {"?", "help"},
 		}
 	case ContextSearchInput:
-		return []footerHint{{"enter", "open"}, {"↑↓", "results"}, {"esc", "navigate"}, actionHint(ActionNextFocusID, "", "tree")}
+		return []footerHint{{"enter", "open"}, {"↑↓", "results"}, {"esc", "navigate"}, actionHint(ActionNextFocusID, "", "editor")}
 	case ContextSearchNavigation:
-		return []footerHint{{"j/k", "results"}, {"enter", "open"}, {"i", "edit query"}, actionHint(ActionNextFocusID, "", "tree")}
+		return []footerHint{{"j/k", "results"}, {"enter", "open"}, {"i", "edit query"}, actionHint(ActionNextFocusID, "", "editor")}
 	default:
 		return nil
 	}
