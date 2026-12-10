@@ -70,7 +70,6 @@ func (m *Model) paletteContentItems() []commandItem {
 			completion: note.ID,
 			group:      paletteNotes,
 			order:      order,
-			detail:     fmt.Sprintf("Open %s · Enter open · Ctrl+T show in tree", note.ID),
 			recent:     1,
 		}
 		if recent, ok := recentIndex[note.ID]; ok {
@@ -99,12 +98,18 @@ func (m *Model) paletteContentItems() []commandItem {
 			group:      paletteNotebook,
 			order:      order,
 			section:    "Tags",
-			detail:     fmt.Sprintf("Filter the tree to #%s · Enter filter", tag),
 			recent:     1,
 		})
 	}
-	if m.Active != nil {
-		items = append(items, paletteHeadingItems(*m.Active)...)
+	prefix, _ := palettePrefix(strings.TrimSpace(m.CommandPrompt.Value()))
+	if prefix == '@' && m.Active != nil {
+		note := *m.Active
+		if m.Editor != nil {
+			// The outline follows the live buffer, including unsaved headings,
+			// rather than the last disk snapshot.
+			note.Content = []byte(m.Editor.Value())
+		}
+		items = append(items, paletteHeadingItems(note)...)
 	}
 	return items
 }
@@ -189,7 +194,6 @@ func paletteHeadingItems(note notebook.Note) []commandItem {
 			group:      paletteNotes,
 			line:       i + 1,
 			section:    "Headings",
-			detail:     fmt.Sprintf("Jump to %s · Enter jump", note.ID),
 			recent:     1,
 			searchText: title,
 		})

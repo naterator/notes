@@ -24,6 +24,7 @@ type commandItem struct {
 	secondary, detail, tag, searchText, section           string
 	matchPositions                                        []int
 	matchScore, recent, order, suggested                  int
+	remembered                                            bool
 }
 
 func (item commandItem) vimHint() string {
@@ -83,6 +84,7 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 		prefix = 0
 	}
 	remembered := ""
+	queryRunes := foldedRunes(query)
 	if query != "" {
 		if store := m.paletteRecents(); store != nil {
 			remembered, _ = store.RememberedPick(raw)
@@ -99,9 +101,10 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 			matches = append(matches, item)
 			continue
 		}
-		if matched, ok := matchPaletteItem(item, query, explicitVim || prefix == 0); ok {
+		if matched, ok := matchPaletteItemFast(item, query, queryRunes, explicitVim || prefix == 0); ok {
 			item = matched
 			if remembered != "" && remembered == paletteItemKey(item) {
+				item.remembered = true
 				item.recent = 0
 			} else {
 				item.recent = max(1, item.recent)
@@ -120,6 +123,12 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 		}
 		if a.rank != b.rank {
 			return a.rank - b.rank
+		}
+		if query != "" && a.remembered != b.remembered {
+			if a.remembered {
+				return -1
+			}
+			return 1
 		}
 		if query != "" && a.matchScore != b.matchScore {
 			return b.matchScore - a.matchScore
@@ -165,63 +174,59 @@ func palettePrefixAllows(item commandItem, prefix rune) bool {
 	case '@':
 		return item.kind == paletteHeadingItem
 	default:
-		return true
+		// Headings are opt-in so the ordinary palette remains notes,
+		// commands and tags. Use @ to search the active note's outline.
+		return item.kind != paletteHeadingItem
 	}
 }
 
 func matchPaletteItem(item commandItem, query string, explicitVim bool) (commandItem, bool) {
+	matched, ok := matchPaletteItemFast(item, query, foldedRunes(strings.TrimSpace(query)), explicitVim)
+	if !ok {
+		return commandItem{}, false
+	}
+	return highlightPaletteLabel(matched, query), true
+}
+
+func matchPaletteItemFast(item commandItem, query string, queryRunes []rune, explicitVim bool) (commandItem, bool) {
 	bestTier, bestScore := 3, -1
-	var bestPositions []int
-	var labelPositions []int
 	bestCompletion := ""
-	consider := func(value string, positionsForLabel bool, completion string) {
+	consider := func(value string, completion string) {
 		if value == "" {
 			return
 		}
-		match, ok := fuzzyMatch(query, value)
+		score, tier, ok := fuzzyMatchScoreRunes(queryRunes, value)
 		if !ok {
 			return
 		}
-		if match.Tier < bestTier || match.Tier == bestTier && match.Score > bestScore {
-			bestTier, bestScore = match.Tier, match.Score
-			bestCompletion = completion
-			if positionsForLabel {
-				labelPositions = match.Positions
-				bestPositions = match.Positions
-			} else {
-				bestPositions = nil
-			}
-		} else if positionsForLabel {
-			// Keep label highlights even when a secondary field (such as a
-			// note ID or tag key) gives the item a stronger score.
-			labelPositions = match.Positions
+		if tier < bestTier || tier == bestTier && score > bestScore {
+			bestTier, bestScore, bestCompletion = tier, score, completion
 		}
 	}
-	consider(item.label, true, "")
-	consider(item.searchText, false, item.completion)
-	consider(item.action, false, "")
-	consider(item.noteID, false, item.completion)
-	consider(item.tag, false, item.completion)
-	consider(item.secondary, false, "")
-	consider(item.keyHint, false, "")
-	consider(item.vimHint(), false, "")
+	consider(item.label, "")
+	consider(item.searchText, item.completion)
+	consider(item.action, "")
+	consider(item.noteID, item.completion)
+	consider(item.tag, item.completion)
+	consider(item.secondary, "")
+	consider(item.keyHint, "")
+	consider(item.vimHint(), "")
 	keyText := strings.ReplaceAll(item.keys, " ", "")
 	if keyText != "" {
 		if keyText == query {
 			// Physical Vim keys are case-sensitive. A folded fuzzy match for
 			// `w` must not outrank the literal `W` binding.
 			bestTier, bestScore, bestCompletion = 0, 1<<30, ""
-		} else if keyMatch, ok := fuzzyMatch(query, keyText); ok {
-			keyMatch.Tier = max(1, keyMatch.Tier)
-			if keyMatch.Tier < bestTier || keyMatch.Tier == bestTier && keyMatch.Score > bestScore {
-				bestTier, bestScore = keyMatch.Tier, keyMatch.Score
-				bestCompletion, bestPositions = "", nil
+		} else if score, tier, ok := fuzzyMatchScoreRunes(queryRunes, keyText); ok {
+			tier = max(1, tier)
+			if tier < bestTier || tier == bestTier && score > bestScore {
+				bestTier, bestScore, bestCompletion = tier, score, ""
 			}
 		}
 	}
 	for _, alias := range item.aliases {
 		if alias == query && explicitVim {
-			bestTier, bestScore, bestCompletion, bestPositions = 0, 1<<30, alias, nil
+			bestTier, bestScore, bestCompletion = 0, 1<<30, alias
 			break
 		}
 		if strings.HasPrefix(strings.ToLower(alias), strings.ToLower(query)) && bestTier > 1 {
@@ -232,15 +237,24 @@ func matchPaletteItem(item commandItem, query string, explicitVim bool) (command
 		return commandItem{}, false
 	}
 	item.rank, item.matchScore = bestTier, bestScore
-	if len(labelPositions) > 0 {
-		item.matchPositions = labelPositions
-	} else {
-		item.matchPositions = bestPositions
-	}
 	if bestCompletion != "" {
 		item.completion = bestCompletion
 	}
+	item.matchPositions = nil
 	return item, true
+}
+
+func highlightPaletteLabel(item commandItem, query string) commandItem {
+	if strings.TrimSpace(query) == "" || item.label == "" {
+		item.matchPositions = nil
+		return item
+	}
+	if match, ok := fuzzyMatch(query, item.label); ok {
+		item.matchPositions = match.Positions
+	} else {
+		item.matchPositions = nil
+	}
+	return item
 }
 
 func paletteSectionRank(item commandItem, notesFirst bool) int {
@@ -311,13 +325,22 @@ func (m *Model) commandPaletteWidth() int {
 }
 
 func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
+	key := keyName(k)
+	if key != "up" && key != "ctrl+k" && key != "ctrl+p" &&
+		key != "down" && key != "ctrl+j" && key != "ctrl+n" &&
+		key != "pgup" && key != "ctrl+u" && key != "pgdown" && key != "ctrl+d" &&
+		key != "tab" && key != "ctrl+t" && key != "enter" && key != "ctrl+enter" {
+		// Text editing only changes the filter. Avoid rebuilding and matching
+		// the full notebook against the pre-edit value first.
+		return m.updateCommandFilter(k)
+	}
 	filter := m.CommandPrompt.Value()
 	parsed := m.parsePaletteEx(filter)
 	items := m.matchingCommands(m.paletteCommands(), filter)
 	if len(items) > 0 {
 		m.CommandSelection = min(m.CommandSelection, len(items)-1)
 	}
-	switch keyName(k) {
+	switch key {
 	case "up", "ctrl+k", "ctrl+p":
 		if len(items) > 0 {
 			m.CommandSelection = (m.CommandSelection + len(items) - 1) % len(items)
@@ -348,7 +371,7 @@ func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
 			return m.runEx(parsed)
 		}
 		if len(items) == 0 {
-			m.DialogMessage = "Not an editor command: " + termtext.Line(strings.TrimPrefix(filter, ":"))
+			m.DialogMessage = "E492: Not an editor command: " + termtext.Line(strings.TrimPrefix(filter, ":"))
 			return nil
 		}
 		item := items[m.CommandSelection]
@@ -356,8 +379,6 @@ func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
 			_ = store.RecordPick(filter, paletteItemKey(item))
 		}
 		return m.runPaletteCommand(item)
-	default:
-		return m.updateCommandFilter(k)
 	}
 	return nil
 }
@@ -386,6 +407,9 @@ func (m *Model) paletteCompletion(ex ExParseResult, items []commandItem) string 
 	completion := item.completion
 	if completion == "" && len(item.aliases) > 0 {
 		completion = item.aliases[0]
+	}
+	if completion == "" {
+		return ""
 	}
 	if completion != "" && strings.HasPrefix(m.CommandPrompt.Value(), ":") && !strings.HasPrefix(completion, ":") {
 		completion = ":" + completion
@@ -460,47 +484,97 @@ func (m *Model) revealPaletteItem(item commandItem) tea.Cmd {
 	return nil
 }
 
+type paletteDisplayRow struct {
+	itemIndex int
+	section   string
+	empty     bool
+}
+
 func (m *Model) commandPaletteView() string {
 	width, height := m.commandPaletteWidth(), m.commandPaletteHeight()
 	inner := width - 4
 	m.CommandPrompt.Prompt = "› "
 	m.CommandPrompt.Placeholder = "Find a command"
+	filterValue := strings.TrimSpace(m.CommandPrompt.Value())
+	filterPrefix, filterQuery := palettePrefix(filterValue)
 	filter := m.block(inputView(&m.CommandPrompt, inner), inner, 1, m.panelBackground())
 	catalog := m.paletteCommands()
 	keyWidth, commandWidth := commandPaletteColumns(catalog)
 	items := m.matchingCommands(catalog, m.CommandPrompt.Value())
-	rows := []string{}
-	rowItems := []int{}
-	selectedRow := 0
-	lastGroup := ""
 	secondaryWidth := 0
 	for _, item := range items {
 		secondaryWidth = max(secondaryWidth, lipgloss.Width(item.secondary))
 	}
 	suffixWidth := max(keyWidth+commandWidth+1, secondaryWidth)
 	labelWidth := max(8, inner-suffixWidth-1)
-	var details []string
-	m.paletteMouseRows = make(map[int]int)
+	selectedIndex := -1
+	if len(items) > 0 {
+		selectedIndex = min(m.CommandSelection, len(items)-1)
+	}
+	emptyQuery := filterQuery == ""
+	rows := make([]paletteDisplayRow, 0, len(items)+4)
+	lastSection := ""
+	selectedRow := 0
+	for i, item := range items {
+		if emptyQuery {
+			section := paletteItemSectionLabel(item)
+			if section != "" && section != lastSection {
+				lastSection = section
+				rows = append(rows, paletteDisplayRow{section: section})
+			}
+		}
+		if i == selectedIndex {
+			selectedRow = len(rows)
+		}
+		rows = append(rows, paletteDisplayRow{itemIndex: i})
+	}
+	if len(rows) == 0 {
+		rows = append(rows, paletteDisplayRow{empty: true})
+	}
+
 	background := m.fieldBackground()
 	accent := m.textStyle(m.palette().Accent, background)
 	text := m.textStyle(m.palette().Text, background)
 	muted := m.textStyle(m.palette().Muted, background)
 	warning := m.textStyle(m.palette().Warning, background).Bold(true)
-	emptyQuery := strings.TrimSpace(m.CommandPrompt.Value()) == ""
-	for i, item := range items {
-		if emptyQuery {
-			section := paletteItemSectionLabel(item)
-			if section != "" && section != lastGroup {
-				lastGroup = section
-				rows = append(rows, accent.Bold(true).Render("  "+section))
-				rowItems = append(rowItems, -1)
-			}
+	m.paletteMouseRows = make(map[int]int)
+
+	// Estimate the selected detail before choosing the window. Only the
+	// selected row's text participates in this calculation; matching and
+	// styling the remaining rows is deferred until they are visible.
+	details := []string(nil)
+	if selectedIndex >= 0 {
+		item := items[selectedIndex]
+		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
+		command := paletteCell(primaryHint(item.vimHint()), commandWidth)
+		details = paletteDetails(item, "› "+item.label, keys, command, inner)
+	}
+	if m.DialogMessage != "" {
+		details = []string{termtext.Line(m.DialogMessage)}
+	} else if selectedIndex >= 0 && filterPrefix == ':' && m.paletteOrigin() == "" {
+		details = append([]string{"Enter: " + items[selectedIndex].label}, details...)
+	}
+	visible := max(1, height-7-len(details))
+	start := min(max(0, selectedRow-visible/2), max(0, len(rows)-visible))
+	end := min(len(rows), start+visible)
+	bodyLines := []string{filter, ""}
+	for display, row := range rows[start:end] {
+		if row.section != "" {
+			bodyLines = append(bodyLines, accent.Bold(true).Render("  "+row.section))
+			continue
 		}
+		if row.empty {
+			bodyLines = append(bodyLines, "No matching commands")
+			continue
+		}
+		item := items[row.itemIndex]
+		if filterQuery != "" {
+			item = highlightPaletteLabel(item, filterQuery)
+		}
+		selected := row.itemIndex == selectedIndex
 		mark := "  "
-		selected := i == min(m.CommandSelection, len(items)-1)
 		if selected {
 			mark = "› "
-			selectedRow = len(rows)
 		}
 		label := paletteLabelCell(item, mark, labelWidth, text, warning)
 		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
@@ -510,34 +584,13 @@ func (m *Model) commandPaletteView() string {
 			hints = paletteRightCell(item.secondary, suffixWidth)
 		}
 		if selected {
-			rows = append(rows, m.selectedStyle().Width(inner).Render(label+" "+hints))
-			details = paletteDetails(item, label, keys, command, inner)
+			bodyLines = append(bodyLines, m.selectedStyle().Width(inner).Render(label+" "+hints))
 		} else {
-			rows = append(rows, label+" "+muted.Render(hints))
+			bodyLines = append(bodyLines, label+" "+muted.Render(hints))
 		}
-		rowItems = append(rowItems, i)
-	}
-	if len(rows) == 0 {
-		rows = append(rows, "No matching commands")
-		rowItems = append(rowItems, -1)
-	}
-	if m.DialogMessage != "" {
-		details = []string{termtext.Line(m.DialogMessage)}
-	} else if len(items) > 0 && strings.HasPrefix(m.CommandPrompt.Value(), ":") && m.paletteOrigin() == "" {
-		item := items[min(m.CommandSelection, len(items)-1)]
-		details = append([]string{"Enter: " + item.label}, details...)
-	}
-	visible := max(1, height-7-len(details))
-	start := min(max(0, selectedRow-visible/2), max(0, len(rows)-visible))
-	end := min(len(rows), start+visible)
-	bodyLines := []string{filter, ""}
-	bodyLines = append(bodyLines, rows[start:end]...)
-	for display, resultIndex := range rowItems[start:end] {
-		if resultIndex >= 0 {
-			// The palette panel's first line is the leading top margin, then
-			// title, spacer, filter and spacer. Result rows begin at row 5.
-			m.paletteMouseRows[5+display] = resultIndex
-		}
+		// The palette panel's first line is the leading top margin, then
+		// title, spacer, filter and spacer. Result rows begin at row 5.
+		m.paletteMouseRows[5+display] = row.itemIndex
 	}
 	for len(bodyLines)+len(details) < height-5 {
 		bodyLines = append(bodyLines, "")
@@ -594,8 +647,8 @@ func paletteCell(value string, width int) string {
 
 func paletteDetails(item commandItem, label, keys, command string, width int) []string {
 	var parts []string
-	if item.detail != "" {
-		parts = append(parts, item.detail)
+	if detail := paletteItemDetail(item); detail != "" {
+		parts = append(parts, detail)
 	}
 	if strings.TrimSpace(strings.TrimPrefix(label, "› ")) != item.label {
 		parts = append(parts, item.label)
@@ -610,6 +663,27 @@ func paletteDetails(item commandItem, label, keys, command string, width int) []
 		return nil
 	}
 	return strings.Split(ansi.Wrap(strings.Join(parts, " · "), width, ""), "\n")
+}
+
+func paletteItemDetail(item commandItem) string {
+	if item.detail != "" {
+		return item.detail
+	}
+	switch item.kind {
+	case paletteNoteItem:
+		if item.noteID != "" {
+			return fmt.Sprintf("Open %s · Enter open · Ctrl+T show in tree", item.noteID)
+		}
+	case paletteTagItem:
+		if item.tag != "" {
+			return fmt.Sprintf("Filter the tree to #%s · Enter filter", item.tag)
+		}
+	case paletteHeadingItem:
+		if item.noteID != "" {
+			return fmt.Sprintf("Jump to %s · Enter jump", item.noteID)
+		}
+	}
+	return ""
 }
 
 func commandPaletteColumns(items []commandItem) (int, int) {
