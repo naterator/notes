@@ -281,6 +281,7 @@ func terminalMarkdown() Markdown {
 		QuoteBar: "8", QuoteText: "7", Rule: "8", Marker: "8",
 		FrontMatterKey: "4", FrontMatterValue: "7",
 		Search: "7", SearchBackground: "0", CurSearch: "7", CurSearchBackground: "0",
+		Syntax: Syntax{Keyword: "12", String: "2", Number: "3", Comment: "7", Function: "6", Builtin: "5", Type: "14", Operator: "1", Punctuation: "7"},
 	}
 }
 
@@ -378,6 +379,18 @@ func deriveMarkdown(s Scheme) Markdown {
 		FrontMatterKey: formatColor(frontMatterKey), FrontMatterValue: formatColor(frontMatterValue),
 		Search: formatColor(search), SearchBackground: formatColor(searchBackground),
 		CurSearch: formatColor(curSearch), CurSearchBackground: formatColor(curSearchBackground),
+	}
+	band := colorForRole(explicit.CodeBlockBackground, derived.CodeBlockBackground)
+	token := func(color colorful.Color) string {
+		if !s.Hues {
+			color = mix(text, muted, 0.35)
+		}
+		return formatColor(readable(color, band))
+	}
+	derived.Syntax = Syntax{
+		Keyword: token(accent), String: token(success), Number: token(warning), Comment: token(muted),
+		Function: token(accent2), Builtin: token(adjustedHue(accent, 65, s.Hues, light)),
+		Type: token(adjustedHue(accent, -30, s.Hues, light)), Operator: token(errorColor), Punctuation: token(text),
 	}
 
 	roles := []markdownHueRole{
@@ -534,6 +547,7 @@ func applyMarkdownOverrides(derived, explicit Markdown) Markdown {
 }
 
 func init() {
+	schemes = append(append([]Scheme{schemes[0]}, defaultVariants...), schemes[1:]...)
 	for i := range schemes {
 		if schemes[i].ID == "mono" || schemes[i].ID == "graphite" || schemes[i].ID == "terminal" {
 			schemes[i].Hues = false

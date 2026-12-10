@@ -15,8 +15,8 @@ import (
 var updateMarkdownGolden = flag.Bool("update", false, "update the Markdown theme golden file")
 
 func TestPaletteReadability(t *testing.T) {
-	if len(List()) != 36 {
-		t.Fatal("expected seventeen qbitctl schemes, eighteen Notes schemes, and History")
+	if len(List()) != 39 {
+		t.Fatalf("expected 39 schemes, got %d", len(List()))
 	}
 	seen := map[string]bool{}
 	for _, s := range List() {

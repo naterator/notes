@@ -76,7 +76,7 @@ func (s Scheme) Field() string {
 // qbitctl palettes from naterator/qbitctl 1.4.1 (8842804).
 // Notes uses green for success where qbitctl has no corresponding color role.
 var schemes = []Scheme{
-	qbitctlScheme("default", "Default", "Arctic blue-gray", "#2E3440", "#3B4252", "#343C4C", "#ECEFF4", "#AAB4C3", "#8FBCBB", "#88C0D0", "#4C566A", "#1F2D37", "#8FBCBB", "#FF8F9C", "#EBCB8B"),
+	automaticDefault(true),
 	qbitctlScheme("ocean", "Ocean", "Deep blue with bright cyan accents", "#0B1220", "#17233A", "#111D32", "#E5F2FF", "#8EA6C2", "#67E8F9", "#7DD3FC", "#355175", "#07121D", "#67E8F9", "#FB7185", "#FBCB7A"),
 	qbitctlScheme("forest", "Forest", "Calm green terminal garden", "#0D1B16", "#17352A", "#122920", "#E8F5EC", "#98BCA7", "#7EE2A8", "#9BE7C2", "#3A6D55", "#092017", "#7EE2A8", "#FF9E9E", "#F6D487"),
 	qbitctlScheme("amber", "Amber", "Warm gold on dark brown", "#1F1710", "#382818", "#2B2116", "#FFF3DD", "#BDAE99", "#F4C95D", "#FFD89A", "#715531", "#2A1B06", "#F4C95D", "#FF9B8F", "#FFD17A"),
@@ -159,6 +159,18 @@ func Get(name string) Palette {
 		return s.Palette
 	}
 	return schemes[0].Palette
+}
+
+// Resolve returns the effective palette for an ID on the reported terminal
+// background. Lookup and Names retain the reusable configured IDs.
+func Resolve(name string, dark bool) Scheme {
+	if name != Default {
+		if scheme, ok := Lookup(name); ok {
+			return scheme
+		}
+	}
+	scheme, _ := Lookup(ResolveDefaultID(Default, dark))
+	return scheme
 }
 func Enabled(mode string, terminal bool) bool {
 	if mode == "never" {
