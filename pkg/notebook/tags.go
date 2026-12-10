@@ -26,10 +26,20 @@ var tagPattern = regexp.MustCompile(`#[\pL\pN][\pL\pN_-]*(?:/[\pL\pN][\pL\pN_-]*
 var markdown = goldmark.New(goldmark.WithExtensions(extension.Linkify))
 
 func TagSpans(source []byte) []TagSpan {
-	return tagSpansIn(source, markdown.Parser().Parse(text.NewReader(source)))
+	return tagSpansIn(source, parseNotebookMarkdown(source))
 }
+
+// TagSpansInText returns tags found in the half-open source byte range
+// [start, end). The returned offsets always refer to source, not to a sliced
+// copy. Callers that already walked Markdown text nodes can use this helper to
+// share the store's tag grammar without parsing the document a second time.
+func TagSpansInText(source []byte, start, end int) []TagSpan {
+	return tagSpansInRange(source, start, end)
+}
+
 func tagSpansIn(source []byte, root ast.Node) []TagSpan {
 	out := []TagSpan{}
+	contentStart := markdownContentStart(source)
 	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
@@ -46,29 +56,50 @@ func tagSpansIn(source []byte, root ast.Node) []TagSpan {
 		if start < 0 || end > len(source) || start >= end {
 			return ast.WalkContinue, nil
 		}
-		for _, m := range tagPattern.FindAllIndex(source[start:end], -1) {
-			a, z := start+m[0], start+m[1]
-			if a > 0 {
-				prev, _ := utf8.DecodeLastRune(source[:a])
-				if !(unicode.IsSpace(prev) || unicode.Is(unicode.Ps, prev) || unicode.Is(unicode.Pi, prev) || strings.ContainsRune("([{'\"<,;:", prev)) {
-					continue
-				}
-			}
-			if a > 0 && source[a-1] == '\\' {
+		for _, span := range tagSpansInRange(source, start, end) {
+			if span.Start < contentStart {
 				continue
 			}
-			if z < len(source) {
-				next, _ := utf8.DecodeRune(source[z:])
-				if unicode.IsLetter(next) || unicode.IsNumber(next) || next == '_' || next == '-' {
-					continue
-				}
-			}
-			out = append(out, TagSpan{Tag: strings.ToLower(string(source[a+1 : z])), Start: a, End: z})
+			out = append(out, span)
 		}
 		return ast.WalkContinue, nil
 	})
 	return out
 }
+
+func tagSpansInRange(source []byte, start, end int) []TagSpan {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(source) {
+		end = len(source)
+	}
+	if start >= end {
+		return nil
+	}
+	out := make([]TagSpan, 0)
+	for _, m := range tagPattern.FindAllIndex(source[start:end], -1) {
+		a, z := start+m[0], start+m[1]
+		if a > 0 {
+			prev, _ := utf8.DecodeLastRune(source[:a])
+			if !(unicode.IsSpace(prev) || unicode.Is(unicode.Ps, prev) || unicode.Is(unicode.Pi, prev) || strings.ContainsRune("([{'\"<,;:", prev)) {
+				continue
+			}
+		}
+		if a > 0 && source[a-1] == '\\' {
+			continue
+		}
+		if z < len(source) {
+			next, _ := utf8.DecodeRune(source[z:])
+			if unicode.IsLetter(next) || unicode.IsNumber(next) || next == '_' || next == '-' {
+				continue
+			}
+		}
+		out = append(out, TagSpan{Tag: strings.ToLower(string(source[a+1 : z])), Start: a, End: z})
+	}
+	return out
+}
+
 func Tags(b []byte) []string {
 	return sortedTags(TagSpans(b))
 }
@@ -85,7 +116,7 @@ func sortedTags(spans []TagSpan) []string {
 	return out
 }
 func firstHeading(b []byte) (string, int, bool) {
-	return firstHeadingIn(b, markdown.Parser().Parse(text.NewReader(b)))
+	return firstHeadingIn(b, parseNotebookMarkdown(b))
 }
 func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
 	preamble := leadingContentStart(b)
@@ -116,7 +147,7 @@ func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
 
 // readMetadata shares one Markdown parse between title and tag extraction.
 func readMetadata(b []byte) (string, []string) {
-	root := markdown.Parser().Parse(text.NewReader(b))
+	root := parseNotebookMarkdown(b)
 	title, _, _ := firstHeadingIn(b, root)
 	return title, sortedTags(tagSpansIn(b, root))
 }
@@ -147,7 +178,40 @@ func titleEnd(b []byte) (int, bool) {
 	return end, found
 }
 
+// FrontMatterEnd returns the first Markdown byte after a complete YAML
+// front-matter block at the beginning of b. An optional UTF-8 BOM is part of
+// the preamble. Both LF and CRLF lines are accepted, and either --- or ...
+// closes the block. An unterminated opening block is ordinary Markdown and
+// returns (0, false).
+func FrontMatterEnd(b []byte) (int, bool) {
+	return frontMatterEnd(b, bomLength(b))
+}
+
+// MaskFrontMatter masks recognized metadata before parsing Markdown. Matching
+// byte offsets and line breaks let the AST refer back to the original note.
+func MaskFrontMatter(source []byte) ([]byte, int) {
+	end, ok := FrontMatterEnd(source)
+	if !ok {
+		return source, 0
+	}
+	body := append([]byte(nil), source...)
+	for i, b := range body[:end] {
+		if b != '\r' && b != '\n' {
+			body[i] = ' '
+		}
+	}
+	return body, end
+}
+
+func parseNotebookMarkdown(source []byte) ast.Node {
+	body, _ := MaskFrontMatter(source)
+	return markdown.Parser().Parse(text.NewReader(body))
+}
+
 func frontMatterEnd(b []byte, start int) (int, bool) {
+	if start < 0 || start > len(b) {
+		return 0, false
+	}
 	opening := lineEnd(b, start)
 	if strings.TrimSpace(string(b[start:opening])) != "---" {
 		return 0, false
@@ -163,6 +227,20 @@ func frontMatterEnd(b []byte, start int) (int, bool) {
 	return 0, false
 }
 
+func bomLength(b []byte) int {
+	if bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}) {
+		return 3
+	}
+	return 0
+}
+
+func markdownContentStart(b []byte) int {
+	if end, ok := FrontMatterEnd(b); ok {
+		return end
+	}
+	return bomLength(b)
+}
+
 func managedLine(line []byte) bool {
 	trim := strings.TrimSpace(string(line))
 	indent := line[:len(line)-len(bytes.TrimLeft(line, " \t"))]
@@ -173,19 +251,12 @@ func managedLine(line []byte) bool {
 // legacy top-of-note Tags line. A later heading after prose is deliberately
 // not considered a title or metadata anchor.
 func leadingContentStart(b []byte) int {
-	pos := 0
-	if bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}) {
-		pos = 3
-	}
+	pos := markdownContentStart(b)
 	for pos < len(b) {
 		end := lineEnd(b, pos)
 		trim := strings.TrimSpace(string(b[pos:end]))
 		if trim == "" {
 			pos = end
-			continue
-		}
-		if fm, ok := frontMatterEnd(b, pos); ok {
-			pos = fm
 			continue
 		}
 		if managedLine(b[pos:end]) {
@@ -198,19 +269,12 @@ func leadingContentStart(b []byte) int {
 }
 
 func leadingManagedRange(b []byte) (int, int, bool) {
-	pos := 0
-	if bytes.HasPrefix(b, []byte{0xef, 0xbb, 0xbf}) {
-		pos = 3
-	}
+	pos := markdownContentStart(b)
 	for pos < len(b) {
 		end := lineEnd(b, pos)
 		trim := strings.TrimSpace(string(b[pos:end]))
 		if trim == "" {
 			pos = end
-			continue
-		}
-		if fm, ok := frontMatterEnd(b, pos); ok {
-			pos = fm
 			continue
 		}
 		if managedLine(b[pos:end]) {
@@ -225,7 +289,10 @@ func managedRange(b []byte) (int, int, bool) {
 	if a, z, ok := leadingManagedRange(b); ok {
 		return a, z, true
 	}
-	offset, _ := titleEnd(b)
+	offset, foundTitle := titleEnd(b)
+	if !foundTitle {
+		offset = markdownContentStart(b)
+	}
 	for _, line := range bytes.SplitAfter(b[offset:], []byte("\n")) {
 		if managedLine(line) {
 			return offset, offset + len(line), true
