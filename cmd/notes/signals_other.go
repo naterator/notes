@@ -2,6 +2,8 @@
 
 package main
 
-func configureSignals() {}
+import "context"
+
+func configureSignals() (context.Context, func()) { return context.Background(), func() {} }
 
 func isBrokenPipe(error) bool { return false }

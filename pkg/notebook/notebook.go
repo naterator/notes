@@ -13,7 +13,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -115,6 +114,13 @@ type changedError string
 
 func (e changedError) Error() string { return string(e) }
 func (e changedError) Unwrap() error { return ErrChanged }
+
+func notePathError(id string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("note %s: %w", id, err)
+}
 
 // SaveRecovery keeps a conflicted editor buffer outside the Git working tree.
 func (s *Store) SaveRecovery(ctx context.Context, id string, content []byte) (string, error) {
@@ -287,6 +293,11 @@ func (s *Store) Resolve(id string) (string, string, error) {
 	if strings.ToLower(filepath.Ext(rel)) != ".md" {
 		return "", "", fmt.Errorf("%w: note must be a .md file: %s", ErrInvalidInput, id)
 	}
+	if canonical, canonicalErr := canonicalNoteRelative(repo, rel); canonicalErr != nil {
+		return "", "", notePathError(filepath.ToSlash(rel), canonicalErr)
+	} else {
+		rel = canonical
+	}
 	cur := repo
 	parts := strings.Split(rel, string(filepath.Separator))
 	for _, p := range parts {
@@ -296,11 +307,75 @@ func (s *Store) Resolve(id string) (string, string, error) {
 			return "", "", symlinkNotePathError{id: id}
 		}
 		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return "", "", e
+			return "", "", notePathError(filepath.ToSlash(rel), e)
 		}
 	}
 	return filepath.Join(repo, filepath.FromSlash(rel)), filepath.ToSlash(rel), nil
 }
+
+// canonicalNoteRelative returns the spelling stored on disk for each existing
+// path component. This keeps IDs stable when a case-insensitive filesystem
+// accepts a differently-cased request. It only scans directory entries after
+// the operating system has accepted the requested spelling, so a case-
+// sensitive filesystem still reports a missing differently-cased path.
+func canonicalNoteRelative(repo, rel string) (string, error) {
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	current := repo
+	canonical := make([]string, 0, len(parts))
+	for i, part := range parts {
+		requested := filepath.Join(current, part)
+		requestedInfo, err := os.Lstat(requested)
+		if errors.Is(err, os.ErrNotExist) {
+			canonical = append(canonical, parts[i:]...)
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if requestedInfo.Mode()&os.ModeSymlink != 0 {
+			canonical = append(canonical, parts[i:]...)
+			break
+		}
+		entries, err := os.ReadDir(current)
+		if err != nil {
+			return "", err
+		}
+		chosen := part
+		foundExact := false
+		var folded []string
+		for _, entry := range entries {
+			if entry.Name() == part {
+				chosen = entry.Name()
+				foundExact = true
+				break
+			}
+			if !strings.EqualFold(entry.Name(), part) {
+				continue
+			}
+			candidateInfo, candidateErr := os.Lstat(filepath.Join(current, entry.Name()))
+			if candidateErr != nil {
+				continue
+			}
+			if os.SameFile(requestedInfo, candidateInfo) {
+				folded = append(folded, entry.Name())
+			}
+		}
+		if foundExact {
+			// The filesystem accepted the requested spelling. It remains the
+			// canonical identity even when other case-folded hard links happen
+			// to refer to the same inode.
+			chosen = part
+		} else if len(folded) == 1 {
+			chosen = folded[0]
+		} else if len(folded) > 1 {
+			return "", fmt.Errorf("%w: ambiguous note path: %s", ErrInvalidInput, rel)
+		}
+		canonical = append(canonical, chosen)
+		current = filepath.Join(current, chosen)
+	}
+	return filepath.Join(canonical...), nil
+}
+
 func (s *Store) Read(ctx context.Context, id string) (Note, error) {
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
@@ -309,9 +384,19 @@ func (s *Store) Read(ctx context.Context, id string) (Note, error) {
 	if err != nil {
 		return Note{}, err
 	}
+	return s.readResolved(ctx, path, rel)
+}
+
+// readResolved reads a note whose path and on-disk spelling have already been
+// established by the caller. List uses this to consume WalkDir results
+// without resolving and rescanning every parent directory once per note.
+func (s *Store) readResolved(ctx context.Context, path, rel string) (Note, error) {
+	if err := ctx.Err(); err != nil {
+		return Note{}, err
+	}
 	b, fi, err := s.readFile(rel, "note")
 	if err != nil {
-		return Note{}, err
+		return Note{}, fmt.Errorf("note %s: %w", rel, err)
 	}
 	if !utf8.Valid(b) {
 		return Note{}, fmt.Errorf("invalid UTF-8 note %s", rel)
@@ -524,7 +609,8 @@ func (s *Store) List(ctx context.Context) ([]Note, error) {
 			if relErr != nil {
 				return relErr
 			}
-			n, entryErr = s.Read(ctx, filepath.ToSlash(rel))
+			rel = filepath.ToSlash(rel)
+			n, entryErr = s.readResolved(ctx, filepath.Join(s.Repo, filepath.FromSlash(rel)), rel)
 			if entryErr == nil {
 				items = append(items, n)
 				return nil
@@ -551,17 +637,30 @@ func (s *Store) List(ctx context.Context) ([]Note, error) {
 	return items, nil
 }
 
-var slugSplit = regexp.MustCompile(`[^a-z0-9]+`)
-
 func Slug(title string) string {
-	v := strings.ToLower(title)
-	v = slugSplit.ReplaceAllString(v, "-")
-	v = strings.Trim(v, "-")
+	var b strings.Builder
+	separator := false
+	for _, r := range strings.ToLower(title) {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) {
+			if separator && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(r)
+			separator = false
+			continue
+		}
+		separator = b.Len() > 0
+	}
+	v := b.String()
 	if v == "" {
 		return "note"
 	}
 	if len(v) > 60 {
-		v = strings.Trim(v[:60], "-")
+		cut := 60
+		for cut > 0 && cut < len(v) && v[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		v = strings.Trim(v[:cut], "-")
 	}
 	return v
 }
@@ -717,7 +816,7 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 	}
 	parent, name, err := s.openParentFDCreate(rel, "note")
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(rel, err)
 	}
 	defer parent.Close()
 	f, err := openAt(parent, name, notebookCreateFlags(), 0600)
@@ -731,17 +830,29 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 		f, err = openAt(parent, name, notebookCreateFlags(), 0600)
 	}
 	if err != nil {
-		return Note{}, err
+		if errors.Is(err, os.ErrExist) {
+			return Note{}, fmt.Errorf("note %s already exists: %w", rel, err)
+		}
+		return Note{}, notePathError(rel, err)
 	}
 	if _, err = f.WriteString(content); err != nil {
 		_ = f.Close()
 		_ = parent.Remove(name)
-		return Note{}, err
+		return Note{}, notePathError(rel, err)
+	}
+	if err = f.Sync(); err != nil {
+		_ = f.Close()
+		_ = parent.Remove(name)
+		return Note{}, notePathError(rel, err)
 	}
 	if err = f.Close(); err != nil {
 		_ = parent.Remove(name)
-		return Note{}, err
+		return Note{}, notePathError(rel, err)
 	}
+	// The file is durable before this point. Directory metadata sync is a
+	// best-effort durability improvement because some supported filesystems do
+	// not expose directory fsync through os.Root.
+	_ = syncDirectory(parent)
 	note, readErr := s.Read(context.WithoutCancel(ctx), rel)
 	if readErr != nil {
 		// The file was closed successfully, so it is already part of the
@@ -796,7 +907,14 @@ func atomicReplace(root *os.Root, name string, b []byte, mode fs.FileMode, expec
 	if sha256.Sum256(current) != expected {
 		return changedError("note changed on disk during save; local changes were not written")
 	}
-	return root.Rename(tempRel, name)
+	if err := root.Rename(tempRel, name); err != nil {
+		return err
+	}
+	// Rename has published the replacement. Directory metadata sync is best
+	// effort so a platform-specific directory-sync error cannot make callers
+	// retry with a stale revision.
+	_ = syncDirectory(root)
+	return nil
 }
 func (s *Store) Save(ctx context.Context, id string, expected [32]byte, content []byte) error {
 	if !utf8.Valid(content) {
@@ -813,12 +931,12 @@ func (s *Store) Save(ctx context.Context, id string, expected [32]byte, content 
 	}
 	parent, name, err := s.openParent(rel, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	defer parent.Close()
 	old, fi, err := readNotebookLeaf(parent, name, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	if sha256.Sum256(old) != expected {
 		return changedError("note changed on disk; save a new copy or reload before retrying")
@@ -843,12 +961,12 @@ func (s *Store) Mutate(ctx context.Context, id string, fn func([]byte) ([]byte, 
 	}
 	parent, name, err := s.openParent(rel, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	defer parent.Close()
 	body, fi, err := readNotebookLeaf(parent, name, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	if !utf8.Valid(body) {
 		return fmt.Errorf("invalid UTF-8 note %s", rel)
@@ -894,12 +1012,12 @@ func (s *Store) deleteLocked(ctx context.Context, id string, expected *[32]byte,
 	}
 	parent, name, err := s.openParent(rel, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	defer parent.Close()
 	content, _, err := readNotebookLeaf(parent, name, "note")
 	if err != nil {
-		return err
+		return notePathError(rel, err)
 	}
 	if requireUTF8 && !utf8.Valid(content) {
 		return fmt.Errorf("invalid UTF-8 note %s", rel)
@@ -907,7 +1025,7 @@ func (s *Store) deleteLocked(ctx context.Context, id string, expected *[32]byte,
 	if expected != nil && sha256.Sum256(content) != *expected {
 		return changedError("note changed on disk; review it before deleting")
 	}
-	return parent.Remove(name)
+	return notePathError(rel, parent.Remove(name))
 }
 func (s *Store) Move(ctx context.Context, src, dst string) (Note, error) {
 	return s.move(ctx, src, dst, nil, true)

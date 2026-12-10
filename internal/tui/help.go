@@ -420,7 +420,7 @@ func shortcutHelpReferenceSections() []shortcutHelpSection {
 			row([]string{"ex", ":42", ":$", ":e", ":s", ":noh", ":wq", ":q!"}, "Ex commands and ranges"),
 		}},
 		{Title: "Traditional", Rows: []shortcutHelpRow{
-			row([]string{"ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u"}, "line edges and cut/uncut"),
+			row([]string{"ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u", "ctrl+_"}, "line edges, cut/uncut and undo"),
 			row([]string{"esc", "i", "enter"}, "switch between ENTRY and COMMAND"),
 			row([]string{"ctrl+v", "tab", "ctrl+c"}, "quote a key, insert a tab or cancel"),
 		}},

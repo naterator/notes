@@ -261,7 +261,10 @@ func TestMarkdownCursorFallbackStylesSourceAndKeepsWideCursor(t *testing.T) {
 		t.Fatalf("virtual cursor source row did not color its markers: %q", row)
 	}
 	cell := ansi.Cut(row, 2, 4)
-	if ansi.Strip(cell) != "你" || !strings.Contains(cell, "\x1b[7;37m你") {
+	// The widget can encode its reverse video with or without an explicit
+	// foreground. Check the cursor on the full-width glyph in either case.
+	reversed := strings.Contains(cell, "\x1b[7m你") || strings.Contains(cell, "\x1b[7;37m你")
+	if ansi.Strip(cell) != "你" || !reversed {
 		t.Fatalf("virtual cursor did not survive on the wide rune: %q", cell)
 	}
 	if strings.Contains(ansi.Strip(view), "**other**") {

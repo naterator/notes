@@ -2,6 +2,7 @@
 
 GO ?= go
 GOFMT ?= gofmt
+GOLANGCI_LINT ?= golangci-lint
 BIN_DIR ?= bin
 BINARY ?= $(BIN_DIR)/notes
 PACKAGES ?= ./...
@@ -16,7 +17,7 @@ COVERPKG ?= github.com/naterator/notes/cmd/notes,github.com/naterator/notes/inte
 COVER_DIR ?= .cover
 COVER_OUT ?= cover.out
 
-.PHONY: help build run test test-race vet fmt fmt-check tidy check smoke cover check-coverage release-check ci clean
+.PHONY: help build run test test-race vet lint fmt fmt-check tidy check smoke cover check-coverage release-check ci clean
 
 help: ## Show available targets
 	@printf "Targets:\n"
@@ -37,6 +38,9 @@ test-race: ## Run the Go test suite with the race detector
 
 vet: ## Run go vet
 	$(GO) vet $(PACKAGES)
+
+lint: ## Check for ineffectual Go assignments (golangci-lint 2.15.0)
+	$(GOLANGCI_LINT) run --no-config --enable-only ineffassign $(PACKAGES)
 
 fmt: ## Format Go source files
 	$(GOFMT) -w $(GOFILES)

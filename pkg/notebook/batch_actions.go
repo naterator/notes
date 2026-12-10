@@ -130,19 +130,19 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 	}
 	srcParent, srcName, err := s.openParentFD(srcRel, "source")
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	defer srcParent.Close()
 	sourceStat, err := statAt(srcParent, srcName)
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	if !sourceStat.Mode().IsRegular() {
 		return Note{}, fmt.Errorf("not a regular source: %s", srcRel)
 	}
 	sourceFile, openedSourceStat, _, err := openRegularAt(srcParent, srcName, "source")
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	defer sourceFile.Close()
 	if !sameStat(sourceStat, openedSourceStat) {
@@ -150,7 +150,7 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 	}
 	content, sourceInfo, err := readRegularFile(sourceFile, "source")
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	if !utf8.Valid(content) {
 		return Note{}, fmt.Errorf("invalid UTF-8 note %s", srcRel)
@@ -163,18 +163,18 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 	}
 	dstParent, dstName, err := s.openParentFDCreate(dstRel, "destination")
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(dstRel, err)
 	}
 	defer dstParent.Close()
 	currentSource, err := statAt(srcParent, srcName)
 	if err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	if !sameStat(sourceStat, currentSource) {
 		return Note{}, changedError("source note changed during move")
 	}
 	if err := sourceReadChanged(sourceFile, sourceStat, sourceInfo, content); err != nil {
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	if err := os.Link(filepath.Join(srcParent.Name(), srcName), filepath.Join(dstParent.Name(), dstName)); err != nil {
 		if errors.Is(err, fs.ErrExist) {
@@ -185,7 +185,7 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 	linkedStat, err := statAt(dstParent, dstName)
 	if err != nil || !sameStat(sourceStat, linkedStat) {
 		if err != nil {
-			return Note{}, err
+			return Note{}, notePathError(dstRel, err)
 		}
 		return Note{}, changedError("destination note changed during move")
 	}
@@ -193,17 +193,17 @@ func (s *Store) moveIfUnchangedLocked(srcRel, dstRel string, expected *[32]byte)
 	if err != nil || !sameStat(sourceStat, currentSource) {
 		removeOwnedLink(dstParent, dstName, sourceStat)
 		if err != nil {
-			return Note{}, err
+			return Note{}, notePathError(srcRel, err)
 		}
 		return Note{}, changedError("source note changed during move")
 	}
 	if err := sourceReadChanged(sourceFile, sourceStat, sourceInfo, content); err != nil {
 		removeOwnedLink(dstParent, dstName, sourceStat)
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	if err := srcParent.Remove(srcName); err != nil {
 		removeOwnedLink(dstParent, dstName, sourceStat)
-		return Note{}, err
+		return Note{}, notePathError(srcRel, err)
 	}
 	title, tags := readMetadata(content)
 	if title == "" {

@@ -188,9 +188,6 @@ func ParseEx(input string) ExParseResult {
 		if bang {
 			return result.withError(exError(ExErrorArguments, raw, alias, "substitute does not take !"))
 		}
-		if alias == "&" && rng.Present && !rng.All && !rng.Single {
-			// This is valid Vim syntax, so retain the range for the engine.
-		}
 		result.Kind = ExParseSubstitute
 		result.Command = "substitute"
 		result.Alias = alias

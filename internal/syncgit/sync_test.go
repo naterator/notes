@@ -36,6 +36,7 @@ func clone(t *testing.T, base, remote, name string) Client {
 	git(t, "clone", remote, dir)
 	git(t, "-C", dir, "config", "user.name", "Notes Test")
 	git(t, "-C", dir, "config", "user.email", "notes@example.invalid")
+	git(t, "-C", dir, "config", "commit.gpgsign", "false")
 	return Client{Store: notebook.New(dir, filepath.Join(base, name+"-state")), Timeout: 5 * time.Second}
 }
 func TestSyncTwoClonesAndOfflineCheckpoint(t *testing.T) {
@@ -148,22 +149,46 @@ func TestSyncRequiresDedicatedRepoOriginAndIdentity(t *testing.T) {
 		t.Fatalf("expected missing repository error for an enclosing Git checkout: %v", err)
 	}
 	git(t, "init", "-b", "main", repo)
-	if err := c.Sync(context.Background(), "", false); err == nil || !strings.Contains(err.Error(), "origin remote is required") {
-		t.Fatalf("missing origin was accepted: %v", err)
+	if err := c.Sync(context.Background(), "", false); err == nil || !strings.Contains(err.Error(), "user.name") {
+		t.Fatalf("missing identity was not reported for local-only sync: %v", err)
+	}
+	git(t, "-C", repo, "config", "user.name", "Notes Test")
+	git(t, "-C", repo, "config", "user.email", "notes@example.invalid")
+	git(t, "-C", repo, "config", "commit.gpgsign", "false")
+	if err := c.Sync(context.Background(), "", false); err != nil {
+		t.Fatalf("local-only sync failed: %v", err)
+	}
+	if got := git(t, "-C", repo, "log", "-1", "--format=%s"); !strings.Contains(got, "update note") {
+		t.Fatalf("local-only sync did not create an informative commit: %q", got)
 	}
 	remote := filepath.Join(base, "remote.git")
 	git(t, "init", "--bare", "-b", "main", remote)
 	git(t, "-C", repo, "remote", "add", "origin", remote)
-	if err := c.Sync(context.Background(), "", false); err == nil || !strings.Contains(err.Error(), "user.name") {
-		t.Fatalf("missing identity was accepted: %v", err)
-	}
-	if got := git(t, "-C", repo, "status", "--porcelain"); !strings.Contains(got, "first.md") {
-		t.Fatalf("note lost during preflight: %q", got)
-	}
-	git(t, "-C", repo, "config", "user.name", "Notes Test")
-	git(t, "-C", repo, "config", "user.email", "notes@example.invalid")
 	if err := c.Sync(context.Background(), "", false); err != nil {
-		t.Fatal(err)
+		t.Fatalf("sync after adding origin failed: %v", err)
+	}
+	if got := git(t, "--git-dir", remote, "show", "main:first.md"); !strings.Contains(got, "# first") {
+		t.Fatalf("local history did not publish after adding origin: %q", got)
+	}
+	if got := git(t, "-C", repo, "status", "--porcelain"); got != "" {
+		t.Fatalf("sync after adding origin left local work pending: %q", got)
+	}
+}
+
+func TestDefaultCommitMessage(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		paths []string
+		want  string
+	}{
+		{name: "one", paths: []string{"work/first.md"}, want: "notes: update note work/first"},
+		{name: "many", paths: []string{"a.md", "b.md", "c.md", "d.md"}, want: "notes: update 4 notes (a, b, c +1)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := defaultCommitMessage(test.paths); got != test.want {
+				t.Fatalf("defaultCommitMessage(%v) = %q, want %q", test.paths, got, test.want)
+			}
+		})
 	}
 }
 func TestEditDuringPushRemainsPending(t *testing.T) {
@@ -214,7 +239,8 @@ func TestConflictingPullPreservesLocalCommit(t *testing.T) {
 	if e := b.Sync(ctx, "", false); e != nil {
 		t.Fatal(e)
 	}
-	if e := a.Sync(ctx, "", false); !errors.Is(e, ErrConflict) || !strings.Contains(e.Error(), "shared.md") {
+	var exitErr *exec.ExitError
+	if e := a.Sync(ctx, "", false); !errors.Is(e, ErrConflict) || !errors.As(e, &exitErr) || !strings.Contains(e.Error(), "shared.md") {
 		t.Fatalf("expected merge conflict sentinel, got %v", e)
 	}
 	if got := git(t, "-C", a.Store.Repo, "show", "HEAD:shared.md"); got != "# local" {

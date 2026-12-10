@@ -274,6 +274,29 @@ func TestJournalReuseAndSections(t *testing.T) {
 	}
 }
 
+func TestBackdatedJournalUsesWriteTimeAndActionsOmitTime(t *testing.T) {
+	s := fixture(t)
+	now := time.Date(2026, 12, 10, 21, 47, 0, 0, time.UTC)
+	const date = "2020-01-02"
+	if _, err := s.AddJournal(context.Background(), date, "America/Chicago", "notes", "Written later", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddJournal(context.Background(), date, "America/Chicago", "actions", "Do this", nil, now); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.Read(context.Background(), "journal/2020/01/2020-01-02.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(n.Content)
+	if !strings.Contains(content, "- 15:47 Written later\n") {
+		t.Fatalf("backdated note did not use local write time: %q", content)
+	}
+	if !strings.Contains(content, "- [ ] Do this\n") || strings.Contains(content, "15:47 Do this") {
+		t.Fatalf("actions entry unexpectedly included a time: %q", content)
+	}
+}
+
 func TestJournalAppendsKeepTightListSpacingAndTrimInputBreaks(t *testing.T) {
 	s := fixture(t)
 	now := time.Date(2026, 9, 28, 10, 30, 0, 0, time.UTC)

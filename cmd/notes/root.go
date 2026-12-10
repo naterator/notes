@@ -20,6 +20,7 @@ import (
 	"github.com/naterator/notes/internal/update"
 	notebook "github.com/naterator/notes/pkg/notebook"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var Version = "dev"
@@ -122,7 +123,35 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 	r.AddCommand(versionCmd)
 	addCommandShortcuts(r)
 	classifyArgumentErrors(r)
+	hideBooleanValuesInHelp(r)
 	return a
+}
+
+// helpBoolValue delegates boolean parsing while keeping pflag from rendering
+// its implementation detail, [=true|false], in command help. The flag still
+// accepts both --flag and --flag=false.
+type helpBoolValue struct{ pflag.Value }
+
+func hideBooleanValuesInHelp(root *cobra.Command) {
+	seen := make(map[*pflag.Flag]bool)
+	var visit func(*cobra.Command)
+	visit = func(cmd *cobra.Command) {
+		cmd.InitDefaultHelpFlag()
+		cmd.LocalFlags().VisitAll(func(flag *pflag.Flag) {
+			if seen[flag] || flag.Value.Type() != "bool" {
+				return
+			}
+			seen[flag] = true
+			flag.Value = helpBoolValue{Value: flag.Value}
+			if flag.NoOptDefVal == "" {
+				flag.NoOptDefVal = "true"
+			}
+		})
+		for _, child := range cmd.Commands() {
+			visit(child)
+		}
+	}
+	visit(root)
 }
 
 // Cobra positional validators return ordinary errors. Classify them at the
@@ -269,13 +298,6 @@ func (a *App) maybeSync(ctx context.Context, c config.Config, s *notebook.Store,
 	}
 	max, _ := time.ParseDuration(c.Git.MaxInterval)
 	g := syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}
-	hasOrigin, e := g.HasOrigin(ctx)
-	if e != nil {
-		return SavedSyncError{Err: e}
-	}
-	if !hasOrigin {
-		return nil
-	}
 	for _, id := range ids {
 		if ignored, e := g.Ignored(ctx, id); e == nil && ignored {
 			_, _ = fmt.Fprintf(a.Err, "warning: %s is ignored by Git and will not sync\n", termtext.Line(id))

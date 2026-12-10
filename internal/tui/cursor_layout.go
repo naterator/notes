@@ -36,6 +36,29 @@ func cursorWidgetCursor(widget cursorWidget, native bool) *tea.Cursor {
 	return widget.Cursor()
 }
 
+// syncCursorModes applies the terminal's cursor policy during the update
+// phase. Rendering uses local widget copies for inputs, but the editor's
+// Markdown projection needs its textarea's virtual-cursor flag while it
+// paints the active source row, so that state cannot be derived inside View.
+func (m *Model) syncCursorModes() {
+	if m == nil {
+		return
+	}
+	native := m.realCursor
+	m.Query.SetVirtualCursor(!native)
+	m.CommandPrompt.SetVirtualCursor(!native)
+	m.Prompt.SetVirtualCursor(!native || m.notebookWriteOwnsDialog())
+	for i := range m.Fields {
+		m.Fields[i].SetVirtualCursor(!native || (m.Overlay == "new" && i == m.Field && m.notebookWriteOwnsDialog()))
+	}
+	if m.Editor != nil {
+		m.Editor.Area.SetVirtualCursor(!native)
+	}
+	if m.noteSearchInput != nil {
+		m.noteSearchInput.field.SetVirtualCursor(!native)
+	}
+}
+
 // These compile-time assertions keep the API use pinned to the Bubbles
 // versions selected by go.mod. In particular, both widgets expose the
 // SetVirtualCursor/Cursor pair used by the phase-4 native cursor.
@@ -178,24 +201,40 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 	switch {
 	case m.Overlay == "command":
 		owner = cursorOwnerPalette
-		widget = m.CommandPrompt.Cursor()
+		prompt := m.CommandPrompt
+		prompt.Prompt = "› "
+		prompt.Placeholder = "Find a command"
+		prompt.SetVirtualCursor(false)
+		columns := measurePaletteColumns(m.paletteCommands())
+		widget = inputRenderCopy(&prompt, columns.width(m.Width)-4).Cursor()
 		overlay := m.pointerFrame.overlay
 		origin = l.paletteCursorOrigin(m.Width, m.Height, overlay.Dx(), overlay.Dy())
 	case m.Overlay == "new" && len(m.Fields) > 0:
 		field := min(max(m.Field, 0), len(m.Fields)-1)
 		owner = cursorOwnerPalette
-		widget = m.Fields[field].Cursor()
-		width, height := overlayFrameSize(m.overlayView())
-		label := focusLabel(m.Fields[field].Placeholder, true) + " "
+		width := max(40, min(m.Width-4, 90))
+		inner := width - 4
+		input := m.Fields[field]
+		label := focusLabel(input.Placeholder, true) + " "
+		input.SetVirtualCursor(false)
+		widget = inputRenderCopy(&input, inner-lipgloss.Width(label)).Cursor()
+		_, height := overlayFrameSize(m.overlayView())
 		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 2+lipgloss.Width(label), 3+field)
 	case m.Overlay == "tags":
 		owner = cursorOwnerPalette
-		widget = m.Prompt.Cursor()
-		width, height := overlayFrameSize(m.overlayView())
+		width := max(40, min(m.Width-4, 90))
+		inner := width - 4
+		prompt := m.Prompt
+		prompt.SetVirtualCursor(false)
+		widget = inputRenderCopy(&prompt, inner-6).Cursor()
+		_, height := overlayFrameSize(m.overlayView())
 		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 8, 3)
 	case m.Overlay == "note-batch" && m.treeBatch.editingPrompt():
 		owner = cursorOwnerPalette
-		widget = m.Prompt.Cursor()
+		prompt := m.Prompt
+		prompt.SetVirtualCursor(false)
+		width := max(40, min(m.Width-4, 90)) - 4
+		widget = inputRenderCopy(&prompt, width).Cursor()
 		width, height := overlayFrameSize(m.overlayView())
 		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 2, 4)
 	case (m.Overlay == "settings" || m.Overlay == "help") && m.dialogCursor != nil:
@@ -204,14 +243,23 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 		origin = tea.Position{X: m.pointerFrame.overlay.Min.X, Y: m.pointerFrame.overlay.Min.Y}
 	case m.Overlay == "find" && m.noteSearchInput != nil:
 		owner = cursorOwnerFooter
-		widget = m.noteSearchInput.field.Cursor()
+		field := m.noteSearchInput.field
+		field.SetVirtualCursor(false)
+		widget = inputRenderCopy(&field, l.width).Cursor()
 		origin = l.footerCursorOrigin(searchHeight)
 	case m.Overlay != "":
 		// Substitute and the remaining dialogs are not text-input frames.
 		return nil
 	case m.Focus == "search":
 		owner = cursorOwnerSearch
-		widget = m.Query.Cursor()
+		query := m.Query
+		query.SetVirtualCursor(false)
+		logo, rightPadding := m.nativeLogo(), 0
+		if logo == "" {
+			logo, rightPadding = "\n"+m.textLogo(1), logoRightPadding
+		}
+		leftWidth := l.width - lipgloss.Width(logo) - rightPadding
+		widget = inputRenderCopy(&query, leftWidth-4).Cursor()
 		origin = l.searchCursorOrigin(searchHeight)
 	case m.Focus == "editor" && m.Editor != nil:
 		owner = cursorOwnerEditor

@@ -273,7 +273,18 @@ func (a *App) syncCommands() {
 		if e != nil {
 			return e
 		}
-		return (syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}).Sync(cmd.Context(), message, false)
+		client := syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}
+		hasOrigin, e := client.HasOrigin(cmd.Context())
+		if e != nil {
+			return e
+		}
+		if e = client.Sync(cmd.Context(), message, false); e != nil {
+			return e
+		}
+		if !hasOrigin {
+			_, e = fmt.Fprintln(a.Out, "Local Git history saved; add origin to enable remote sync")
+		}
+		return e
 	}}
 	cmd.Flags().StringVarP(&message, "message", "m", "", "commit message")
 	status := &cobra.Command{Use: "status", Short: "Show local Git sync state", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

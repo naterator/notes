@@ -338,7 +338,19 @@ func (e *Editor) replaceText(s string, pos int) {
 	if e.SingleLine {
 		s = singleLineSearch(s)
 	}
-	e.Text = []rune(s)
+	runeLen := utf8.RuneCountInString(s)
+	if cap(e.Text) < runeLen {
+		e.Text = make([]rune, runeLen)
+	} else {
+		e.Text = e.Text[:runeLen]
+	}
+	runeIndex := 0
+	for _, r := range s {
+		// Decode into the compact rune slice while reusing its backing array
+		// across undo and redo.
+		e.Text[runeIndex] = r
+		runeIndex++
+	}
 	e.rev++
 	e.Selecting = false
 	e.Pos = e.clampPos(pos)
@@ -669,25 +681,43 @@ func (e *Editor) insert(s string) bool {
 		s = singleLineSearch(s)
 	}
 	pos := e.clampPos(e.Pos)
-	base := e.Text
+	a, b := pos, pos
+	selected := false
 	if e.Flavor == "traditional" && e.Selecting {
-		if a, b, ok := e.selectionRange(); ok {
-			base = append(append([]rune{}, e.Text[:a]...), e.Text[b:]...)
-			pos = a
+		if start, end, ok := e.selectionRange(); ok {
+			a, b, pos, selected = start, end, start, true
 		}
 	}
 	r := []rune(s)
-	next := make([]rune, 0, len(base)+len(r))
-	next = append(next, base[:pos]...)
-	next = append(next, r...)
-	next = append(next, base[pos:]...)
-	if runeBytes(next) > maxEditable {
+	oldLen := len(e.Text)
+	removed := b - a
+	newLen := oldLen - removed + len(r)
+	if runeBytes(e.Text)-runeBytes(e.Text[a:b])+runeBytes(r) > maxEditable {
 		return false
 	}
-	e.Text = next
+	changed := true
+	if selected && removed == len(r) {
+		changed = false
+		for i := range r {
+			if e.Text[a+i] != r[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	if newLen > oldLen {
+		e.Text = append(e.Text, make([]rune, newLen-oldLen)...)
+		copy(e.Text[b+len(r)-removed:], e.Text[b:oldLen])
+	} else {
+		copy(e.Text[a+len(r):], e.Text[b:oldLen])
+		e.Text = e.Text[:newLen]
+	}
+	copy(e.Text[a:a+len(r)], r)
 	e.Selecting = false
 	e.Pos = pos + len(r)
-	e.rev++
+	if changed {
+		e.rev++
+	}
 	e.render()
 	return true
 }
@@ -1572,6 +1602,27 @@ func (e *Editor) UndoEdit() {
 	e.replaceText(s.Text, s.Pos)
 	e.translateJumpPositions(before.Text)
 }
+
+// undoEntry keeps Traditional entry mode active while undoing the current
+// typing group. Once that group is empty, it falls back to the previous
+// command-level edit. Resetting the entry base makes the next group undoable
+// independently without leaving the entry field.
+func (e *Editor) undoEntry() bool {
+	if e.Value() != e.insertBase.Text {
+		e.replaceText(e.insertBase.Text, e.insertBase.Pos)
+		base := e.snapshot()
+		e.insertBase, e.insertStart = base, base
+		return true
+	}
+	if len(e.Undo) == 0 {
+		return false
+	}
+	e.UndoEdit()
+	base := e.snapshot()
+	e.insertBase, e.insertStart = base, base
+	return true
+}
+
 func (e *Editor) RedoEdit() {
 	if len(e.Redo) == 0 {
 		return
@@ -1619,7 +1670,7 @@ func (e *Editor) operatorRange(op, motion string, count int) (a, b int, linewise
 	case "_":
 		motion = op
 	}
-	a, b = e.Pos, e.Pos
+	a = e.Pos
 	switch motion {
 	case "H", "M", "L":
 		target := e.lineStart(e.screenMotionPosition(motion, count))
@@ -2054,14 +2105,20 @@ func (e *Editor) handleNormal(k string) bool {
 			end := e.Pos + max(1, e.PendingCount)
 			if end <= e.lineEnd(e.Pos) {
 				before := e.snapshot()
+				changed := false
 				for pos := e.Pos; pos < end; pos++ {
-					e.Text[pos] = replacement[0]
+					if e.Text[pos] != replacement[0] {
+						e.Text[pos] = replacement[0]
+						changed = true
+					}
 				}
-				e.rev++
 				e.Pos = end - 1
-				e.pushUndo(before)
-				e.lastEdit = "r" + k
-				e.lastCount = max(1, e.PendingCount)
+				if changed {
+					e.rev++
+					e.pushUndo(before)
+					e.lastEdit = "r" + k
+					e.lastCount = max(1, e.PendingCount)
+				}
 				e.render()
 			}
 		}
@@ -2732,6 +2789,9 @@ func (e *Editor) SearchWord() (string, int) {
 
 func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 	key := keyName(k)
+	if key == "ctrl+_" && e.Flavor == "traditional" && e.Mode == "ENTRY" {
+		return e.undoEntry()
+	}
 	if e.Flavor == "vim" && e.Mode == "INSERT" && (key == "ctrl+n" || key == "ctrl+p") {
 		return e.completeInsert(key)
 	}

@@ -86,9 +86,6 @@ func tagSpansInRange(source []byte, start, end int) []TagSpan {
 				continue
 			}
 		}
-		if a > 0 && source[a-1] == '\\' {
-			continue
-		}
 		if z < len(source) {
 			next, _ := utf8.DecodeRune(source[z:])
 			if unicode.IsLetter(next) || unicode.IsNumber(next) || next == '_' || next == '-' {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
 	"github.com/naterator/notes/pkg/notebook"
@@ -21,6 +22,11 @@ import (
 
 func modelFixture(t *testing.T, mode string) *Model {
 	t.Helper()
+	// Keep fixture repositories independent of the developer checkout's Git
+	// signing and identity policy. Production sync still inherits repository
+	// configuration, while tests that need signing set it explicitly.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	base := t.TempDir()
 	c := config.Defaults(filepath.Join(base, "config.toml"))
 	c.Repo = filepath.Join(base, "repo")
@@ -36,6 +42,16 @@ func modelFixture(t *testing.T, mode string) *Model {
 		t.Fatal(e)
 	}
 	return m
+}
+
+func configureTestGitIdentity(t *testing.T, repo string) {
+	t.Helper()
+	for _, args := range [][]string{{"user.name", "Notes TUI Test"}, {"user.email", "notes-tui@example.invalid"}, {"commit.gpgsign", "false"}} {
+		command := exec.Command("git", append([]string{"-C", repo, "config"}, args...)...)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git config %v: %v: %s", args, err, output)
+		}
+	}
 }
 func TestTUIRequiresActualTerminal(t *testing.T) {
 	input, err := os.Open(os.DevNull)
@@ -58,6 +74,7 @@ func TestLocalRepoWithoutOriginShowsSetupHint(t *testing.T) {
 	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	configureTestGitIdentity(t, m.Store.Repo)
 	cmd := m.startSync(true)
 	if cmd == nil || !m.SyncRunning {
 		t.Fatalf("unconfigured sync did not start in background: command %v, running %t", cmd, m.SyncRunning)
@@ -802,6 +819,99 @@ func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 		t.Fatalf("clear filter failed: %q", m.SelectedTag)
 	}
 }
+
+func TestSidebarSearchTermsRankTitlesAndShowIndependentMatches(t *testing.T) {
+	notes := []notebook.Note{
+		{ID: "body.md", Title: "A note", Content: []byte("pick a trail for lunch")},
+		{ID: "title.md", Title: "Lunch plans", Content: []byte("pick a trail")},
+		{ID: "phrase.md", Title: "Other", Content: []byte("pick a trail")},
+	}
+	rows := buildRowsForSelection(notes, `lunch "pick a trail"`, allGroupKey, map[string]bool{allGroupKey: true})
+	var results []treeRow
+	for _, row := range rows {
+		if !row.Root {
+			results = append(results, row)
+		}
+	}
+	if len(results) != 2 {
+		t.Fatalf("search results = %#v, want two independent matches", results)
+	}
+	if results[0].ID != "title.md" {
+		t.Fatalf("title match did not rank first: %#v", results)
+	}
+	if results[0].Snippet == "" || !strings.Contains(strings.ToLower(results[0].Snippet), "lunch") {
+		t.Fatalf("title match has no explanatory snippet: %#v", results[0])
+	}
+}
+
+func TestSidebarFilteredCountsAndNestedDepth(t *testing.T) {
+	notes := []notebook.Note{
+		{ID: "one.md", Title: "One", Tags: []string{"work/project/deep"}, Content: []byte("needle")},
+		{ID: "two.md", Title: "Two", Tags: []string{"work/project"}, Content: []byte("other")},
+		{ID: "three.md", Title: "Three", Tags: []string{"work"}, Content: []byte("other")},
+		{ID: "four.md", Title: "Four", Content: []byte("other")},
+	}
+	rows := buildRowsForSelection(notes, "needle", allGroupKey, map[string]bool{allGroupKey: true})
+	var labels = make(map[string]string)
+	for _, row := range rows {
+		if row.Root {
+			labels[row.Tag] = row.Label
+		}
+	}
+	if !strings.Contains(labels["all"], "(1/4)") || !strings.Contains(labels["work"], "(1/3)") {
+		t.Fatalf("filtered counts = %#v", labels)
+	}
+	var project, deep string
+	for _, row := range rows {
+		switch row.Tag {
+		case "work/project":
+			project = row.Label
+		case "work/project/deep":
+			deep = row.Label
+		}
+	}
+	project = strings.TrimPrefix(project, "▸ ")
+	deep = strings.TrimPrefix(deep, "▸ ")
+	if lipgloss.Width(project)-lipgloss.Width(strings.TrimLeft(project, " ")) != 4 || lipgloss.Width(deep)-lipgloss.Width(strings.TrimLeft(deep, " ")) != 6 {
+		t.Fatalf("nested tag indentation project=%q deep=%q", project, deep)
+	}
+}
+
+func TestSearchStatusShowsSelectedMatchSnippet(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Query.SetValue("lunch")
+	m.Rows = []treeRow{{Root: true, Tag: "all"}, {ID: "pack.md", Label: "  Pack lunch", Snippet: "Pack lunch for the trail"}}
+	m.Selected = 1
+	if got := m.footerStatus(); !strings.Contains(got, "match: Pack lunch for the trail") {
+		t.Fatalf("footer omitted selected search snippet: %q", got)
+	}
+}
+
+func TestSearchSnippetKeepsMatchNearEndOfLongUnicodeLine(t *testing.T) {
+	note := notebook.Note{Content: []byte("Title\n" + strings.Repeat("Ⱥ", 500) + " Pack lunch\nTail")}
+	candidate, ok := searchCandidateForNote(note, []string{"lunch"})
+	if !ok || !strings.Contains(candidate.snippet, "Pack lunch") || !strings.HasPrefix(candidate.snippet, "…") {
+		t.Fatalf("long Unicode line yielded snippet %q, matched %t", candidate.snippet, ok)
+	}
+}
+
+func TestCompactSidebarKeepsTagCountsVisible(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Config.Color = "never"
+	m.Rows = []treeRow{{Root: true, Label: "▸ #a-very-long-tag-name (12)"}}
+	m.Selected = 0
+	line := m.treeView(1, compactSidebarWidth, 0.5)
+	if !strings.Contains(line, "(12)") {
+		t.Fatalf("compact sidebar clipped tag count: %q", line)
+	}
+	if got := lipgloss.Width(line); got > compactSidebarWidth {
+		t.Fatalf("compact sidebar row width = %d, want <= %d", got, compactSidebarWidth)
+	}
+	if !strings.HasSuffix(strings.TrimRight(line, " "), "(12)") {
+		t.Fatalf("tag count is not right aligned: %q", line)
+	}
+}
+
 func TestSearchDebounceDropsStaleResults(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Query.SetValue("question")
@@ -929,6 +1039,7 @@ func TestAutosyncExitWaitsForSavedEdit(t *testing.T) {
 	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	configureTestGitIdentity(t, m.Store.Repo)
 	m.Config.Git.AutoSync = true
 	m.Config.Git.MaxInterval = "5m"
 	if err := m.open("question.md"); err != nil {
@@ -952,6 +1063,7 @@ func TestAutosyncNoOriginProbeIsQuietAndRetainsPendingWrite(t *testing.T) {
 	if err := m.Sync.EnsureRepo(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	configureTestGitIdentity(t, m.Store.Repo)
 	m.Config.Git.AutoSync = true
 	m.Config.Git.MaxInterval = "1m"
 	m.markChanged("question.md")
@@ -962,8 +1074,11 @@ func TestAutosyncNoOriginProbeIsQuietAndRetainsPendingWrite(t *testing.T) {
 		t.Fatal("missing local-only probe")
 	}
 	_, _ = m.Update(cmd())
-	if m.Message != "keep this status" || len(m.PendingWrites) != 1 || !m.SyncPending {
-		t.Fatalf("automatic no-origin probe changed status or forgot pending write: message=%q pending=%v syncPending=%t", m.Message, m.PendingWrites, m.SyncPending)
+	if m.Message != "keep this status" || len(m.PendingWrites) != 0 || m.SyncPending {
+		t.Fatalf("automatic no-origin sync changed status or left local write pending: message=%q pending=%v syncPending=%t", m.Message, m.PendingWrites, m.SyncPending)
+	}
+	if _, err := exec.Command("git", "-C", m.Store.Repo, "rev-parse", "--verify", "HEAD").Output(); err != nil {
+		t.Fatalf("automatic no-origin sync did not create local history: %v", err)
 	}
 	// A later probe remains quiet while still allowing origin discovery.
 	m.NextDue = time.Time{}
@@ -973,7 +1088,7 @@ func TestAutosyncNoOriginProbeIsQuietAndRetainsPendingWrite(t *testing.T) {
 		t.Fatal("missing repeated local-only probe")
 	}
 	_, _ = m.Update(cmd())
-	if m.Message != "keep this status" || len(m.PendingWrites) != 1 || !m.SyncPending {
+	if m.Message != "keep this status" || len(m.PendingWrites) != 0 || m.SyncPending {
 		t.Fatalf("repeated no-origin probe changed state: message=%q pending=%v syncPending=%t", m.Message, m.PendingWrites, m.SyncPending)
 	}
 

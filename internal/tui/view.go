@@ -108,17 +108,25 @@ func (m *Model) paddedBlockAt(content string, width, height int, background stri
 	return m.blockAt(strings.Join(lines, "\n"), width, height, background, brightness)
 }
 
-func inputView(input *textinput.Model, width int) string {
+func inputRenderCopy(input *textinput.Model, width int) textinput.Model {
+	// Bubbles' text input keeps its width and horizontal viewport on the
+	// widget. Render a copy so a frame calculation cannot change the model's
+	// cursor geometry merely because a pane was painted at a different width.
+	render := *input
 	// The widget's width excludes its prompt and cursor cell.
-	width = max(1, width-lipgloss.Width(input.Prompt)-1)
-	if input.Width() != width {
-		pos := input.Position()
-		input.SetWidth(width)
+	width = max(1, width-lipgloss.Width(render.Prompt)-1)
+	if render.Width() != width {
+		pos := render.Position()
+		render.SetWidth(width)
 		// SetWidth alone leaves the widget's horizontal viewport unchanged.
-		input.CursorStart()
-		input.SetCursor(pos)
+		render.CursorStart()
+		render.SetCursor(pos)
 	}
-	return safeInputView(*input)
+	return render
+}
+
+func inputView(input *textinput.Model, width int) string {
+	return safeInputView(inputRenderCopy(input, width))
 }
 
 // Render a copy so showing an unusual setting or query preserves its actual value.
@@ -162,6 +170,9 @@ func (m *Model) treeView(height, width int, level float64) string {
 			prefix = "* "
 		}
 		line := prefix + termtext.Line(r.Label)
+		if r.Root {
+			line = treeRootLine(prefix, termtext.Line(r.Label), width)
+		}
 		line = clipText(line, width)
 		if i == m.Selected || selected {
 			line = m.selectedPaneStyle(level).Width(width).Render(line)
@@ -169,6 +180,22 @@ func (m *Model) treeView(height, width int, level float64) string {
 		lines = append(lines, line)
 	}
 	return strings.Join(lines, "\n")
+}
+
+// treeRootLine reserves the final count column before clipping a long tag
+// label. Counts stay visible in the compact sidebar while the label absorbs
+// truncation and preserves the tree's current prefix and indentation.
+func treeRootLine(prefix, label string, width int) string {
+	countStart := strings.LastIndex(label, " (")
+	if countStart < 0 || !strings.HasSuffix(label, ")") {
+		return prefix + label
+	}
+	name, count := label[:countStart], label[countStart+1:]
+	countWidth := lipgloss.Width(count)
+	available := max(1, width-lipgloss.Width(prefix)-countWidth-1)
+	name = clipText(name, available)
+	padding := max(1, width-lipgloss.Width(prefix)-lipgloss.Width(name)-countWidth)
+	return prefix + name + strings.Repeat(" ", padding) + count
 }
 func (m *Model) overlayView() string {
 	width := max(40, min(m.Width-4, 90))
@@ -192,15 +219,18 @@ func (m *Model) overlayView() string {
 	case "warnings":
 		lines := scanWarningLines(m.ScanIssues)
 		window := max(5, m.Height-10)
-		m.ScanOffset = min(max(0, m.ScanOffset), max(0, len(lines)-window))
-		end := min(len(lines), m.ScanOffset+window)
-		title = fmt.Sprintf("Scan warnings (%d-%d/%d)", m.ScanOffset+1, end, len(lines))
-		body = strings.Join(lines[m.ScanOffset:end], "\n") + "\n\nEsc close · j/k scroll · Ctrl+F/B page"
+		offset := min(max(0, m.ScanOffset), max(0, len(lines)-window))
+		end := min(len(lines), offset+window)
+		title = fmt.Sprintf("Scan warnings (%d-%d/%d)", offset+1, end, len(lines))
+		body = strings.Join(lines[offset:end], "\n") + "\n\nEsc close · j/k scroll · Ctrl+F/B page"
 	case "new":
 		title = "New note"
 		for i, f := range m.Fields {
 			label := focusLabel(f.Placeholder, i == m.Field) + " "
-			body += label + inputView(&m.Fields[i], inner-lipgloss.Width(label)) + "\n"
+			field := f
+			field.SetVirtualCursor(!m.realCursor || (i == m.Field && m.notebookWriteOwnsDialog()))
+			m.styleInput(&field, m.panelBackground())
+			body += label + inputView(&field, inner-lipgloss.Width(label)) + "\n"
 		}
 		body += "\nTab next field · Enter advance/create · Esc cancel"
 		if m.DialogMessage != "" {
@@ -208,7 +238,10 @@ func (m *Model) overlayView() string {
 		}
 	case "tags":
 		title = "Edit tags"
-		body = "Tags: " + inputView(&m.Prompt, inner-6) + "\n\nSpace-separated tags · Enter apply · Esc cancel"
+		prompt := m.Prompt
+		prompt.SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
+		m.styleInput(&prompt, m.panelBackground())
+		body = "Tags: " + inputView(&prompt, inner-6) + "\n\nSpace-separated tags · Enter apply · Esc cancel"
 		if m.DialogMessage != "" {
 			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
@@ -251,11 +284,13 @@ func (m *Model) searchBar(width int, field string, level float64) string {
 	height := m.searchBarHeight()
 	leftWidth := width - lipgloss.Width(logo) - rightPadding
 	textWidth := leftWidth - 4 // paddedBlock leaves two columns on each side.
-	m.styleInputAt(&m.Query, field, level)
+	query := m.Query
+	query.SetVirtualCursor(!m.realCursor)
+	m.styleInputAt(&query, field, level)
 	title := m.paneTitleAt("Search all notes", textWidth, m.Focus == "search", field, level)
 	// Like the other panes, a taller card leaves a blank row under the title.
 	gap := strings.Repeat("\n", height-3)
-	left := m.paddedBlockAt("\n"+title+gap+inputView(&m.Query, textWidth), leftWidth, height, field, level)
+	left := m.paddedBlockAt("\n"+title+gap+inputView(&query, textWidth), leftWidth, height, field, level)
 	row := lipgloss.JoinHorizontal(lipgloss.Top, left, logo)
 	return m.blockAt(row, width, height, field, level)
 }
@@ -270,23 +305,10 @@ func (m *Model) View() tea.View {
 		v.AltScreen = true
 		return v
 	}
-	m.refreshStyles()
 	if m.Width < 80 || m.Height < 16 {
 		v := tea.NewView("Resize terminal to at least 80×16. Your notes remain open.")
 		v.AltScreen = true
 		return v
-	}
-	m.Query.SetVirtualCursor(!m.realCursor)
-	m.CommandPrompt.SetVirtualCursor(!m.realCursor)
-	m.Prompt.SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
-	if m.Overlay == "new" && m.Field >= 0 && m.Field < len(m.Fields) {
-		m.Fields[m.Field].SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
-	}
-	if m.Editor != nil {
-		m.Editor.Area.SetVirtualCursor(!m.realCursor)
-	}
-	if m.noteSearchInput != nil {
-		m.noteSearchInput.field.SetVirtualCursor(!m.realCursor)
 	}
 	if m.Overlay != "" && m.Overlay != "find" && m.Overlay != "substitute" {
 		overlay := m.overlayView()
@@ -301,9 +323,6 @@ func (m *Model) View() tea.View {
 			v.Cursor = m.frameCursor(m.layout(), nil)
 		}
 		return v
-	}
-	if m.searchHeight != m.searchBarHeight() {
-		m.sizeEditor() // The native logo arrived or color was toggled.
 	}
 	l := m.layout()
 	treeFirst, treeLast := m.treeViewport(l.treeHeight())
@@ -349,8 +368,10 @@ func (m *Model) View() tea.View {
 	status := m.footerStatus()
 	hintsText := m.drawFooterHints(m.footerHints(), l.width)
 	if input := m.noteSearchInput; m.Overlay == "find" && input != nil {
-		m.styleInput(&input.field, canvas)
-		status = inputView(&input.field, l.width)
+		field := input.field
+		field.SetVirtualCursor(!m.realCursor)
+		m.styleInput(&field, canvas)
+		status = inputView(&field, l.width)
 		hintsText = m.drawFooterHints([]footerHint{{"enter", "search"}, {"esc", "cancel"}, {"↑↓", "history"}}, l.width)
 		if input.status != "" {
 			hintsText = termtext.Line(input.status)
@@ -457,6 +478,7 @@ func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, 
 		defer func() { _, _ = io.WriteString(out, ansi.ResetModeLightDark) }()
 	}
 	m.deferMarkdown = true
+	m.syncCursorModes()
 	m.sizeEditor()
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
 	_, e = p.Run()

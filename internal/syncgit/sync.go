@@ -290,9 +290,6 @@ func (g Client) preflight(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("notes repository has detached HEAD or no branch: %w", err)
 	}
-	if _, err = g.run(ctx, false, "remote", "get-url", "origin"); err != nil {
-		return "", fmt.Errorf("origin remote is required: %w", err)
-	}
 	for _, ref := range []string{"MERGE_HEAD", "REBASE_HEAD"} {
 		if _, err = g.run(ctx, false, "rev-parse", "-q", "--verify", ref); err == nil {
 			return "", fmt.Errorf("%w: Git %s is in progress", ErrConflict, ref)
@@ -377,6 +374,36 @@ func consumeNUL(data *[]byte) (string, bool) {
 	value := string((*data)[:end])
 	*data = (*data)[end+1:]
 	return value, true
+}
+
+func defaultCommitMessage(paths []string) string {
+	labels := make([]string, 0, min(len(paths), 3))
+	for _, path := range paths {
+		label := filepath.ToSlash(path)
+		label = strings.TrimSuffix(label, filepath.Ext(label))
+		if label == "" {
+			continue
+		}
+		labels = append(labels, label)
+		if len(labels) == 3 {
+			break
+		}
+	}
+	if len(paths) == 1 {
+		if len(labels) == 1 {
+			return "notes: update note " + labels[0]
+		}
+		return "notes: update 1 note"
+	}
+	message := fmt.Sprintf("notes: update %d notes", len(paths))
+	if len(labels) > 0 {
+		message += " (" + strings.Join(labels, ", ")
+		if len(paths) > len(labels) {
+			message += fmt.Sprintf(" +%d", len(paths)-len(labels))
+		}
+		message += ")"
+	}
+	return message
 }
 
 // changed returns working-tree paths. Rename/copy records are rejected during
@@ -853,7 +880,7 @@ func (g Client) Status(ctx context.Context) (Status, error) {
 	if origin, err := g.HasOrigin(ctx); err != nil {
 		return Status{}, err
 	} else if !origin {
-		addStatusBlocker(&blockers, "origin_missing", "origin remote is required for Git sync")
+		addStatusBlocker(&blockers, "origin_missing", "origin remote is not configured; local Git history will be kept until one is added")
 	} else if err := g.addStatusTracking(ctx, &s, &blockers); err != nil {
 		return Status{}, err
 	}
@@ -889,6 +916,11 @@ func (g Client) DueIn(ctx context.Context, max time.Duration) (time.Duration, er
 			return 0, fmt.Errorf("invalid last sync time: %w", err)
 		}
 		return max - elapsedSince(g.now(), last), nil
+	}
+	for _, blocker := range st.Blockers {
+		if blocker.Code == "origin_missing" {
+			return 0, nil
+		}
 	}
 	log, err := g.run(ctx, false, "log", "-1", "--format=%ct")
 	if err != nil {
@@ -947,7 +979,7 @@ func (g Client) mergeRef(ctx context.Context, ref string) error {
 		where = " in " + strings.Join(files, ", ")
 	}
 	if _, abortErr := g.run(checkCtx, false, "merge", "--abort"); abortErr != nil {
-		return fmt.Errorf("%w%s: pull failed: %v; merge abort failed: %v", ErrConflict, where, mergeErr, abortErr)
+		return fmt.Errorf("%w%s: pull failed: %w; merge abort failed: %w", ErrConflict, where, mergeErr, abortErr)
 	}
 	if _, mergeStateErr := g.run(checkCtx, false, "rev-parse", "-q", "--verify", "MERGE_HEAD"); mergeStateErr == nil {
 		return fmt.Errorf("%w%s: merge abort returned success but MERGE_HEAD remains; resolve Git state manually", ErrConflict, where)
@@ -955,7 +987,7 @@ func (g Client) mergeRef(ctx context.Context, ref string) error {
 	if unresolvedAfter, checkErr := g.run(checkCtx, false, "ls-files", "-u", "-z"); checkErr != nil || unresolvedAfter != "" {
 		return fmt.Errorf("%w%s: unresolved Git paths remain after abort; resolve Git state manually", ErrConflict, where)
 	}
-	return fmt.Errorf("%w%s: pull failed; local notes remain committed: %v", ErrConflict, where, mergeErr)
+	return fmt.Errorf("%w%s: pull failed; local notes remain committed: %w", ErrConflict, where, mergeErr)
 }
 
 func (g Client) resetStaged(ctx context.Context, paths []string) error {
@@ -1093,10 +1125,18 @@ func (g Client) Sync(ctx context.Context, message string, background bool) error
 		release()
 		return err
 	}
-	remoteBranch, err := g.remoteBranch(ctx, branch)
+	hasOrigin, err := g.HasOrigin(ctx)
 	if err != nil {
 		release()
 		return err
+	}
+	remoteBranch := branch
+	if hasOrigin {
+		remoteBranch, err = g.remoteBranch(ctx, branch)
+		if err != nil {
+			release()
+			return err
+		}
 	}
 	before, err := g.snapshotPaths(paths)
 	release()
@@ -1104,7 +1144,11 @@ func (g Client) Sync(ctx context.Context, message string, background bool) error
 		return err
 	}
 
-	fetchedRevision, fetchErr := g.fetchBranch(ctx, remoteBranch)
+	var fetchedRevision string
+	var fetchErr error
+	if hasOrigin {
+		fetchedRevision, fetchErr = g.fetchBranch(ctx, remoteBranch)
+	}
 
 	release, err = g.Store.Lock(ctx)
 	if err != nil {
@@ -1223,7 +1267,7 @@ func (g Client) Sync(ctx context.Context, message string, background bool) error
 		}
 		if err != nil {
 			if message == "" {
-				message = fmt.Sprintf("notes: update %d files", len(paths))
+				message = defaultCommitMessage(paths)
 			}
 			committedTree, err = g.commitStaged(ctx, message, paths, before)
 			if errors.Is(err, errStagedContentChanged) {
@@ -1261,6 +1305,10 @@ func (g Client) Sync(ctx context.Context, message string, background bool) error
 			release()
 			return errors.New("Git commit tree or parents changed during sync; review the local branch")
 		}
+	}
+	if !hasOrigin {
+		release()
+		return nil
 	}
 	release()
 	if fetchErr != nil {

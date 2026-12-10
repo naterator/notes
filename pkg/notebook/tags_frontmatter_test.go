@@ -160,3 +160,12 @@ func TestFrontMatterFenceCannotAbsorbMarkdownBody(t *testing.T) {
 		t.Fatalf("front matter hid or moved a tag: %+v", spans)
 	}
 }
+func TestNumericAndHexLikeTagSyntax(t *testing.T) {
+	source := []byte("---\ncolor: \"#aaa\"\n---\n\nUse #42 and #FFF. Avoid \\#abc or `#123`.\n")
+	if got := strings.Join(Tags(source), ","); got != "42,fff" {
+		t.Fatalf("tags = %q, want 42,fff", got)
+	}
+	if err := ValidateTags([]string{"42", "#FFF"}); err != nil {
+		t.Fatalf("explicit tags rejected: %v", err)
+	}
+}

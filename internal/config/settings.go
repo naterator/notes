@@ -195,7 +195,11 @@ func ChangeContext(ctx context.Context, path, key, text string, unset bool, expe
 		}
 	}
 	err = withResolvedLock(ctx, target, func() error {
-		raw, err := readRaw(target)
+		document, err := readConfigDocument(target)
+		if err != nil {
+			return err
+		}
+		raw, err := parseRawConfig(document)
 		if err != nil {
 			return err
 		}
@@ -220,7 +224,7 @@ func ChangeContext(ctx context.Context, path, key, text string, unset bool, expe
 		if !changed {
 			return nil
 		}
-		return writeRawTarget(target, raw)
+		return writeRawSettingTarget(target, document, key, value, unset, raw)
 	})
 	return result, err
 }

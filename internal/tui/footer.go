@@ -170,6 +170,12 @@ func (m *Model) footerStatus() string {
 	if len(m.ScanIssues) > 0 {
 		parts = append(parts, scanSummary(len(m.ScanIssues)))
 	}
+	if m.Focus == "search" && m.Query.Value() != "" && m.Selected >= 0 && m.Selected < len(m.Rows) {
+		row := m.Rows[m.Selected]
+		if !row.Root && row.Snippet != "" {
+			parts = append(parts, "match: "+termtext.Line(row.Snippet))
+		}
+	}
 	if progress := m.notebookWriteStatus(); progress != "" {
 		parts = append(parts, termtext.Line(progress))
 	}

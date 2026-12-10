@@ -16,6 +16,7 @@ import os
 import pty
 import re
 import select
+import shlex
 import struct
 import subprocess
 import tempfile
@@ -40,17 +41,18 @@ class Recording:
         (base / "bin" / "notes").symlink_to(binary)
         config = base / "config.toml"
         config.write_text('[git]\nauto_sync = false\n[tui]\neditor_mode = "vim"\nautosave_delay = "10m"\n')
-        env = os.environ.copy()
-        for key in ("NOTES_CONFIG", "NOTES_REPO", "NOTES_THEME", "NOTES_COLOR", "NO_COLOR", "EDITOR", "VISUAL", "PROMPT_COMMAND"):
-            env.pop(key, None)
+        env = {key: os.environ[key] for key in ("LANG", "LC_ALL", "TMPDIR") if key in os.environ}
         env.update({
             "NOTES_CONFIG": str(config), "NOTES_REPO": str(base / "repo"),
             "NOTES_COLOR": "always",
             "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "user.name", "GIT_CONFIG_VALUE_0": "Notes Demo",
+            "GIT_CONFIG_KEY_1": "user.email", "GIT_CONFIG_VALUE_1": "demo@example.test",
             "TERM": "xterm-256color", "COLORTERM": "truecolor",
             # The cast renders in a text terminal without Kitty graphics.
             "TERM_PROGRAM": "Apple_Terminal",
-            "PATH": str(base / "bin") + os.pathsep + env["PATH"],
+            "PATH": str(base / "bin") + os.pathsep + os.environ.get("PATH", os.defpath),
             "HISTFILE": os.devnull,
             "XDG_STATE_HOME": str(base / "state"),
             "XDG_CACHE_HOME": str(base / "cache"),
@@ -194,6 +196,7 @@ def main():
         session = Recording(binary, base)
         try:
             session.wait("❯ ")
+            session.command("notes version", pause=0.6)
             session.mark("Open Notes")
             session.type("notes tui")
             session.key(b"\r", "[y/N]")
@@ -202,7 +205,7 @@ def main():
             session.wait("NOTES")
             session.hold(1)
             session.mark("Create and tag notes")
-            session.new_note("Weekend plans", "trip/plan ideas")
+            session.new_note("Weekend plans", "trip/plan/weekend ideas")
             session.append(
                 "## Route\n\n- **Pick a trail**\n- [ ] Pack lunch\n\n"
                 "[Trail map](https://example.test/map)\n\n"
@@ -213,49 +216,87 @@ def main():
             session.markdown_preview()
             session.new_note("Gear checklist", "trip/gear")
             session.append("- Water bottle\n- Lightweight jacket", ready=True)
-            session.mark("Search and edit")
+            session.mark("Search unordered terms and a quoted phrase")
             session.key(b"\x07")
             session.key(b"a")
-            session.type("Weekend")
+            start = len(session.output)
+            session.type('lunch "Pick a trail"')
+            session.wait("Pack lunch", start)
             session.hold(1)
             session.key(b"\r", "weekend-plans.md")
-            session.append("- Invite a friend")
+            session.key(b"G")
+            session.key(b"o", "INSERT")
+            session.key(b"\x1b", "NORMAL")
+            session.mark("Paste from the terminal in Vim NORMAL mode")
+            session.key(b"\x1b[200~- Invite a friend\x1b[201~", "Invite a friend")
+            session.hold(1)
+            session.key(b"\x13", "Saved ")
             session.mark("Open the daily journal")
             session.ex("journal", "Activities")
             session.hold(1)
             session.append("- Trail map is ready")
             session.mark("Restore the tag tree")
             session.key(b"\x07")
+            session.key(b"a")
+            session.key(b"\x15")
+            session.key(b"\x07")
             session.key(b"b", "TREE")
-            session.key(b"G")
-            session.key(b"k")
-            session.key(b"k")
-            session.key(b"\r")
-            session.key(b"G")
-            session.key(b"\r")
+            session.key(b"zR", "#trip/plan/weekend")
+            session.hold(1.5)
             session.key(b"\x07")
             session.key(b"q", "❯ ")
+            saved_tree = re.search(r"(?m)^tree_expanded\s*=.*$", (base / "config.toml").read_text())
+            assert saved_tree and "trip/plan/weekend" in saved_tree.group()
+            session.mark("Reopen with the saved tag tree")
             session.type("notes tui")
-            start = len(session.output)
             session.key(b"\r", "Search all notes")
-            session.wait("› ▾   #trip/plan (1)", start)
+            session.key(b"\x07")
+            start = len(session.output)
+            session.key(b"b", "TREE")
+            session.wait("#trip/plan/weekend", start)
             session.hold(2)
             session.mark("Find notes from the shell")
             session.key(b"\x07")
             session.key(b"q", "❯ ")
             session.key(b"\x0c")
             session.command("notes find trail --relative")
+            session.command("notes list --sort title-ignore-case --relative")
             session.command("notes tags --tree --counts")
+            session.mark("Record Git history without a remote")
+            session.command("notes sync")
+            session.command('git -C "$NOTES_REPO" log -1 --oneline')
+
+            session.mark("Undo while typing with Traditional keys")
+            session.command("notes config set tui.editor_mode traditional", pause=0.4)
+            gear = next((base / "repo").rglob("*gear-checklist.md"))
+            gear_id = gear.relative_to(base / "repo").as_posix()
+            session.type("notes tui " + shlex.quote(gear_id))
+            session.key(b"\r", "ENTRY")
+            session.key(b"\x1b[200~Draft\x1b[201~", "Draft")
+            session.hold(0.9)
+            session.key(b"\x1f")
+            session.hold(1.7)
+            session.key(b"\x07")
+            session.key(b"q", "❯ ")
             session.hold(2)
             weekend = list((base / "repo").rglob("*weekend-plans.md"))
             gear = list((base / "repo").rglob("*gear-checklist.md"))
             journal = list((base / "repo/journal").rglob("*.md"))
             assert len(weekend) == len(gear) == len(journal) == 1
             assert "Invite a friend" in weekend[0].read_text()
-            assert "#trip/plan" in weekend[0].read_text()
+            assert "#trip/plan/weekend" in weekend[0].read_text()
             assert "Lightweight jacket" in gear[0].read_text()
+            assert "Draft" not in gear[0].read_text()
             assert "#trip/gear" in gear[0].read_text()
             assert "Trail map is ready" in journal[0].read_text().partition("## Notes\n")[2]
+            subprocess.run(
+                ["git", "-C", str(base / "repo"), "rev-parse", "--verify", "HEAD"],
+                capture_output=True, check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(base / "repo"), "diff", "--exit-code"],
+                capture_output=True, check=True,
+            )
             session.save(args.output, version)
             print(f"Recorded {session.events[-1][0]:.1f}s of actual terminal output to {args.output}")
         finally:

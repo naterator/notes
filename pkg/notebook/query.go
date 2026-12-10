@@ -49,7 +49,7 @@ type Query struct {
 	TagPrefix string
 	Untagged  bool
 	Matcher   *regexp.Regexp
-	Sort      string // path (default), modified, title, or category
+	Sort      string // path (default), modified, title, title-ignore-case, or category
 	Reverse   bool
 	Limit     int // zero means all
 }
@@ -59,7 +59,7 @@ func (q Query) validateSortAndLimit() error {
 		return fmt.Errorf("%w: query limit cannot be negative", ErrInvalidInput)
 	}
 	switch q.Sort {
-	case "", "path", "modified", "title", "category":
+	case "", "path", "modified", "title", "title-ignore-case", "category":
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid query sort %q", ErrInvalidInput, q.Sort)
@@ -140,6 +140,13 @@ func filterNotes(ctx context.Context, notes []Note, f Query) ([]Note, error) {
 		}
 		out = append(out, n)
 	}
+	var sortedTitles map[string]string
+	if f.Sort == "title-ignore-case" {
+		sortedTitles = make(map[string]string, len(out))
+		for _, n := range out {
+			sortedTitles[n.Title] = strings.ToLower(n.Title)
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		switch f.Sort {
 		case "modified":
@@ -149,6 +156,10 @@ func filterNotes(ctx context.Context, notes []Note, f Query) ([]Note, error) {
 		case "title":
 			if out[i].Title != out[j].Title {
 				return out[i].Title < out[j].Title
+			}
+		case "title-ignore-case":
+			if left, right := sortedTitles[out[i].Title], sortedTitles[out[j].Title]; left != right {
+				return left < right
 			}
 		case "category":
 			if out[i].Category != out[j].Category {

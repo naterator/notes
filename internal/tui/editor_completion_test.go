@@ -34,6 +34,9 @@ func TestKeywordCompletionDirectionAndCycling(t *testing.T) {
 	if got := string(text); got != "apple apricot banana apple\napple" {
 		t.Fatalf("first Ctrl-N text = %q", got)
 	}
+	if nextCursor != cursor+3 {
+		t.Fatalf("first Ctrl-N cursor = %d, want %d", nextCursor, cursor+3)
+	}
 
 	edit, ok = forward.Cycle(CompletionForward)
 	if !ok || edit.Replacement != "apricot" || edit.End != cursor+3 || edit.Cursor != cursor+5 {

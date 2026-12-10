@@ -101,7 +101,7 @@ func parseEditorPrefixedNumber(text []rune, start, lineEnd int) (editorNumber, b
 		return editorNumber{}, false
 	}
 	prefix := string(text[start : start+2])
-	base := editorDecimalBase
+	var base int
 	switch text[start+1] {
 	case 'b', 'B':
 		base = editorBinaryBase

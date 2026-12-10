@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -196,6 +197,9 @@ func TestTopLevelShortcuts(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
 	args := []string{"--config", filepath.Join(base, "config.toml"), "--repo", filepath.Join(base, "repo")}
 	initTestRepo(t, args)
+	if _, err := run(t, "", append(args, "config", "set", "git.auto_sync", "false")...); err != nil {
+		t.Fatal(err)
+	}
 	path, err := run(t, "", append(args, "n", "Shortcut")...)
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +227,7 @@ func TestNestedShortcuts(t *testing.T) {
 	}
 
 	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
 	configPath := filepath.Join(base, "config.toml")
 	out, err := run(t, "", "--config", configPath, "co", "rend", "--json")
 	if err != nil || !json.Valid([]byte(out)) {
@@ -247,6 +252,9 @@ func TestEditFallsBackToTUIWithoutExternalEditor(t *testing.T) {
 	t.Setenv("VISUAL", "")
 	configPath := filepath.Join(base, "config.toml")
 	repo := filepath.Join(base, "repo")
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
 	initTestRepo(t, []string{"--config", configPath, "--repo", repo})
 	path, err := run(t, "", "--config", configPath, "--repo", repo, "j")
 	if err != nil {
@@ -417,6 +425,9 @@ func TestCommandsRequireExplicitRepoSetup(t *testing.T) {
 			t.Fatalf("explicit init failed: %q, %v", out, err)
 		}
 	}
+	if _, err := run(t, "", append(args, "config", "set", "git.auto_sync", "false")...); err != nil {
+		t.Fatal(err)
+	}
 	if out, err := run(t, "", append(args, "show", "existing.md")...); err != nil || out != "# Original\n" {
 		t.Fatalf("init changed existing Markdown: %q, %v", out, err)
 	}
@@ -427,8 +438,17 @@ func TestCommandsRequireExplicitRepoSetup(t *testing.T) {
 	if _, err := os.Stat(strings.TrimSpace(out)); err != nil {
 		t.Fatalf("note lost: %v", err)
 	}
-	if _, err := run(t, "", append(args, "sync")...); err == nil || !strings.Contains(err.Error(), "origin remote is required") {
-		t.Fatalf("manual sync without origin: %v", err)
+	for _, config := range [][]string{{"user.name", "Notes Test"}, {"user.email", "notes@example.invalid"}} {
+		command := exec.Command("git", append([]string{"-C", repo, "config"}, config...)...)
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("git config %v: %v: %s", config, err, output)
+		}
+	}
+	if output, err := run(t, "", append(args, "sync")...); err != nil || !strings.Contains(output, "Local Git history saved") {
+		t.Fatalf("manual sync without origin did not save local history: output=%q err=%v", output, err)
+	}
+	if output, err := run(t, "", append(args, "sync", "status")...); err != nil || !strings.Contains(output, "origin_missing") {
+		t.Fatalf("local-only sync status omitted origin guidance: output=%q err=%v", output, err)
 	}
 }
 
@@ -437,6 +457,9 @@ func TestNoOpTagEditDoesNotAttemptGit(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
 	configPath := filepath.Join(base, "config.toml")
 	repo := filepath.Join(base, "repo")
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
 	initTestRepo(t, []string{"--config", configPath, "--repo", repo})
 	path, err := run(t, "", "--config", configPath, "--repo", repo, "new", "Tagged", "--tag", "work")
 	if err != nil {
@@ -671,6 +694,199 @@ func TestThemeCompletionAndLaunchContext(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Launch") || strings.Contains(out.String(), "Source") {
 		t.Fatal("render leaked internal launch metadata")
+	}
+}
+
+func TestQuerySortHelpAndOperandCompletion(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	configPath := filepath.Join(base, "config.toml")
+	repo := filepath.Join(base, "repo")
+	args := []string{"--config", configPath, "--repo", repo}
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, args)
+	for _, title := range []string{"Zebra", "apple"} {
+		newArgs := append(args, "new", title)
+		if title == "Zebra" {
+			newArgs = append(newArgs, "--tag", "work", "--category", "docs")
+		}
+		if _, err := run(t, "", newArgs...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := run(t, "", append(args, "list", "--sort", "title-ignore-case", "--relative")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(list), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], "apple.md") || !strings.HasSuffix(lines[1], "zebra.md") {
+		t.Fatalf("case-insensitive title order: %q", list)
+	}
+	if _, err := run(t, "", append(args, "find", "a", "--sort", "title-ignore-case", "--relative")...); err != nil {
+		t.Fatalf("find accepted title-ignore-case: %v", err)
+	}
+	completion, err := run(t, "", append(args, "__complete", "list", "--sort", "")...)
+	if err != nil || !strings.Contains(completion, "title-ignore-case") {
+		t.Fatalf("sort completion: %q, %v", completion, err)
+	}
+	noteCompletion, err := run(t, "", append(args, "__complete", "show", "")...)
+	if err != nil || !strings.Contains(noteCompletion, "apple.md") || !strings.Contains(noteCompletion, "zebra.md") {
+		t.Fatalf("note completion: %q, %v", noteCompletion, err)
+	}
+	tagCompletion, err := run(t, "", append(args, "__complete", "list", "--tag", "")...)
+	if err != nil || !strings.Contains(tagCompletion, "work") {
+		t.Fatalf("tag completion: %q, %v", tagCompletion, err)
+	}
+	categoryCompletion, err := run(t, "", append(args, "__complete", "list", "--category", "")...)
+	if err != nil || !strings.Contains(categoryCompletion, "docs") {
+		t.Fatalf("category completion: %q, %v", categoryCompletion, err)
+	}
+	tagHelp, err := run(t, "", append(args, "tags", "--help")...)
+	if err != nil || !strings.Contains(tagHelp, "Add tags to one note") || !strings.Contains(tagHelp, "Remove tags from one note") {
+		t.Fatalf("tag help: %q, %v", tagHelp, err)
+	}
+	journalHelp, err := run(t, "", append(args, "journal", "--help")...)
+	if err != nil || !strings.Contains(journalHelp, "Open or create a journal note") || !strings.Contains(journalHelp, "--date") {
+		t.Fatalf("journal help: %q, %v", journalHelp, err)
+	}
+	rootHelp, err := run(t, "", "--help")
+	if err != nil || strings.Contains(rootHelp, "[=true|false]") || !strings.Contains(rootHelp, "--no-color") {
+		t.Fatalf("boolean help: %q, %v", rootHelp, err)
+	}
+	if _, err := run(t, "", "--no-color=false", "--help"); err != nil {
+		t.Fatalf("explicit boolean value: %v", err)
+	}
+}
+
+func TestCLIScopedFiltersAndTagCounts(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	configPath := filepath.Join(base, "config.toml")
+	repo := filepath.Join(base, "repo")
+	args := []string{"--config", configPath, "--repo", repo}
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, args)
+	create := func(title, path, category, body string, tags ...string) {
+		t.Helper()
+		command := append(append([]string{}, args...), "new", title, "--path", path, "--category", category, "--stdin")
+		for _, tag := range tags {
+			command = append(command, "--tag", tag)
+		}
+		if _, err := run(t, body, command...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create("Alpha", "work/project/alpha.md", "work/project", "needle alpha\n", "work", "work/project", "urgent")
+	create("Beta", "work/beta.md", "work", "needle beta\n", "work", "review")
+	create("Gamma", "other/gamma.md", "other", "needle gamma\n", "review")
+	create("Delta", "other/delta.md", "other", "needle delta\n")
+
+	findScoped := func(note string) string {
+		t.Helper()
+		out, err := run(t, "", append(append([]string{}, args...), "find", "needle", "--note", note, "--relative")...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if got := findScoped("work/project/alpha.md"); got != "work/project/alpha.md\n" {
+		t.Fatalf("scoped find alpha = %q", got)
+	}
+	if got := findScoped("work/beta.md"); got != "work/beta.md\n" {
+		t.Fatalf("scoped find beta = %q", got)
+	}
+
+	list := func(extra ...string) []string {
+		t.Helper()
+		command := append(append([]string{}, args...), "list", "--relative")
+		command = append(command, extra...)
+		out, err := run(t, "", command...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(out) == "" {
+			return nil
+		}
+		return strings.Split(strings.TrimSpace(out), "\n")
+	}
+	if got := list("--tag", "work", "--tag", "urgent"); strings.Join(got, "\n") != "work/project/alpha.md" {
+		t.Fatalf("AND tag filter = %q", got)
+	}
+	if got := list("--tag", "work", "--tag", "review"); strings.Join(got, "\n") != "work/beta.md" {
+		t.Fatalf("second AND tag filter = %q", got)
+	}
+	if got := list("--tag-prefix", "work"); strings.Join(got, "\n") != "work/beta.md\nwork/project/alpha.md" {
+		t.Fatalf("tag prefix filter = %q", got)
+	}
+	if got := list("--category", "work"); strings.Join(got, "\n") != "work/beta.md\nwork/project/alpha.md" {
+		t.Fatalf("category descendant filter = %q", got)
+	}
+	if got := list("--untagged"); strings.Join(got, "\n") != "other/delta.md" {
+		t.Fatalf("untagged filter = %q", got)
+	}
+
+	countOutput, err := run(t, "", append(append([]string{}, args...), "tags", "--counts", "--json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counts map[string]int
+	if err := json.Unmarshal([]byte(countOutput), &counts); err != nil {
+		t.Fatalf("tag counts JSON: %q: %v", countOutput, err)
+	}
+	for tag, want := range map[string]int{"work": 2, "urgent": 1, "review": 2} {
+		if counts[tag] != want {
+			t.Fatalf("tag count %q = %d, want %d: %v", tag, counts[tag], want, counts)
+		}
+	}
+	treeOutput, err := run(t, "", append(append([]string{}, args...), "tags", "--tree", "--counts", "--json")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree map[string]int
+	if err := json.Unmarshal([]byte(treeOutput), &tree); err != nil {
+		t.Fatalf("tag tree JSON: %q: %v", treeOutput, err)
+	}
+	if tree["work"] != 2 || tree["work/project"] != 1 {
+		t.Fatalf("tag tree counts = %v", tree)
+	}
+}
+
+func TestTagsSetRequiresConfirmationForInlineRemoval(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	configPath := filepath.Join(base, "config.toml")
+	repo := filepath.Join(base, "repo")
+	args := []string{"--config", configPath, "--repo", repo}
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, args)
+	create := append(append([]string{}, args...), "new", "Tagged", "--path", "tagged.md", "--tag", "remove", "--stdin")
+	if _, err := run(t, "Body #remove and #keep\n", create...); err != nil {
+		t.Fatal(err)
+	}
+	original, err := run(t, "", append(append([]string{}, args...), "show", "tagged.md")...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutConfirmation := append(append([]string{}, args...), "tags", "set", "tagged.md", "keep")
+	if out, err := run(t, "", withoutConfirmation...); ExitCode(err) != 2 || !strings.Contains(err.Error(), "requires --yes") || out != "" {
+		t.Fatalf("tag removal without confirmation: output=%q error=%v", out, err)
+	}
+	unchanged, err := run(t, "", append(append([]string{}, args...), "show", "tagged.md")...)
+	if err != nil || unchanged != original {
+		t.Fatalf("unconfirmed tag removal changed note: %q versus %q (err %v)", unchanged, original, err)
+	}
+	if out, err := run(t, "", append(withoutConfirmation, "--yes")...); err != nil || out != "" {
+		t.Fatalf("confirmed tag removal: output=%q error=%v", out, err)
+	}
+	updated, err := run(t, "", append(append([]string{}, args...), "show", "tagged.md")...)
+	if err != nil || strings.Contains(updated, "#remove") || !strings.Contains(updated, "#keep") {
+		t.Fatalf("confirmed tag removal result: %q (err %v)", updated, err)
 	}
 }
 

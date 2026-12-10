@@ -23,7 +23,7 @@ func (m *Model) shortcutOverlayRows() (shortcutHelpDocument, []string, int, int)
 func (m *Model) shortcutOverlayView() string {
 	doc, lines, width, window := m.shortcutOverlayRows()
 	help := &m.help
-	help.Offset = clampHelpOffset(help.Offset, len(lines), window)
+	offset := clampHelpOffset(help.Offset, len(lines), window)
 	filter := "/ filter"
 	if help.Filtering || help.Query != "" {
 		filter = "/" + termtext.Line(help.Query)
@@ -32,7 +32,7 @@ func (m *Model) shortcutOverlayView() string {
 		m.dialogCursor = tea.NewCursor(min(width-3, 2+ansi.StringWidth(filter)), 4)
 	}
 	body := []string{termtext.Line(doc.Legend), filter, ""}
-	body = append(body, lines[help.Offset:min(len(lines), help.Offset+window)]...)
+	body = append(body, lines[offset:min(len(lines), offset+window)]...)
 	body = append(body, "", termtext.Line(doc.Footer))
 	return m.panel("Keyboard shortcuts", strings.Join(body, "\n"), width, len(body)+4, true)
 }

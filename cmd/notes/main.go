@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
 
@@ -9,11 +8,10 @@ import (
 )
 
 func main() {
-	// A closed downstream pipe should return EPIPE so the command can exit
-	// quietly, including when the shell has pipefail enabled.
-	configureSignals()
+	ctx, stop := configureSignals()
+	defer stop()
 	app := New(os.Stdin, os.Stdout, os.Stderr)
-	if err := app.Execute(context.Background(), os.Args[1:]); err != nil {
+	if err := app.Execute(ctx, os.Args[1:]); err != nil {
 		if isBrokenPipe(err) {
 			return
 		}

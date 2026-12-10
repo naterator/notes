@@ -58,6 +58,85 @@ func TestTraditionalAndOperator(t *testing.T) {
 		t.Fatalf("dd: %q", e.Value())
 	}
 }
+
+func TestTraditionalEntryUndoKeepsEntryMode(t *testing.T) {
+	e := NewEditor("traditional", "first line\n")
+	e.Pos = len(e.Text)
+	e.Handle(key('x', "x"))
+	e.Handle(key('y', "y"))
+	if e.Value() != "first line\nxy" || e.Mode != "ENTRY" {
+		t.Fatalf("entry typing: value=%q mode=%q", e.Value(), e.Mode)
+	}
+	if !e.Handle(tea.KeyPressMsg{Code: '_', Mod: tea.ModCtrl}) { // Ctrl-_
+		t.Fatal("Ctrl-_ was not handled in entry mode")
+	}
+	if e.Value() != "first line\n" || e.Mode != "ENTRY" {
+		t.Fatalf("entry undo: value=%q mode=%q", e.Value(), e.Mode)
+	}
+	e.Handle(key('z', "z"))
+	e.Escape()
+	e.UndoEdit()
+	if e.Value() != "first line\n" {
+		t.Fatalf("undo after a second entry group: %q", e.Value())
+	}
+}
+
+func TestTraditionalSameSelectionReplacementDoesNotDirtyRevision(t *testing.T) {
+	e := NewEditor("traditional", "alpha beta\n")
+	e.SelectionStart, e.Pos, e.Selecting = 6, 10, true
+	e.render()
+	rev := e.Revision()
+	e.Paste("beta")
+	if e.Value() != "alpha beta\n" || e.Revision() != rev {
+		t.Fatalf("same selection replacement changed state: value=%q rev=%d/%d", e.Value(), e.Revision(), rev)
+	}
+}
+
+func TestVimNormalPasteIsOneUndoableEdit(t *testing.T) {
+	e := NewEditor("vim", "one\ntwo\n")
+	e.Pos = 1
+	before := e.snapshot()
+	if !e.Paste("X\nY") {
+		t.Fatal("normal paste did not change the buffer")
+	}
+	e.pushUndo(before)
+	if e.Value() != "oX\nYne\ntwo\n" {
+		t.Fatalf("normal paste value: %q", e.Value())
+	}
+	e.UndoEdit()
+	if e.Value() != "one\ntwo\n" {
+		t.Fatalf("normal paste undo: %q", e.Value())
+	}
+}
+
+func TestVimNormalBracketedPasteIsLiteralAndUndoable(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	m.Editor.Mode = "NORMAL"
+	m.Editor.Pos = 0
+	original := m.Editor.Value()
+	_, _ = m.Update(tea.PasteMsg{Content: "literal\ntext"})
+	if got := m.Editor.Value(); !strings.HasPrefix(got, "literal\ntext") || !m.Dirty {
+		t.Fatalf("normal bracketed paste: value=%q dirty=%t", got, m.Dirty)
+	}
+	m.Editor.UndoEdit()
+	if got := m.Editor.Value(); got != original {
+		t.Fatalf("normal bracketed paste undo: %q", got)
+	}
+}
+
+func TestVimReplaceSameCharacterDoesNotDirtyRevision(t *testing.T) {
+	e := NewEditor("vim", "abc\n")
+	rev := e.Revision()
+	e.handleNormal("r")
+	e.handleNormal("a")
+	if e.Value() != "abc\n" || e.Revision() != rev || len(e.Undo) != 0 {
+		t.Fatalf("same-character replace changed state: value=%q rev=%d/%d undo=%d", e.Value(), e.Revision(), rev, len(e.Undo))
+	}
+}
 func TestTraditionalSelectionReplacesUnicodeText(t *testing.T) {
 	e := NewEditor("traditional", "naïve café")
 	e.Pos = len(e.Text)

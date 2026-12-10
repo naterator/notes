@@ -21,6 +21,10 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 		if err := m.open("question.md"); err != nil {
 			t.Fatal(err)
 		}
+		// This matrix verifies geometry and palette framing. Keep Markdown
+		// transformation out of it so each cell measures layout work instead
+		// of rerunning syntax rendering for every focus and terminal size.
+		m.Config.TUI.MarkdownFormatting = false
 		for _, scheme := range theme.Names() {
 			for _, size := range [][2]int{{80, 16}, {96, 28}, {100, 30}, {127, 40}} {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", mode, scheme, size[0], size[1]), func(t *testing.T) {

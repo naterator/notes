@@ -532,13 +532,16 @@ func (m *Model) commandPaletteView() string {
 	columns := measurePaletteColumns(catalog)
 	width, height := columns.width(m.Width), m.commandPaletteHeight()
 	inner := width - 4
-	m.CommandPrompt.Prompt = "› "
-	m.CommandPrompt.Placeholder = "Find a command"
-	filterValue := strings.TrimSpace(m.CommandPrompt.Value())
+	prompt := m.CommandPrompt
+	prompt.Prompt = "› "
+	prompt.Placeholder = "Find a command"
+	prompt.SetVirtualCursor(!m.realCursor)
+	m.styleInput(&prompt, m.panelBackground())
+	filterValue := strings.TrimSpace(prompt.Value())
 	filterPrefix, filterQuery := palettePrefix(filterValue)
-	filter := m.block(inputView(&m.CommandPrompt, inner), inner, 1, m.panelBackground())
+	filter := m.block(inputView(&prompt, inner), inner, 1, m.panelBackground())
 	keyWidth, commandWidth := columns.key, columns.alias
-	items := m.matchingCommands(catalog, m.CommandPrompt.Value())
+	items := m.matchingCommands(catalog, prompt.Value())
 	suffixWidth := columns.suffixWidth()
 	labelWidth := min(columns.label, max(8, inner-suffixWidth-1))
 	selectedIndex := -1

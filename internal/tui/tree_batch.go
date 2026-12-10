@@ -246,12 +246,12 @@ func (m *Model) treeBatchView(width int) (string, string) {
 		list = state.ids
 	}
 	visible := max(1, m.Height-len(body)-10)
-	state.offset = min(max(0, state.offset), max(0, len(list)-visible))
-	for _, line := range list[state.offset:min(len(list), state.offset+visible)] {
+	offset := min(max(0, state.offset), max(0, len(list)-visible))
+	for _, line := range list[offset:min(len(list), offset+visible)] {
 		body = append(body, termtext.Line(line))
 	}
 	if len(list) > visible {
-		body = append(body, fmt.Sprintf("%d–%d of %d · ↑/↓", state.offset+1, min(len(list), state.offset+visible), len(list)))
+		body = append(body, fmt.Sprintf("%d–%d of %d · ↑/↓", offset+1, min(len(list), offset+visible), len(list)))
 	}
 	if m.DialogMessage != "" {
 		body = append(body, termtext.Line(m.DialogMessage))

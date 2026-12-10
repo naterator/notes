@@ -52,6 +52,59 @@ func TestSyncSkipsApprovedUntrackedJunkButBlocksAttachments(t *testing.T) {
 	}
 }
 
+func TestSyncHonorsRepositoryCommitSigningPolicy(t *testing.T) {
+	gitIsolation(t)
+	base := t.TempDir()
+	remote := filepath.Join(base, "remote.git")
+	git(t, "init", "--bare", "-b", "main", remote)
+	c := clone(t, base, remote, "signed")
+	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "signed", Path: "signed.md"}); err != nil {
+		t.Fatal(err)
+	}
+	gpg := filepath.Join(base, "gpg-fail")
+	if err := os.WriteFile(gpg, []byte("#!/bin/sh\nexit 42\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", c.Store.Repo, "config", "commit.gpgsign", "true")
+	git(t, "-C", c.Store.Repo, "config", "user.signingkey", "test-key")
+	git(t, "-C", c.Store.Repo, "config", "gpg.program", gpg)
+	if err := c.Sync(t.Context(), "", false); err == nil || !strings.Contains(strings.ToLower(err.Error()), "sign") {
+		t.Fatalf("signing failure was not reported: %v", err)
+	}
+	if got := git(t, "-C", c.Store.Repo, "status", "--porcelain=v1"); !strings.Contains(got, "signed.md") {
+		t.Fatalf("signing failure did not leave the note pending: %q", got)
+	}
+}
+
+func TestSyncCancelsSlowCommitSignerAndLeavesNotePending(t *testing.T) {
+	skipPOSIXShell(t)
+	gitIsolation(t)
+	base := t.TempDir()
+	remote := filepath.Join(base, "remote.git")
+	git(t, "init", "--bare", "-b", "main", remote)
+	c := clone(t, base, remote, "slow-signed")
+	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "slow signed", Path: "slow.md"}); err != nil {
+		t.Fatal(err)
+	}
+	gpg := filepath.Join(base, "gpg-slow")
+	if err := os.WriteFile(gpg, []byte("#!/bin/sh\nsleep 3\nexit 42\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	git(t, "-C", c.Store.Repo, "config", "commit.gpgsign", "true")
+	git(t, "-C", c.Store.Repo, "config", "user.signingkey", "test-key")
+	git(t, "-C", c.Store.Repo, "config", "gpg.program", gpg)
+	c.Timeout = 100 * time.Millisecond
+	if err := c.Sync(t.Context(), "", false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow signer cancellation was not reported as a deadline: %v", err)
+	}
+	if got := git(t, "-C", c.Store.Repo, "status", "--porcelain=v1"); !strings.Contains(got, "slow.md") {
+		t.Fatalf("slow signer failure did not leave the note pending: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(c.Store.Repo, ".git", "index.lock")); !os.IsNotExist(err) {
+		t.Fatalf("slow signer cancellation left index.lock: %v", err)
+	}
+}
+
 func TestSyncDoesNotCommitAfterStagedDiffDeadlineAndRetries(t *testing.T) {
 	skipPOSIXShell(t)
 	gitIsolation(t)

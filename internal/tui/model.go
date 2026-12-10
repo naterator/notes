@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -55,7 +57,11 @@ type searchMsg struct {
 type searchDueMsg struct{ Generation uint64 }
 type treeRow struct {
 	Label, ID, Tag, Key string
-	Root                bool
+	// Snippet is the first useful matching line for a filtered note. It is
+	// rendered only for the selected result so the tree remains compact while
+	// still explaining why that result matched.
+	Snippet string
+	Root    bool
 }
 
 func leaderHints(width int) (string, string) {
@@ -315,6 +321,10 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 		}
 		m.focus("editor")
 	}
+	// Widgets are styled before the first frame is requested. View remains a
+	// read-only projection and no longer needs to mutate widget styles while it
+	// renders.
+	m.refreshStyles()
 	return m, nil
 }
 func (m *Model) Init() tea.Cmd {
@@ -435,6 +445,108 @@ func noteInTagKey(n notebook.Note, key string) bool {
 	}
 }
 
+type searchCandidate struct {
+	note    notebook.Note
+	score   int
+	snippet string
+}
+
+// searchTerms accepts whitespace-separated terms and quoted phrases. Quoted
+// phrases stay together, while an unmatched quote simply consumes the rest
+// of the query. This keeps the global search forgiving and script-friendly.
+func searchTerms(query string) []string {
+	var terms []string
+	var b strings.Builder
+	quoted := false
+	flush := func() {
+		if b.Len() != 0 {
+			terms = append(terms, strings.ToLower(b.String()))
+			b.Reset()
+		}
+	}
+	for _, r := range query {
+		switch {
+		case r == '"':
+			quoted = !quoted
+		case !quoted && unicode.IsSpace(r):
+			flush()
+		default:
+			b.WriteRune(r)
+		}
+	}
+	flush()
+	return terms
+}
+
+func searchCandidateForNote(n notebook.Note, terms []string) (searchCandidate, bool) {
+	if len(terms) == 0 {
+		return searchCandidate{note: n}, true
+	}
+	title := strings.ToLower(n.Title)
+	var content, body string
+	bodyReady := false
+	var snippetSource, snippetLower string
+	snippetAt := -1
+	score := 0
+	for _, term := range terms {
+		if titleAt := strings.Index(title, term); titleAt >= 0 {
+			score++
+			if snippetAt < 0 {
+				snippetSource, snippetLower, snippetAt = n.Title, title, titleAt
+			}
+			continue
+		}
+		if !bodyReady {
+			content = string(n.Content)
+			body = strings.ToLower(content)
+			bodyReady = true
+		}
+		bodyAt := strings.Index(body, term)
+		if bodyAt < 0 {
+			return searchCandidate{}, false
+		}
+		if snippetAt < 0 {
+			snippetSource, snippetLower, snippetAt = content, body, bodyAt
+		}
+	}
+	return searchCandidate{note: n, score: score, snippet: matchSnippet(snippetSource, snippetLower, snippetAt)}, true
+}
+
+// matchSnippet maps the match's line and character column back to the original
+// text. Unicode lowercasing can change byte widths. Limit the excerpt near the
+// match so a long source line doesn't crowd it out of the footer.
+func matchSnippet(source, lower string, match int) string {
+	if match < 0 {
+		return ""
+	}
+	prefix := lower[:match]
+	for line := strings.Count(prefix, "\n"); line > 0; line-- {
+		_, source, _ = strings.Cut(source, "\n")
+	}
+	source, _, _ = strings.Cut(source, "\n")
+	column := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:])
+	startColumn := max(0, column-20)
+	start, end, current := 0, len(source), 0
+	for offset := range source {
+		if current == startColumn {
+			start = offset
+		}
+		if current == startColumn+100 {
+			end = offset
+			break
+		}
+		current++
+	}
+	snippet := strings.TrimSpace(source[start:end])
+	if start > 0 {
+		snippet = "…" + snippet
+	}
+	if end < len(source) {
+		snippet += "…"
+	}
+	return snippet
+}
+
 func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, expanded map[string]bool) []treeRow {
 	counts, untagged := notebook.TagTree(notes)
 	keys := make([]string, 0, len(counts))
@@ -442,16 +554,49 @@ func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, exp
 		keys = append(keys, tag)
 	}
 	sort.Strings(keys)
-	candidates := make([]notebook.Note, 0, len(notes))
-	query = strings.ToLower(query)
+	terms := searchTerms(query)
+	searchResults := make([]searchCandidate, 0, len(notes))
 	for _, n := range notes {
-		if !noteInTagKey(n, selectedKey) {
+		candidate, ok := searchCandidateForNote(n, terms)
+		if !ok {
 			continue
 		}
-		if query != "" && !strings.Contains(strings.ToLower(n.Title+"\n"+string(n.Content)), query) {
-			continue
+		searchResults = append(searchResults, candidate)
+	}
+	if len(terms) > 0 {
+		sort.SliceStable(searchResults, func(i, j int) bool {
+			if searchResults[i].score != searchResults[j].score {
+				return searchResults[i].score > searchResults[j].score
+			}
+			return searchResults[i].note.ID < searchResults[j].note.ID
+		})
+	}
+	matchingNotes := make([]notebook.Note, 0, len(searchResults))
+	for _, candidate := range searchResults {
+		matchingNotes = append(matchingNotes, candidate.note)
+	}
+	candidates := make([]searchCandidate, 0, len(searchResults))
+	for _, candidate := range searchResults {
+		if noteInTagKey(candidate.note, selectedKey) {
+			candidates = append(candidates, candidate)
 		}
-		candidates = append(candidates, n)
+	}
+	matchingTags, matchingUntagged := notebook.TagTree(matchingNotes)
+	matchCount := func(key string) int {
+		switch key {
+		case allGroupKey:
+			return len(matchingNotes)
+		case untaggedGroupKey:
+			return matchingUntagged
+		default:
+			return matchingTags[strings.TrimPrefix(key, "tag:")]
+		}
+	}
+	countLabel := func(name string, total, matches int) string {
+		if len(terms) == 0 {
+			return fmt.Sprintf("%s (%d)", name, total)
+		}
+		return fmt.Sprintf("%s (%d/%d)", name, matches, total)
 	}
 	rows := make([]treeRow, 0, len(notes)+len(keys)+2)
 	addRoot := func(tag, key, label string) {
@@ -462,19 +607,19 @@ func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, exp
 		}
 		rows = append(rows, treeRow{Label: label, Tag: tag, Key: key, Root: true})
 		if expanded[key] {
-			for _, n := range candidates {
-				if noteInTagKey(n, key) {
-					rows = append(rows, treeRow{Label: "  " + n.Title, ID: n.ID, Tag: tag, Key: key})
+			for _, candidate := range candidates {
+				if noteInTagKey(candidate.note, key) {
+					rows = append(rows, treeRow{Label: "  " + candidate.note.Title, ID: candidate.note.ID, Tag: tag, Key: key, Snippet: candidate.snippet})
 				}
 			}
 		}
 	}
-	addRoot("all", allGroupKey, fmt.Sprintf("All notes (%d)", len(notes)))
-	addRoot("untagged", untaggedGroupKey, fmt.Sprintf("Untagged (%d)", untagged))
+	addRoot("all", allGroupKey, countLabel("All notes", len(notes), len(matchingNotes)))
+	addRoot("untagged", untaggedGroupKey, countLabel("Untagged", untagged, matchCount(untaggedGroupKey)))
 	for _, tag := range keys {
-		label := fmt.Sprintf("#%s (%d)", tag, counts[tag])
+		label := countLabel("#"+tag, counts[tag], matchCount(actualTagKey(tag)))
 		if strings.Contains(tag, "/") {
-			label = "  " + label
+			label = strings.Repeat("  ", strings.Count(tag, "/")+1) + label
 		}
 		addRoot(tag, actualTagKey(tag), label)
 	}
@@ -604,6 +749,7 @@ func (m *Model) replaceActive(n notebook.Note) error {
 	m.ActiveReloadStamp = ""
 	previous := m.Editor
 	m.Editor = ptrEditor(NewEditor(m.Flavor, string(n.Content)))
+	m.Editor.Area.SetVirtualCursor(!m.realCursor)
 	if previous != nil {
 		m.Editor.Register, m.Editor.RegisterLine = previous.Register, previous.RegisterLine
 		m.Editor.registers.named = previous.registers.named
@@ -833,10 +979,6 @@ func (m *Model) beginSync(force bool) tea.Cmd {
 			result.err = err
 			return result
 		}
-		if !hasOrigin {
-			result.noOrigin = true
-			return result
-		}
 		if !force {
 			wait, err := client.DueIn(workerCtx, interval)
 			if err != nil {
@@ -850,6 +992,7 @@ func (m *Model) beginSync(force bool) tea.Cmd {
 			}
 		}
 		result.err = client.Sync(workerCtx, "", true)
+		result.noOrigin = !hasOrigin
 		return result
 	}
 }
@@ -1060,6 +1203,7 @@ func (m *Model) choose(flavor string) {
 	}
 	if m.Active != nil {
 		m.Editor = ptrEditor(NewEditor(flavor, m.Editor.Value()))
+		m.Editor.Area.SetVirtualCursor(!m.realCursor)
 		m.sizeEditor()
 	}
 	if m.Active != nil {

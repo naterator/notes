@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -30,6 +31,35 @@ func TestQueryRejectsInvalidSortAndLimit(t *testing.T) {
 				t.Errorf("Store.Query: expected invalid input before scanning, got %v", err)
 			}
 		})
+	}
+}
+
+func TestQueryCaseInsensitiveTitleSort(t *testing.T) {
+	notes := []Note{
+		{ID: "z.md", Title: "Éclair"},
+		{ID: "b.md", Title: "Zebra"},
+		{ID: "c.md", Title: "éclair"},
+		{ID: "a.md", Title: "apple"},
+	}
+	for _, test := range []struct {
+		query Query
+		want  []string
+	}{
+		{Query{Sort: "title"}, []string{"b.md", "a.md", "z.md", "c.md"}},
+		{Query{Sort: "title-ignore-case"}, []string{"a.md", "b.md", "c.md", "z.md"}},
+		{Query{Sort: "title-ignore-case", Reverse: true, Limit: 2}, []string{"z.md", "c.md"}},
+	} {
+		results, err := FilterNotes(t.Context(), notes, test.query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(results))
+		for _, n := range results {
+			ids = append(ids, n.ID)
+		}
+		if !slices.Equal(ids, test.want) {
+			t.Errorf("query %+v = %v, want %v", test.query, ids, test.want)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/naterator/notes/internal/repolock"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 )
 
 type Config struct {
@@ -398,7 +400,11 @@ func SaveTreeState(ctx context.Context, path, expanded, selected string) error {
 		}
 	}
 	return withResolvedLock(ctx, target, func() error {
-		raw, err := readRaw(target)
+		document, err := readConfigDocument(target)
+		if err != nil {
+			return err
+		}
+		raw, err := parseRawConfig(document)
 		if err != nil {
 			return err
 		}
@@ -409,9 +415,18 @@ func SaveTreeState(ctx context.Context, path, expanded, selected string) error {
 		if current.TUI.TreeExpanded == expanded && current.TUI.TreeSelected == selected {
 			return nil
 		}
-		put(raw, "tui.tree_expanded", expanded)
-		put(raw, "tui.tree_selected", selected)
-		return writeRawTarget(target, raw)
+		updated, err := patchRawSetting(document, "tui.tree_expanded", expanded, false)
+		if err != nil {
+			return err
+		}
+		updated, err = patchRawSetting(updated, "tui.tree_selected", selected, false)
+		if err != nil {
+			return err
+		}
+		if _, err := parseRawConfig(updated); err != nil {
+			return fmt.Errorf("validate updated config: %w", err)
+		}
+		return writeConfigTarget(target, updated)
 	})
 }
 
@@ -511,14 +526,22 @@ func defaultValue(c Config, key string) any {
 	return nil
 }
 func readRaw(path string) (map[string]any, error) {
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return map[string]any{}, nil
-	}
+	b, err := readConfigDocument(path)
 	if err != nil {
 		return nil, err
 	}
 	return parseRawConfig(b)
+}
+
+func readConfigDocument(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 func parseRawConfig(b []byte) (map[string]any, error) {
@@ -569,6 +592,447 @@ func writeRawTarget(target string, m map[string]any) error {
 		return err
 	}
 	return writeConfigTarget(target, b)
+}
+
+// writeRawSettingTarget applies a single setting change to the original TOML
+// document. Existing values are replaced in place, which keeps comments,
+// table ordering and the author's formatting intact. New values are inserted
+// into the matching table and fall back to the regular encoder only when the
+// document cannot be located by the parser.
+func writeRawSettingTarget(target string, document []byte, key string, value any, unset bool, raw map[string]any) error {
+	updated, err := patchRawSetting(document, key, value, unset)
+	if err != nil {
+		return err
+	}
+	if hasLegacyUpdateRepository(updated) {
+		updated, err = patchRawSetting(updated, "update.repository", nil, true)
+		if err != nil {
+			return err
+		}
+		updated = removeEmptyLegacyTable(updated)
+	}
+	if _, err := parseRawConfig(updated); err != nil {
+		return fmt.Errorf("validate updated config: %w", err)
+	}
+	return writeConfigTarget(target, updated)
+}
+
+type rawTOMLTable struct {
+	path  []string
+	start int
+}
+
+type rawTOMLAssignment struct {
+	path       []string
+	tablePath  []string
+	value      unstable.Range
+	raw        unstable.Range
+	lineStart  int
+	lineEnd    int
+	inline     bool
+	inlineRoot bool
+}
+
+// patchRawSetting preserves the source document while updating one key. A
+// nil result indicates that the document was empty and the caller should use
+// the normal map encoder for a value that cannot be represented as a source
+// insertion. Valid TOML documents return a non-nil byte slice.
+func patchRawSetting(document []byte, key string, value any, unset bool) ([]byte, error) {
+	newline := newlineFor(document)
+	if len(document) == 0 {
+		if unset {
+			return document, nil
+		}
+		encoded, err := encodeTOMLValue(value)
+		if err != nil {
+			return nil, err
+		}
+		parts := strings.Split(key, ".")
+		if len(parts) > 1 {
+			return []byte("[" + strings.Join(parts[:len(parts)-1], ".") + "]" + newline + parts[len(parts)-1] + " = " + string(encoded) + newline), nil
+		}
+		return []byte(key + " = " + string(encoded) + newline), nil
+	}
+
+	var parser unstable.Parser
+	parser.KeepComments = true
+	parser.Reset(document)
+	var table []string
+	var tables []rawTOMLTable
+	var assignments []rawTOMLAssignment
+	var inlineTables []rawTOMLAssignment
+	for parser.NextExpression() {
+		expression := parser.Expression()
+		if expression == nil {
+			continue
+		}
+		switch expression.Kind {
+		case unstable.Table, unstable.ArrayTable:
+			keys := expression.Key()
+			if !keys.Next() {
+				continue
+			}
+			start := int(keys.Node().Raw.Offset)
+			table = append([]string{string(keys.Node().Data)}, nodeKeys(keys)...)
+			for start > 0 && document[start-1] != '\n' {
+				start--
+			}
+			tables = append(tables, rawTOMLTable{path: append([]string(nil), table...), start: start})
+		case unstable.KeyValue:
+			parts := nodeKeys(expression.Key())
+			fullPath := append(append([]string(nil), table...), parts...)
+			valueNode := expression.Value()
+			valueRange := valueNode.Raw
+			if valueNode.Kind == unstable.Array || valueNode.Kind == unstable.InlineTable || valueRange.Length == 0 {
+				valueRange = inferValueRange(document, expression.Raw)
+			}
+			lineStart := lineStart(document, int(expression.Raw.Offset))
+			lineEnd := lineEnd(document, int(expression.Raw.Offset+expression.Raw.Length))
+			assignments = append(assignments, rawTOMLAssignment{
+				path:       fullPath,
+				tablePath:  append([]string(nil), table...),
+				value:      valueRange,
+				raw:        expression.Raw,
+				lineStart:  lineStart,
+				lineEnd:    lineEnd,
+				inlineRoot: valueNode.Kind == unstable.InlineTable,
+			})
+			if valueNode.Kind == unstable.InlineTable {
+				inlineTables = append(inlineTables, assignments[len(assignments)-1])
+				children := valueNode.Children()
+				for children.Next() {
+					child := children.Node()
+					if child.Kind != unstable.KeyValue {
+						continue
+					}
+					childKeys := nodeKeys(child.Key())
+					childValue := child.Value()
+					childRange := childValue.Raw
+					if childValue.Kind == unstable.Array || childValue.Kind == unstable.InlineTable || childRange.Length == 0 {
+						childRange = inferValueRange(document, child.Raw)
+					}
+					assignments = append(assignments, rawTOMLAssignment{
+						path:      append(append([]string(nil), fullPath...), childKeys...),
+						tablePath: append([]string(nil), table...),
+						value:     childRange,
+						raw:       child.Raw,
+						lineStart: lineStart,
+						lineEnd:   lineEnd,
+						inline:    true,
+					})
+				}
+			}
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return nil, err
+	}
+
+	want := strings.Split(key, ".")
+	for _, assignment := range assignments {
+		if !assignmentMatches(assignment.path, want) {
+			continue
+		}
+		if unset {
+			if assignment.inline {
+				return removeInlineAssignment(document, assignment.raw), nil
+			}
+			start := assignment.lineStart
+			end := int(assignment.value.Offset + assignment.value.Length)
+			trailing := end
+			for trailing < len(document) && (document[trailing] == ' ' || document[trailing] == '\t') {
+				trailing++
+			}
+			if trailing < len(document) && (document[trailing] == '\n' || document[trailing] == '\r') {
+				end = lineEnd(document, trailing)
+			}
+			return splice(document, start, end, nil), nil
+		}
+		encoded, err := encodeTOMLValue(value)
+		if err != nil {
+			return nil, err
+		}
+		return splice(document, int(assignment.value.Offset), int(assignment.value.Offset+assignment.value.Length), encoded), nil
+	}
+	if unset {
+		return document, nil
+	}
+
+	encoded, err := encodeTOMLValue(value)
+	if err != nil {
+		return nil, err
+	}
+	for _, inlineTable := range inlineTables {
+		parent := inlineTable.path
+		if len(parent) == 0 || len(want) <= len(parent) || !slicesEqual(parent, want[:len(parent)]) {
+			continue
+		}
+		if len(want) != len(parent)+1 {
+			continue
+		}
+		return insertInlineAssignment(document, inlineTable.value, want[len(want)-1], encoded), nil
+	}
+	implicitPath := want[:len(want)-1]
+	var implicit *rawTOMLAssignment
+	for i := range assignments {
+		assignment := &assignments[i]
+		if assignment.inline || len(assignment.tablePath) != 0 || len(assignment.path) <= 1 || !slicesEqual(assignment.path[:len(assignment.path)-1], implicitPath) {
+			continue
+		}
+		implicit = assignment
+	}
+	if implicit != nil {
+		line := strings.Join(want, ".") + " = " + string(encoded) + newline
+		return insertLine(document, implicit.lineEnd, []byte(line)), nil
+	}
+	if tableStart, ok := lastTableForPath(tables, want[:len(want)-1]); ok {
+		insert := len(document)
+		for _, candidate := range tables {
+			if candidate.start > tableStart && candidate.start < insert {
+				insert = candidate.start
+			}
+		}
+		line := want[len(want)-1] + " = " + string(encoded) + newline
+		return insertLine(document, insert, []byte(line)), nil
+	}
+	if len(want) == 1 && len(tables) > 0 {
+		line := want[0] + " = " + string(encoded) + newline
+		return insertLine(document, tables[0].start, []byte(line)), nil
+	}
+	if len(want) > 1 {
+		line := newline + "[" + strings.Join(want[:len(want)-1], ".") + "]" + newline + want[len(want)-1] + " = " + string(encoded) + newline
+		return appendLineAtEnd(document, []byte(line)), nil
+	}
+	return appendLineAtEnd(document, []byte(want[0]+" = "+string(encoded)+newline)), nil
+}
+
+func inferValueRange(document []byte, assignment unstable.Range) unstable.Range {
+	start := int(assignment.Offset)
+	end := start + int(assignment.Length)
+	if start < 0 || end > len(document) || start >= end {
+		return unstable.Range{}
+	}
+	part := document[start:end]
+	separator := bytes.IndexByte(part, '=')
+	if separator < 0 {
+		return unstable.Range{}
+	}
+	valueStart := separator + 1
+	for valueStart < len(part) && (part[valueStart] == ' ' || part[valueStart] == '\t') {
+		valueStart++
+	}
+	valueEnd := len(part)
+	for valueEnd > valueStart && (part[valueEnd-1] == ' ' || part[valueEnd-1] == '\t') {
+		valueEnd--
+	}
+	return unstable.Range{Offset: uint32(start + valueStart), Length: uint32(valueEnd - valueStart)}
+}
+
+func assignmentMatches(path, want []string) bool {
+	if slicesEqual(path, want) {
+		return true
+	}
+	return len(path) == 1 && path[0] == strings.Join(want, ".")
+}
+
+func newlineFor(document []byte) string {
+	if bytes.Contains(document, []byte("\r\n")) {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func lineEnd(document []byte, offset int) int {
+	for offset < len(document) {
+		if document[offset] == '\n' {
+			return offset + 1
+		}
+		offset++
+	}
+	return len(document)
+}
+
+func removeInlineAssignment(document []byte, raw unstable.Range) []byte {
+	start := int(raw.Offset)
+	end := start + int(raw.Length)
+	for end < len(document) && (document[end] == ' ' || document[end] == '\t') {
+		end++
+	}
+	if end < len(document) && document[end] == ',' {
+		end++
+		for end < len(document) && (document[end] == ' ' || document[end] == '\t' || document[end] == '\r' || document[end] == '\n') {
+			end++
+		}
+		return splice(document, start, end, nil)
+	}
+	for start > 0 && (document[start-1] == ' ' || document[start-1] == '\t') {
+		start--
+	}
+	if start > 0 && document[start-1] == ',' {
+		start--
+	}
+	return splice(document, start, end, nil)
+}
+
+func insertInlineAssignment(document []byte, value unstable.Range, key string, encoded []byte) []byte {
+	start := int(value.Offset)
+	end := start + int(value.Length)
+	if end <= start || end > len(document) {
+		return document
+	}
+	close := end - 1
+	for close >= start && (document[close] == ' ' || document[close] == '\t' || document[close] == '\r' || document[close] == '\n') {
+		close--
+	}
+	if close < start || document[close] != '}' {
+		return document
+	}
+	innerStart := start + 1
+	for innerStart < close && (document[innerStart] == ' ' || document[innerStart] == '\t' || document[innerStart] == '\r' || document[innerStart] == '\n') {
+		innerStart++
+	}
+	separator := ""
+	if innerStart < close {
+		separator = ", "
+	}
+	insertAt := close
+	for insertAt > start && (document[insertAt-1] == ' ' || document[insertAt-1] == '\t' || document[insertAt-1] == '\r' || document[insertAt-1] == '\n') {
+		insertAt--
+	}
+	insert := []byte(separator + key + " = " + string(encoded))
+	return splice(document, insertAt, insertAt, insert)
+}
+
+func hasLegacyUpdateRepository(document []byte) bool {
+	if len(document) == 0 {
+		return false
+	}
+	var parser unstable.Parser
+	parser.Reset(document)
+	var table []string
+	for parser.NextExpression() {
+		expression := parser.Expression()
+		if expression == nil {
+			continue
+		}
+		if expression.Kind == unstable.Table || expression.Kind == unstable.ArrayTable {
+			keys := expression.Key()
+			table = nodeKeys(keys)
+			continue
+		}
+		if expression.Kind != unstable.KeyValue {
+			continue
+		}
+		parts := append(append([]string(nil), table...), nodeKeys(expression.Key())...)
+		if slicesEqual(parts, []string{"update", "repository"}) || slicesEqual(parts, []string{"update.repository"}) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeEmptyLegacyTable(document []byte) []byte {
+	lines := bytes.SplitAfter(document, []byte("\n"))
+	offset := 0
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(string(bytes.TrimSuffix(line, []byte("\n"))))
+		trimmed = strings.TrimSuffix(trimmed, "\r")
+		if trimmed != "[update]" {
+			offset += len(line)
+			continue
+		}
+		content := 0
+		for j := i + 1; j < len(lines); j++ {
+			next := strings.TrimSpace(string(bytes.TrimSuffix(lines[j], []byte("\n"))))
+			next = strings.TrimSuffix(next, "\r")
+			if strings.HasPrefix(next, "[") {
+				break
+			}
+			if next != "" && !strings.HasPrefix(next, "#") {
+				content++
+				break
+			}
+		}
+		if content == 0 {
+			return splice(document, offset, offset+len(line), nil)
+		}
+		offset += len(line)
+	}
+	return document
+}
+
+func nodeKeys(iterator unstable.Iterator) []string {
+	var keys []string
+	for iterator.Next() {
+		keys = append(keys, string(iterator.Node().Data))
+	}
+	return keys
+}
+
+func slicesEqual(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for i := range left {
+		if left[i] != right[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lineStart(document []byte, offset int) int {
+	for offset > 0 && document[offset-1] != '\n' {
+		offset--
+	}
+	return offset
+}
+
+func lastTableForPath(tables []rawTOMLTable, path []string) (int, bool) {
+	for i := len(tables) - 1; i >= 0; i-- {
+		if slicesEqual(tables[i].path, path) {
+			return tables[i].start, true
+		}
+	}
+	return 0, false
+}
+
+func encodeTOMLValue(value any) ([]byte, error) {
+	b, err := toml.Marshal(map[string]any{"value": value})
+	if err != nil {
+		return nil, err
+	}
+	lineEnd := bytes.IndexByte(b, '\n')
+	if lineEnd < 0 {
+		lineEnd = len(b)
+	}
+	separator := bytes.IndexByte(b[:lineEnd], '=')
+	if separator < 0 {
+		return nil, fmt.Errorf("encode TOML value: missing assignment")
+	}
+	return bytes.TrimSpace(b[separator+1 : lineEnd]), nil
+}
+
+func splice(document []byte, start, end int, replacement []byte) []byte {
+	updated := make([]byte, 0, len(document)-(end-start)+len(replacement))
+	updated = append(updated, document[:start]...)
+	updated = append(updated, replacement...)
+	updated = append(updated, document[end:]...)
+	return updated
+}
+
+func insertLine(document []byte, offset int, line []byte) []byte {
+	if offset > 0 && document[offset-1] != '\n' {
+		line = append([]byte(newlineFor(document)), line...)
+	}
+	return splice(document, offset, offset, line)
+}
+
+func appendLineAtEnd(document, line []byte) []byte {
+	if len(document) > 0 && document[len(document)-1] != '\n' {
+		line = append([]byte(newlineFor(document)), line...)
+	}
+	return append(append([]byte(nil), document...), line...)
 }
 
 func writeConfigTarget(target string, b []byte) error {

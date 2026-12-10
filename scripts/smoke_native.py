@@ -106,7 +106,7 @@ def drive_tui(
     binary: str, config: Path, repo: Path, env: dict,
     keys: tuple[bytes | tuple[bytes, bytes | tuple[bytes, ...]], ...], probe_resize: bool = False,
     command: str | None = "tui", extra_flags: tuple[str, ...] = (),
-    setup_answer: bytes | None = None, start_note: str | None = "smoke.md",
+    setup_answer: bytes | None = None, start_note: str | None = "smoke.md", columns: int = 100,
 ) -> bytes:
     argv = [binary, "--config", str(config), "--repo", str(repo), *extra_flags]
     if command is not None:
@@ -114,7 +114,7 @@ def drive_tui(
     if start_note is not None:
         argv.append(start_note)
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, columns, 0, 0))
     proc = subprocess.Popen(
         argv,
         stdin=slave,
@@ -155,7 +155,7 @@ def drive_tui(
                     output.extend(os.read(master, 65536))
             if b"Resize terminal" not in output:
                 raise RuntimeError(f"TUI did not show the small-terminal hint: {output[-800:]!r}")
-            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+            fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, columns, 0, 0))
             os.kill(proc.pid, signal.SIGWINCH)
             time.sleep(0.2)
         for action in keys:
@@ -397,9 +397,10 @@ def check_tree_memory(binary: str, base: Path, env: dict) -> None:
     if selected.strip() != "work/dev" or expanded_paths != {"group:all", "work", "work/dev"}:
         raise RuntimeError(f"TUI quit did not save the selected tag and expansions: {selected!r}, {expanded!r}")
 
-    reopened = drive_tui(binary, config, repo, env, (b"\x07", b"q"), start_note=None)
-    plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", reopened)
-    if "▾ #work (1)".encode() not in plain or "› ▾   #work/dev (1)".encode() not in plain:
+    # Leave space for both the full nested label and the count in the fresh frame.
+    reopened = drive_tui(binary, config, repo, env, (b"\x07", b"q"), start_note=None, columns=128)
+    plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", reopened).decode("utf-8", errors="replace")
+    if not re.search(r"▾ #work[ \t]+\(1\)", plain) or not re.search(r"› ▾ +#work/dev[ \t]+\(1\)", plain):
         raise RuntimeError(f"TUI did not restore the expanded parent and highlighted child: {plain[-1600:]!r}")
 
 

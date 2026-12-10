@@ -75,10 +75,12 @@ func (a *App) newCommand() {
 	cmd.Flags().StringArrayVar(&tags, "tag", nil, "tag to add (repeatable)")
 	cmd.Flags().StringVar(&template, "template", "", "body template file")
 	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "append stdin to note")
+	_ = cmd.RegisterFlagCompletionFunc("category", a.categoryCompletion)
+	_ = cmd.RegisterFlagCompletionFunc("tag", a.tagCompletion)
 	a.Root.AddCommand(cmd)
 }
 func (a *App) showCommand() {
-	a.Root.AddCommand(&cobra.Command{Use: "show NOTE", Short: "Print exact Markdown source", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "show NOTE", Short: "Print exact Markdown source", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		_, s, e := a.store()
 		if e != nil {
 			return e
@@ -89,7 +91,9 @@ func (a *App) showCommand() {
 		}
 		_, e = a.Out.Write(n.Content)
 		return e
-	}})
+	}}
+	cmd.ValidArgsFunction = a.noteCompletion
+	a.Root.AddCommand(cmd)
 }
 
 type queryFlags struct {
@@ -102,7 +106,7 @@ func addQueryFlags(cmd *cobra.Command, f *queryFlags, find bool) {
 	cmd.Flags().StringVar(&f.TagPrefix, "tag-prefix", "", "require a tag or any descendant of it")
 	cmd.Flags().BoolVar(&f.Untagged, "untagged", false, "show only notes without tags")
 	cmd.Flags().StringVar(&f.Category, "category", "", "category and descendants")
-	cmd.Flags().StringVar(&f.Sort, "sort", "path", "path, modified (oldest first), title, or category")
+	cmd.Flags().StringVar(&f.Sort, "sort", "path", "path, modified (oldest first), title, title-ignore-case, or category")
 	cmd.Flags().BoolVar(&f.Reverse, "reverse", false, "reverse sort")
 	cmd.Flags().IntVar(&f.Limit, "limit", 0, "maximum notes (0 means all)")
 	cmd.Flags().BoolVar(&f.Relative, "relative", false, "print repository-relative paths")
@@ -135,7 +139,7 @@ func (f *queryFlags) validate() error {
 	if f.Limit < 0 {
 		return usage("--limit cannot be negative")
 	}
-	if f.Sort != "path" && f.Sort != "modified" && f.Sort != "title" && f.Sort != "category" {
+	if f.Sort != "path" && f.Sort != "modified" && f.Sort != "title" && f.Sort != "title-ignore-case" && f.Sort != "category" {
 		return usage("invalid --sort %q", f.Sort)
 	}
 	modes := 0
@@ -149,6 +153,70 @@ func (f *queryFlags) validate() error {
 	}
 	return nil
 }
+
+func (a *App) completionNotes(cmd *cobra.Command) []notebook.Note {
+	_, store, err := a.store()
+	if err != nil {
+		return nil
+	}
+	notes, err := store.List(cmd.Context())
+	if err != nil {
+		return notes
+	}
+	return notes
+}
+
+func (a *App) noteCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	notes := a.completionNotes(cmd)
+	items := make([]string, 0, len(notes))
+	for _, note := range notes {
+		items = append(items, note.ID+"\t"+note.Title)
+	}
+	sort.Strings(items)
+	return items, cobra.ShellCompDirectiveNoFileComp
+}
+
+func (a *App) tagCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	counts := notebook.TagCounts(a.completionNotes(cmd))
+	items := make([]string, 0, len(counts))
+	for tag, count := range counts {
+		items = append(items, fmt.Sprintf("%s\t%d notes", tag, count))
+	}
+	sort.Strings(items)
+	return items, cobra.ShellCompDirectiveNoFileComp
+}
+
+func (a *App) categoryCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	seen := make(map[string]bool)
+	for _, note := range a.completionNotes(cmd) {
+		if note.Category != "" {
+			seen[note.Category] = true
+		}
+	}
+	items := make([]string, 0, len(seen))
+	for category := range seen {
+		items = append(items, category)
+	}
+	sort.Strings(items)
+	return items, cobra.ShellCompDirectiveNoFileComp
+}
+
+func (a *App) noteAndTagCompletion(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	if len(args) == 0 {
+		return a.noteCompletion(cmd, args, prefix)
+	}
+	return a.tagCompletion(cmd, args, prefix)
+}
+
+func registerQueryCompletions(a *App, cmd *cobra.Command) {
+	_ = cmd.RegisterFlagCompletionFunc("tag", a.tagCompletion)
+	_ = cmd.RegisterFlagCompletionFunc("tag-prefix", a.tagCompletion)
+	_ = cmd.RegisterFlagCompletionFunc("category", a.categoryCompletion)
+	_ = cmd.RegisterFlagCompletionFunc("sort", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{"path", "modified", "title", "title-ignore-case", "category"}, cobra.ShellCompDirectiveNoFileComp
+	})
+}
+
 func findMatcher(query string, regex, caseSensitive bool) (*regexp.Regexp, error) {
 	if !regex {
 		query = regexp.QuoteMeta(query)
@@ -288,10 +356,12 @@ func (a *App) listCommand(find bool) {
 	}}
 	if find {
 		cmd.Flags().StringVar(&note, "note", "", "search only this note ID or path")
+		_ = cmd.RegisterFlagCompletionFunc("note", a.noteCompletion)
 	} else {
 		cmd.Aliases = []string{"ls"}
 	}
 	addQueryFlags(cmd, f, find)
+	registerQueryCompletions(a, cmd)
 	a.Root.AddCommand(cmd)
 }
 func (a *App) tagsCommand() {
@@ -365,7 +435,11 @@ func (a *App) tagsCommand() {
 		if remove {
 			name = "remove"
 		}
-		child := &cobra.Command{Use: name + " NOTE TAG...", Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+		short := "Add tags to one note"
+		if remove {
+			short = "Remove tags from one note"
+		}
+		child := &cobra.Command{Use: name + " NOTE TAG...", Short: short, Args: cobra.MinimumNArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 			if err := notebook.ValidateTags(args[1:]); err != nil {
 				return UsageError{err}
 			}
@@ -382,6 +456,7 @@ func (a *App) tagsCommand() {
 			}
 			return a.maybeSync(cmd.Context(), c, s, args[0])
 		}}
+		child.ValidArgsFunction = a.noteAndTagCompletion
 		cmd.AddCommand(child)
 	}
 	var yes bool
@@ -413,7 +488,10 @@ func (a *App) tagsCommand() {
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
 	}}
 	set.Flags().BoolVar(&yes, "yes", false, "confirm removal of omitted tags, including inline tags")
+	set.ValidArgsFunction = a.noteAndTagCompletion
 	cmd.AddCommand(set)
+	_ = cmd.RegisterFlagCompletionFunc("note", a.noteCompletion)
+	_ = cmd.RegisterFlagCompletionFunc("category", a.categoryCompletion)
 	a.Root.AddCommand(cmd)
 }
 func (a *App) editCommand() {
@@ -458,6 +536,7 @@ func (a *App) editCommand() {
 		return nil
 	}}
 	cmd.Flags().BoolVar(&fromStdin, "stdin", false, "replace the entire note with exact Markdown from stdin")
+	cmd.ValidArgsFunction = a.noteCompletion
 	a.Root.AddCommand(cmd)
 }
 func (a *App) deleteCommand() {
@@ -495,6 +574,7 @@ func (a *App) deleteCommand() {
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
 	}}
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm deletion")
+	cmd.ValidArgsFunction = a.noteCompletion
 	a.Root.AddCommand(cmd)
 }
 
@@ -515,7 +595,7 @@ func confirmDeletion(in io.Reader) (bool, error) {
 }
 
 func (a *App) moveCommand() {
-	a.Root.AddCommand(&cobra.Command{Use: "move NOTE DESTINATION", Aliases: []string{"mv"}, Args: cobra.ExactArgs(2), Short: "Move a note", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "move NOTE DESTINATION", Aliases: []string{"mv"}, Args: cobra.ExactArgs(2), Short: "Move a note", RunE: func(cmd *cobra.Command, args []string) error {
 		c, s, e := a.gitStore(cmd.Context())
 		if e != nil {
 			return e
@@ -528,7 +608,14 @@ func (a *App) moveCommand() {
 			return e
 		}
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
-	}})
+	}}
+	cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+		if len(args) == 0 {
+			return a.noteCompletion(cmd, args, prefix)
+		}
+		return nil, cobra.ShellCompDirectiveDefault
+	}
+	a.Root.AddCommand(cmd)
 }
 func (a *App) categoriesCommand() {
 	a.Root.AddCommand(&cobra.Command{Use: "categories", Aliases: []string{"cats"}, Args: cobra.NoArgs, Short: "List note-containing categories", RunE: func(cmd *cobra.Command, args []string) error {
@@ -568,7 +655,7 @@ func (a *App) journalCommand() {
 	var date, section string
 	var fromStdin bool
 	var tags []string
-	cmd := &cobra.Command{Use: "journal", Short: "Open today's daily journal", RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: "journal", Short: "Open or create a journal note and print its path", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
 		}
@@ -579,13 +666,14 @@ func (a *App) journalCommand() {
 		if e != nil {
 			return e
 		}
-		day, _, e := notebook.JournalDate(date, c.Journal.Timezone, time.Now())
+		now := time.Now()
+		day, _, e := notebook.JournalDate(date, c.Journal.Timezone, now)
 		if e != nil {
 			return usage("%v", e)
 		}
 		id := notebook.JournalID(day)
 		_, oldErr := s.Read(cmd.Context(), id)
-		n, e := s.EnsureJournal(cmd.Context(), date, c.Journal.Timezone, time.Now())
+		n, e := s.EnsureJournal(cmd.Context(), date, c.Journal.Timezone, now)
 		if e != nil {
 			return e
 		}
@@ -598,6 +686,9 @@ func (a *App) journalCommand() {
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
 	}}
 	cmd.PersistentFlags().StringVar(&date, "date", "", "journal date YYYY-MM-DD")
+	_ = cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	})
 	add := &cobra.Command{Use: "add [TEXT]", Short: "Append one journal entry", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 1 || fromStdin && len(args) > 0 {
 			return usage("journal add accepts TEXT or --stdin")
@@ -643,6 +734,10 @@ func (a *App) journalCommand() {
 	add.Flags().StringVar(&section, "section", "activities", "activities, actions, or notes")
 	add.Flags().BoolVar(&fromStdin, "stdin", false, "read entry from stdin")
 	add.Flags().StringArrayVar(&tags, "tag", nil, "tag to append (repeatable)")
+	_ = add.RegisterFlagCompletionFunc("section", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{"activities", "actions", "notes"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	_ = add.RegisterFlagCompletionFunc("tag", a.tagCompletion)
 	cmd.AddCommand(add)
 	a.Root.AddCommand(cmd)
 }

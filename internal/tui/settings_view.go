@@ -33,8 +33,8 @@ func (m *Model) settingsView() string {
 		title = "Effective configuration"
 		content := m.effectiveLines()
 		window := max(1, budget-2)
-		s.Offset = min(max(0, s.Offset), max(0, len(content)-window))
-		for _, line := range content[s.Offset:min(len(content), s.Offset+window)] {
+		offset := min(max(0, s.Offset), max(0, len(content)-window))
+		for _, line := range content[offset:min(len(content), offset+window)] {
 			lines = append(lines, termtext.Line(line))
 		}
 		lines = append(lines, "j/k or arrows Scroll · Ctrl+F/B Page · Esc Back · Ctrl+G h Help")
@@ -47,9 +47,11 @@ func (m *Model) settingsView() string {
 			lines = append(lines, "Remove the saved value of "+s.Key+"?", termtext.Line(m.resetDetail()))
 		} else {
 			label := focusLabel("Value", true) + " "
-			s.Input.SetVirtualCursor(!m.realCursor || s.Saving)
-			lines = append(lines, label+inputView(&s.Input, inner-lipgloss.Width(label)))
-			m.dialogCursor = offsetFrameCursor(s.Input.Cursor(), tea.Position{X: 2 + lipgloss.Width(label), Y: len(lines) + 2}, tea.CursorBlock)
+			input := s.Input
+			input.SetVirtualCursor(!m.realCursor || s.Saving)
+			render := inputRenderCopy(&input, inner-lipgloss.Width(label))
+			lines = append(lines, label+safeInputView(render))
+			m.dialogCursor = offsetFrameCursor(render.Cursor(), tea.Position{X: 2 + lipgloss.Width(label), Y: len(lines) + 2}, tea.CursorBlock)
 		}
 		if s.Error != "" {
 			lines = append(lines, m.textStyle(m.palette().Error, m.panelBackground()).Render("!")+" Error: "+termtext.Line(s.Error))
@@ -64,10 +66,12 @@ func (m *Model) settingsView() string {
 		}
 		filterFocused := s.Focus == "filter"
 		focus := focusLabel("List", !filterFocused) + " · " + focusLabel("Filter", filterFocused) + " "
-		s.Filter.SetVirtualCursor(!m.realCursor || !filterFocused || s.Saving)
-		lines = append(lines, focus+inputView(&s.Filter, inner-lipgloss.Width(focus)))
+		filter := s.Filter
+		filter.SetVirtualCursor(!m.realCursor || !filterFocused || s.Saving)
+		render := inputRenderCopy(&filter, inner-lipgloss.Width(focus))
+		lines = append(lines, focus+safeInputView(render))
 		if filterFocused {
-			m.dialogCursor = offsetFrameCursor(s.Filter.Cursor(), tea.Position{X: 2 + lipgloss.Width(focus), Y: len(lines) + 2}, tea.CursorBlock)
+			m.dialogCursor = offsetFrameCursor(render.Cursor(), tea.Position{X: 2 + lipgloss.Width(focus), Y: len(lines) + 2}, tea.CursorBlock)
 		}
 		rows := s.rows()
 		row, selected := s.selected()

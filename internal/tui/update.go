@@ -22,6 +22,11 @@ import (
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
+	m.syncCursorModes()
+	// Keep style changes in the state-transition path. View only projects the
+	// current widget state and must not rewrite prompts, widths, or cursor
+	// settings as a side effect of painting.
+	m.refreshStyles()
 	return model, tea.Batch(cmd, m.updatePaneTransition(msg), m.queueMarkdownCompile())
 }
 
@@ -204,6 +209,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.Dirty = true
 				m.LastEdit = time.Now()
 			}
+		} else if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
+			before := m.Editor.snapshot()
+			if m.Editor.Paste(v.Content) {
+				m.Editor.pushUndo(before)
+				m.Editor.lastEdit = ""
+				m.Dirty = true
+				m.LastEdit = time.Now()
+			}
 		} else if m.Focus == "search" && m.SearchMode == "INPUT" {
 			query, cmd := m.Query.Update(v)
 			m.Query = query
@@ -226,7 +239,7 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 	exitAfterSync := m.ExitAfterSync
 	m.ExitAfterSync = false
 	changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration
-	if v.err == nil && !v.skipped && !v.noOrigin {
+	if v.err == nil && !v.skipped {
 		for id, generation := range m.PendingWrites {
 			if generation <= m.SyncGeneration {
 				delete(m.PendingWrites, id)
@@ -350,6 +363,16 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.Leader {
 		return m, m.resolveLeaderKey(key)
+	}
+	if key == "ctrl+_" {
+		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "traditional" && m.Editor.Mode == "ENTRY" {
+			revision := m.Editor.Revision()
+			if m.Editor.undoEntry() && m.Editor.Revision() != revision {
+				m.Dirty = true
+				m.LastEdit = time.Now()
+			}
+			return m, nil
+		}
 	}
 	if key == "ctrl+z" {
 		if m.terminalTheme.active {
