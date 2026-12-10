@@ -42,16 +42,16 @@ func (m *Model) dialogPaletteCommands(overlay string) []commandItem {
 
 	case "conflict":
 		items = append(items,
-			dialogPaletteItem("Reload the note from disk", "r", "R", paletteDialog),
-			dialogPaletteItem("Save a recovery draft outside Git", "c", "C", paletteDialog),
-			dialogPaletteItem("Save a recovery draft and exit", "x", "X / Q", paletteDialog),
+			dialogPaletteItem("Reload the note from disk", "r", "r", paletteDialog),
+			dialogPaletteItem("Save a recovery draft outside Git", "c", "c", paletteDialog),
+			dialogPaletteItem("Save a recovery draft and exit", "ctrl+x", "Ctrl+X", paletteDialog),
 			dialogPaletteItem("Keep editing", "esc", "Esc / Ctrl+C", paletteDialog),
 		)
 
 	case "save-error":
 		items = append(items,
-			dialogPaletteItem("Retry saving the note", "r", "R", paletteDialog),
-			dialogPaletteItem("Save a recovery draft and exit", "x", "X / Q", paletteDialog),
+			dialogPaletteItem("Retry saving the note", "r", "r", paletteDialog),
+			dialogPaletteItem("Save a recovery draft and exit", "ctrl+x", "Ctrl+X", paletteDialog),
 			dialogPaletteItem("Keep editing", "esc", "Esc / Ctrl+C", paletteDialog),
 		)
 

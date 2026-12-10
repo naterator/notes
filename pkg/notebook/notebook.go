@@ -56,6 +56,12 @@ var ErrChanged = errors.New("note changed on disk")
 // retry contention without losing normal context semantics.
 var ErrBusy = repolock.ErrBusy
 
+// ErrCommitted indicates that a mutating operation reached its durable write
+// but could not reload the resulting note for the caller. Callers must not
+// repeat the mutation without first using the returned note ID to reconcile
+// the result. The returned error also unwraps the reload failure.
+var ErrCommitted = errors.New("notebook mutation committed")
+
 // ScanIssue identifies a Markdown file or directory skipped during a
 // notebook scan. The remaining healthy notes are still returned by List and
 // Query alongside a ScanError containing these issues.
@@ -726,7 +732,16 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 		_ = parent.Remove(name)
 		return Note{}, err
 	}
-	return s.Read(context.WithoutCancel(ctx), rel)
+	note, readErr := s.Read(context.WithoutCancel(ctx), rel)
+	if readErr != nil {
+		// The file was closed successfully, so it is already part of the
+		// notebook even though its metadata could not be loaded. Preserve its
+		// stable identity for callers that need to report or reopen it without
+		// creating a second note.
+		partial := Note{ID: rel, Path: filepath.Join(s.Repo, filepath.FromSlash(rel))}
+		return partial, fmt.Errorf("%w: %w", ErrCommitted, readErr)
+	}
+	return note, nil
 }
 func atomicReplace(root *os.Root, name string, b []byte, mode fs.FileMode, expected [32]byte) error {
 	var f *os.File

@@ -43,7 +43,7 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 		if err == nil {
 			if err := ctx.Err(); err != nil {
 				_ = f.Close()
-				return nil, err
+				return nil, lockContextError(contended, err)
 			}
 			return func() { _ = f.Close() }, nil
 		}

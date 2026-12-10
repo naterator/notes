@@ -28,13 +28,21 @@ func lockWait(ctx context.Context, contended bool) error {
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
-		if contended {
-			return fmt.Errorf("%w: %w", ErrBusy, ctx.Err())
-		}
-		return ctx.Err()
+		return lockContextError(contended, ctx.Err())
 	case <-timer.C:
 		return nil
 	}
+}
+
+// lockContextError preserves the fact that a caller waited on a contended
+// lock even when the lock becomes available at the same instant that the
+// caller's context expires. Without this boundary check, callers can mistake
+// a retryable repository lock timeout for an unrelated write failure.
+func lockContextError(contended bool, err error) error {
+	if err == nil || !contended {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrBusy, err)
 }
 
 // ID returns a short stable identifier for a repository. Symlink aliases of

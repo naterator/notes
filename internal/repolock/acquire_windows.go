@@ -33,7 +33,7 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 			if err := ctx.Err(); err != nil {
 				_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
 				_ = f.Close()
-				return nil, err
+				return nil, lockContextError(contended, err)
 			}
 			return func() {
 				_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)

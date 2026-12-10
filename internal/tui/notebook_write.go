@@ -18,11 +18,12 @@ import (
 const notebookLockAttempt = 100 * time.Millisecond
 
 type notebookAction struct {
-	label    string
-	after    func() tea.Cmd
-	mutate   func(context.Context) notebookWriteResult
-	finish   func(notebook.Note) tea.Cmd
-	stopSync bool
+	label                  string
+	after                  func() tea.Cmd
+	mutate                 func(context.Context) notebookWriteResult
+	finish                 func(notebook.Note) tea.Cmd
+	stopSync               bool
+	preserveSourceOnCancel bool
 }
 
 type notebookWrite struct {
@@ -38,11 +39,13 @@ type notebookWrite struct {
 }
 
 type notebookWriteResult struct {
-	note     notebook.Note
-	id       string
-	revision [32]byte
-	changed  bool
-	err      error
+	note       notebook.Note
+	id         string
+	revision   [32]byte
+	changed    bool
+	committed  bool
+	noteLoaded bool
+	err        error
 }
 
 type notebookWriteDone struct {
@@ -159,11 +162,20 @@ func writeNoteContent(ctx context.Context, store *notebook.Store, id string, exp
 		return notebookWriteResult{id: id, err: err}
 	}
 	revision := sha256.Sum256(content)
+	result := notebookWriteResult{id: id, revision: revision, changed: revision != expected, committed: true}
 	note, err := store.Read(context.WithoutCancel(ctx), id)
-	if err == nil && note.Revision() != revision {
-		err = notebook.ErrChanged
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("note or its directory is missing: %w", err)
+		}
+		result.err = err
+		return result
 	}
-	return notebookWriteResult{note: note, id: id, revision: revision, changed: revision != expected, err: err}
+	result.note, result.noteLoaded = note, true
+	if note.Revision() != revision {
+		result.err = notebook.ErrChanged
+	}
+	return result
 }
 
 func (m *Model) finishNotebookWrite(msg notebookWriteDone) tea.Cmd {
@@ -173,15 +185,26 @@ func (m *Model) finishNotebookWrite(msg notebookWriteDone) tea.Cmd {
 	}
 	p.cancel = nil
 	result := msg.result
-	if result.changed && p.store == m.Store {
+	current := m.notebookWriteCurrent(p)
+	if !current {
+		// The write may still have committed to the original store. Record the
+		// actual note as pending, but never install its revision or action into
+		// the replacement editor/note that superseded this request.
+		if result.committed && result.changed && p.store == m.Store {
+			m.markChanged(result.id)
+			if result.noteLoaded && result.err == nil {
+				m.upsertNoteSnapshot(result.note)
+			}
+		}
+		m.notebookWrite = nil
+		m.Message = "Notebook action canceled after the active note changed"
+		return nil
+	}
+	if result.committed && result.changed && p.store == m.Store {
 		m.markChanged(result.id)
-		if result.note.ID != "" && result.err == nil {
+		if result.noteLoaded && result.err == nil {
 			m.upsertNoteSnapshot(result.note)
 		}
-	}
-	if !m.notebookWriteCurrent(p) {
-		m.notebookWrite = nil
-		return nil
 	}
 	if msg.editorSave && result.changed {
 		m.Saved = result.revision
@@ -192,22 +215,39 @@ func (m *Model) finishNotebookWrite(msg notebookWriteDone) tea.Cmd {
 		m.Dirty = m.Editor.Revision() != msg.generation
 		m.Message = "Saved " + result.id
 	}
+	committedMutation := !msg.editorSave && result.committed && result.note.ID != "" && p.action.finish != nil && (result.err == nil || errors.Is(result.err, notebook.ErrCommitted))
 	if p.canceled {
-		m.notebookWrite = nil
-		if result.changed {
-			m.showNotebookWriteNotice("Canceled after writing "+result.id, p.dialog)
+		if p.action.preserveSourceOnCancel {
+			// Journal creation is a side effect of the action, but the source
+			// editor remains the user's active buffer. In particular, do not
+			// save newer source edits or switch to the journal after cancellation.
+			m.notebookWrite = nil
+			if result.committed {
+				m.showNotebookWriteNotice("Canceled after writing "+result.id, p.dialog)
+			}
+			return nil
 		}
-		return nil
+		if committedMutation {
+			// Cancellation can race a mutation that has already reached disk.
+			// Finish the UI transition exactly once so a retry cannot create a
+			// second note or leave a stale form open.
+		} else {
+			m.notebookWrite = nil
+			if result.committed {
+				m.showNotebookWriteNotice("Canceled after writing "+result.id, p.dialog)
+			}
+			return nil
+		}
 	}
 	if errors.Is(result.err, notebook.ErrBusy) {
 		p.waiting = true
 		return nil
 	}
-	if result.err != nil {
+	if result.err != nil && !committedMutation {
 		m.notebookWrite = nil
 		if msg.editorSave {
 			m.saveFailure(result.err)
-		} else if result.changed {
+		} else if result.committed {
 			m.showNotebookWriteNotice("Wrote "+result.id+". Could not reload it: "+result.err.Error(), p.dialog)
 		} else {
 			m.showNotebookWriteNotice(result.err.Error(), p.dialog)
@@ -305,16 +345,21 @@ func (m *Model) openJournal() tea.Cmd {
 	}
 	store, id := m.Store, notebook.JournalID(day)
 	return m.queueNotebookWrite(notebookAction{
-		label: "open journal " + day,
+		label:                  "open journal " + day,
+		preserveSourceOnCancel: true,
 		mutate: func(ctx context.Context) notebookWriteResult {
 			_, oldErr := store.Read(ctx, id)
 			note, err := store.EnsureJournal(ctx, day, zone, now)
-			return notebookWriteResult{id: id, note: note, changed: err == nil && errors.Is(oldErr, os.ErrNotExist), err: err}
+			committed := err == nil || errors.Is(err, notebook.ErrCommitted)
+			return notebookWriteResult{id: id, note: note, changed: committed && errors.Is(oldErr, os.ErrNotExist), committed: committed, noteLoaded: err == nil, err: err}
 		},
 		finish: func(note notebook.Note) tea.Cmd {
 			if err := m.open(note.ID); err != nil {
 				m.Message = termtext.Line("Could not open " + note.ID + ": " + err.Error())
 			} else {
+				if m.Active != nil {
+					m.upsertNoteSnapshot(*m.Active)
+				}
 				m.focus("editor")
 			}
 			return nil
@@ -329,13 +374,17 @@ func (m *Model) createNote(options notebook.NewOptions) tea.Cmd {
 		label: "create note",
 		mutate: func(ctx context.Context) notebookWriteResult {
 			note, err := store.Create(ctx, options)
-			return notebookWriteResult{id: note.ID, note: note, changed: err == nil, err: err}
+			committed := err == nil || errors.Is(err, notebook.ErrCommitted)
+			return notebookWriteResult{id: note.ID, note: note, changed: committed, committed: committed, noteLoaded: err == nil, err: err}
 		},
 		finish: func(note notebook.Note) tea.Cmd {
 			m.closeOverlay()
 			if err := m.open(note.ID); err != nil {
 				m.Message = termtext.Line("Created " + note.ID + ". Could not open it: " + err.Error())
 			} else {
+				if m.Active != nil {
+					m.upsertNoteSnapshot(*m.Active)
+				}
 				m.focus("editor")
 			}
 			return nil

@@ -36,7 +36,7 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 				}, nil
 			}
 			_ = f.Close()
-			return nil, err
+			return nil, lockContextError(contended, err)
 		}
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			contended = true

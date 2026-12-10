@@ -62,3 +62,15 @@ func TestAcquireUnrelatedErrorIsNotBusy(t *testing.T) {
 		t.Fatalf("unrelated lock-path error = %v, unexpectedly busy", err)
 	}
 }
+
+func TestLockContextErrorPreservesContentionAtDeadlineBoundary(t *testing.T) {
+	if err := lockContextError(true, context.DeadlineExceeded); !errors.Is(err, ErrBusy) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("contended deadline = %v, want busy and deadline", err)
+	}
+	if err := lockContextError(true, context.Canceled); !errors.Is(err, ErrBusy) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("contended cancellation = %v, want busy and cancellation", err)
+	}
+	if err := lockContextError(false, context.DeadlineExceeded); errors.Is(err, ErrBusy) {
+		t.Fatalf("uncontended deadline = %v, unexpectedly busy", err)
+	}
+}

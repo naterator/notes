@@ -119,7 +119,12 @@ func (s *Store) EnsureJournal(ctx context.Context, date, tz string, now time.Tim
 		_ = parent.Remove(name)
 		return Note{}, err
 	}
-	return s.Read(context.WithoutCancel(ctx), rel)
+	note, readErr := s.Read(context.WithoutCancel(ctx), rel)
+	if readErr != nil {
+		partial := Note{ID: rel, Path: filepath.Join(s.Repo, filepath.FromSlash(rel))}
+		return partial, fmt.Errorf("%w: %w", ErrCommitted, readErr)
+	}
+	return note, nil
 }
 func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, tags []string, now time.Time) (Note, error) {
 	if !utf8.ValidString(body) || strings.TrimSpace(body) == "" {

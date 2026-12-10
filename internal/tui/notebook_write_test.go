@@ -309,3 +309,156 @@ func TestCreateDoesNotRepeatAfterOpeningFails(t *testing.T) {
 		t.Fatalf("post-create failure lost original state: active=%s writes=%d message=%q", m.Active.ID, m.WriteGeneration, m.Message)
 	}
 }
+
+func TestCanceledCommittedCreateFinishesOnce(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.openNew()
+	cmd := m.createNote(notebook.NewOptions{Title: "canceled after commit", Now: time.Now()})
+	if cmd == nil || m.notebookWrite == nil {
+		t.Fatal("create did not start")
+	}
+	done, ok := cmd().(notebookWriteDone)
+	if !ok {
+		t.Fatalf("create command returned %T", cmd())
+	}
+	if done.result.err != nil || !done.result.committed || done.result.note.ID == "" {
+		t.Fatalf("create result = %+v, want a committed note", done.result)
+	}
+	// The cancel key can race a completed worker before Bubble Tea delivers its
+	// result. The disk mutation must still get its one UI finalization.
+	m.notebookWrite.canceled = true
+	if next := m.finishNotebookWrite(done); next != nil {
+		t.Fatalf("committed cancellation returned another command: %v", next)
+	}
+	if m.notebookWrite != nil || m.Overlay != "" || m.Active == nil || m.Active.ID != done.result.note.ID {
+		t.Fatalf("committed cancellation left stale UI: pending=%v overlay=%q active=%v", m.notebookWrite != nil, m.Overlay, m.Active)
+	}
+	notes, err := m.Store.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 2 {
+		t.Fatalf("committed create was repeated or hidden: %d notes", len(notes))
+	}
+}
+
+func TestCanceledCommittedJournalLeavesLaterSourceEditsDirty(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	cmd := m.openJournal()
+	if cmd == nil || m.notebookWrite == nil {
+		t.Fatal("journal action did not start")
+	}
+	done, ok := cmd().(notebookWriteDone)
+	if !ok {
+		t.Fatalf("journal command returned %T", cmd())
+	}
+	if done.result.err != nil || !done.result.committed || done.result.note.ID == "" {
+		t.Fatalf("journal result = %+v, want a committed journal", done.result)
+	}
+	m.Editor.Mode = "INSERT"
+	press(m, '!', "!", 0)
+	m.notebookWrite.canceled = true
+	if next := m.finishNotebookWrite(done); next != nil {
+		t.Fatalf("canceled journal returned another command: %v", next)
+	}
+	if m.notebookWrite != nil || m.Active == nil || m.Active.ID != "question.md" || !m.Dirty || !strings.Contains(m.Editor.Value(), "!") {
+		t.Fatalf("canceled journal changed source lifecycle: pending=%v active=%v dirty=%t value=%q", m.notebookWrite != nil, m.Active, m.Dirty, m.Editor.Value())
+	}
+	if _, err := os.Stat(filepath.Join(m.Store.Repo, done.result.note.ID)); err != nil {
+		t.Fatalf("committed journal disappeared: %v", err)
+	}
+}
+
+func TestStaleWriteCompletionDoesNotInstallWrongNote(t *testing.T) {
+	m := dirtySaveModel(t, "stale source")
+	if err := os.WriteFile(filepath.Join(m.Store.Repo, "other.md"), []byte("other\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := m.action("save")
+	if cmd == nil {
+		t.Fatal("save did not start")
+	}
+	done, ok := cmd().(notebookWriteDone)
+	if !ok {
+		t.Fatalf("save command returned %T", cmd())
+	}
+	// Simulate a replacement editor arriving before the worker result. Normal
+	// update paths use the same identity guard when a reload/switch wins the
+	// race.
+	m.Dirty = false
+	if err := m.open("other.md"); err != nil {
+		t.Fatal(err)
+	}
+	otherRevision := m.Saved
+	if next := m.finishNotebookWrite(done); next != nil {
+		t.Fatalf("stale completion returned a command: %v", next)
+	}
+	if m.Active == nil || m.Active.ID != "other.md" || m.Saved != otherRevision || m.Dirty {
+		t.Fatalf("stale completion replaced current note: active=%v dirty=%t", m.Active, m.Dirty)
+	}
+	if got := m.PendingWrites["question.md"]; got == 0 {
+		t.Fatalf("committed stale source was not retained as pending: %+v", m.PendingWrites)
+	}
+}
+
+func TestTagReloadConflictDoesNotFinalizeMutation(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.openTags()
+	m.Prompt.SetValue("new-tag")
+	if cmd := m.applyTags(); cmd == nil || m.notebookWrite == nil {
+		t.Fatal("tag edit did not start")
+	}
+	p := m.notebookWrite
+	done := notebookWriteDone{
+		request: p,
+		result: notebookWriteResult{
+			id:         "question.md",
+			note:       *m.Active,
+			changed:    true,
+			committed:  true,
+			noteLoaded: true,
+			err:        notebook.ErrChanged,
+		},
+	}
+	if next := m.finishNotebookWrite(done); next != nil {
+		t.Fatalf("tag conflict returned a follow-up command: %v", next)
+	}
+	if m.notebookWrite != nil || m.Active == nil || m.Active.ID != "question.md" || m.Overlay != "tags" || !strings.Contains(m.DialogMessage, "Could not reload it") {
+		t.Fatalf("tag reload conflict finalized or discarded recovery: pending=%v active=%v overlay=%q message=%q", m.notebookWrite != nil, m.Active, m.Overlay, m.DialogMessage)
+	}
+}
+
+func TestExplicitActionWaitsBehindAutosaveButSecondExplicitIsRejected(t *testing.T) {
+	m := dirtySaveModel(t, "waiting source")
+	for _, id := range []string{"b.md", "c.md"} {
+		if err := os.WriteFile(filepath.Join(m.Store.Repo, id), []byte(id+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unlock := holdNotebookLock(t, m)
+	autosave := m.maybeAutosave(time.Now())
+	assertWaitingForLock(t, m, autosave)
+	first := m.openAfterSave("b.md")
+	if first == nil || m.notebookWrite == nil || m.notebookWrite.action.label != "open b.md" {
+		t.Fatalf("first explicit action did not coalesce with autosave: cmd=%v pending=%v", first, m.notebookWrite)
+	}
+	assertWaitingForLock(t, m, first)
+	if second := m.openAfterSave("c.md"); second != nil || !strings.Contains(m.Message, "open b.md") {
+		t.Fatalf("second explicit action replaced first: cmd=%v message=%q", second, m.Message)
+	}
+	unlock()
+	finishNoteWrites(m, m.maybeAutosave(time.Now()))
+	if m.Active == nil || m.Active.ID != "b.md" {
+		t.Fatalf("coalesced action opened wrong note: %v", m.Active)
+	}
+}
