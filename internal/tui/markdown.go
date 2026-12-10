@@ -764,7 +764,10 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 	if compileInline && (e.markdown == nil || e.markdown.revision != e.rev || styles.codeHighlighting && !e.markdown.syntax) {
 		var syntax *markdownSyntaxCache
 		if styles.codeHighlighting {
-			syntax = defaultMarkdownSyntaxCache()
+			if e.markdownSyntaxCache == nil {
+				e.markdownSyntaxCache = defaultMarkdownSyntaxCache()
+			}
+			syntax = e.markdownSyntaxCache
 		}
 		e.markdown = buildMarkdownPreviewWithSyntax(e.Value(), e.rev, syntax)
 	}

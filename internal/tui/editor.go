@@ -37,6 +37,7 @@ type Editor struct {
 	displayCacheRev     uint64
 	displayCacheSet     bool
 	markdown            *markdownPreview
+	markdownSyntaxCache *markdownSyntaxCache
 	searchPaintCache    searchPaintCacheEntry
 	rev                 uint64
 	Prefix              string
