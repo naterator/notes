@@ -394,7 +394,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
 		if m.Editor.Prefix == "g" && (key == "*" || key == "#") {
-			m.Editor.Prefix, m.Editor.Count = "", 0
+			m.Editor.Prefix, m.Editor.Count, m.Editor.PendingCount = "", 0, 0
 			direction := searchForward
 			if key == "#" {
 				direction = searchBackward
@@ -410,7 +410,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if m.Editor.Prefix == "g" && (key == "f" || key == "x") {
-			m.Editor.Prefix, m.Editor.Count = "", 0
+			m.Editor.Prefix, m.Editor.Count, m.Editor.PendingCount = "", 0, 0
 			target := m.Editor.linkAtCursor()
 			if key == "f" {
 				return m, m.followNoteLink(target)

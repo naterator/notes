@@ -2071,7 +2071,7 @@ func (e *Editor) handleNormal(k string) bool {
 		return false
 	}
 	if k == "z" {
-		e.Prefix = "z"
+		e.Prefix, e.PendingCount = "z", 0
 		if hadCount {
 			e.PendingCount = count
 		}

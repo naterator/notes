@@ -32,17 +32,27 @@ func TestVimSearchOffsetsAndSubstringKeysThroughModel(t *testing.T) {
 			t.Fatalf("repeat %c reached %d, want %d", step.key, m.Editor.Pos, step.pos)
 		}
 	}
-	m.Editor.replaceText("plan replan planned\nplan", 0)
+	m.Editor.replaceText("plan\nreplan planned\nplan", 0)
 	press(m, 'g', "g", 0)
 	press(m, '*', "*", 0)
 	if m.Editor.Pos != 7 || !m.noteSearchLiteral {
 		t.Fatalf("g* did not reach the first substring: %d", m.Editor.Pos)
+	}
+	press(m, 'z', "z", 0)
+	press(m, 't', "t", 0)
+	if m.Editor.Pos != 7 {
+		t.Fatalf("zt after g* moved the cursor to %d, want 7", m.Editor.Pos)
 	}
 	m.Editor.Pos = 0
 	press(m, 'g', "g", 0)
 	press(m, '#', "#", 0)
 	if m.Editor.Pos != 20 {
 		t.Fatalf("g# did not search backward: %d", m.Editor.Pos)
+	}
+	press(m, 'z', "z", 0)
+	press(m, 't', "t", 0)
+	if m.Editor.Pos != 20 {
+		t.Fatalf("zt after g# moved the cursor to %d, want 20", m.Editor.Pos)
 	}
 }
 
