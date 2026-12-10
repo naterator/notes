@@ -127,11 +127,13 @@ func TestScrollMotionMapsTabsAndWideRunes(t *testing.T) {
 func TestScrollMotionThroughVimKeys(t *testing.T) {
 	e := NewEditor("vim", strings.Repeat("wrapped source line\n", 22))
 	e.SetSize(24, 6)
+	e.Pos = 3
+	e.render()
 	for _, key := range []string{"1", "0", "z", "t"} {
 		e.Handle(pressForKeyName(key))
 	}
-	if row, _ := e.lineCol(e.Pos); row != 9 || e.areaCursorRow() != 0 {
-		t.Fatalf("10zt positioned source row %d and viewport row %d", row, e.areaCursorRow())
+	if row, col := e.lineCol(e.Pos); row != 9 || col != 3 || e.areaCursorRow() != 0 {
+		t.Fatalf("10zt positioned source row %d, column %d and viewport row %d", row, col, e.areaCursorRow())
 	}
 	start := e.Area.ScrollYOffset()
 	e.Handle(pressForKeyName("ctrl+e"))
@@ -143,5 +145,18 @@ func TestScrollMotionThroughVimKeys(t *testing.T) {
 	}
 	if row := e.areaCursorRow(); row != 4 {
 		t.Fatalf("2L landed at screen row %d, want 4", row)
+	}
+}
+
+func TestCountedViewportCommandRecordsJump(t *testing.T) {
+	e := NewEditor("vim", strings.Repeat("source line\n", 22))
+	e.SetSize(24, 6)
+	e.Pos = e.lineStartAt(10) + 3
+	e.render()
+	for _, key := range []string{"3", "z", "b", "ctrl+o"} {
+		e.Handle(pressForKeyName(key))
+	}
+	if row, col := e.lineCol(e.Pos); row != 9 || col != 3 {
+		t.Fatalf("Ctrl+O after 3zb positioned source row %d and column %d", row, col)
 	}
 }

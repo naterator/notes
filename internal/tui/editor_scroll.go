@@ -9,6 +9,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func (e *Editor) jumpScrollLine(line int) {
+	from := e.jumpPosition()
+	column := e.logicalLineProjection(e.lineStart(e.Pos)).columnAt(e.Pos)
+	start := e.lineStartAt(line)
+	target := e.logicalLineProjection(start)
+	e.Pos = target.sourceAt(min(column, max(0, target.width-1))).runeOffset
+	e.render()
+	e.recordJumpFrom(from)
+}
+
 // handleScrollMotion implements the viewport-only Vim motions that are
 // independent of the editor command grammar. The normal-mode dispatcher can
 // call it before its ordinary movement switch; it returns true when key is

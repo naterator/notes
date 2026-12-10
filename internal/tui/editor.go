@@ -1898,7 +1898,7 @@ func (e *Editor) handleNormal(k string) bool {
 		e.Prefix = ""
 		if prefix == "z" {
 			if e.PendingCount > 0 && (k == "z" || k == "t" || k == "b") {
-				e.jumpLine(e.PendingCount)
+				e.jumpScrollLine(e.PendingCount)
 			}
 			e.PendingCount = 0
 			e.handleScrollMotion("z"+k, count)
