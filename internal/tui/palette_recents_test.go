@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -166,7 +167,7 @@ func TestPaletteRecentsCapsPrunesAndWritesAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := info.Mode().Perm(), os.FileMode(0600); got != want {
+	if got, want := info.Mode().Perm(), os.FileMode(0600); runtime.GOOS != "windows" && got != want {
 		t.Fatalf("state mode = %o, want %o", got, want)
 	}
 	data, err := os.ReadFile(store.Path())

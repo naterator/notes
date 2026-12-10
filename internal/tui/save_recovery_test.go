@@ -177,8 +177,17 @@ func TestConflictRecoveryPublishesDraftMetadata(t *testing.T) {
 	if err != nil || string(got) != draft {
 		t.Fatalf("draft bytes = %q, %v; want %q", got, err, draft)
 	}
-	if !strings.Contains(m.Message, "Recovery draft saved outside Git: ") || !strings.Contains(m.Message, files[0]) {
+	reportedPath, ok := strings.CutPrefix(m.Message, "Recovery draft saved outside Git: ")
+	if !ok {
 		t.Fatalf("draft output message = %q", m.Message)
+	}
+	wantFile, err := os.Stat(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportedFile, err := os.Stat(reportedPath)
+	if err != nil || !os.SameFile(reportedFile, wantFile) {
+		t.Fatalf("draft output path %q does not identify %q (%v)", reportedPath, files[0], err)
 	}
 }
 
