@@ -26,6 +26,8 @@ type vimPattern struct {
 type vimPatternVariant struct {
 	regex           *regexp.Regexp
 	boundaryGroups  []vimBoundaryGroup
+	startGroups     []int
+	endGroups       []int
 	captureGroups   []int
 	captureStart    int
 	totalCaptures   int
@@ -113,6 +115,8 @@ func compileVimPattern(source, caseMode string, wholeWord bool) (*vimPattern, er
 		variants = append(variants, vimPatternVariant{
 			regex:           re,
 			boundaryGroups:  branch.boundaryGroups,
+			startGroups:     branch.startGroups,
+			endGroups:       branch.endGroups,
 			captureGroups:   branch.captureGroups,
 			captureStart:    captureStart,
 			totalCaptures:   captureCount,
@@ -181,6 +185,8 @@ func vimCaseOverride(source string) string {
 type translatedVimPattern struct {
 	regex           string
 	boundaryGroups  []vimBoundaryGroup
+	startGroups     []int
+	endGroups       []int
 	captureGroups   []int
 	hasUpper        bool
 	trimCRBeforeEnd bool
@@ -194,6 +200,8 @@ type vimPatternBuilder struct {
 	groups          int
 	groupDepth      int
 	boundaryGroups  []vimBoundaryGroup
+	startGroups     []int
+	endGroups       []int
 	captureGroups   []int
 	canQuantify     bool
 	hasUpper        bool
@@ -236,7 +244,15 @@ func translateVimPattern(source string) (translatedVimPattern, error) {
 	if b.groupDepth != 0 {
 		return translatedVimPattern{}, malformedVimPattern("unclosed group")
 	}
-	return translatedVimPattern{regex: b.out.String(), boundaryGroups: b.boundaryGroups, captureGroups: b.captureGroups, hasUpper: b.hasUpper, trimCRBeforeEnd: b.trimCRBeforeEnd}, nil
+	return translatedVimPattern{
+		regex:           b.out.String(),
+		boundaryGroups:  b.boundaryGroups,
+		startGroups:     b.startGroups,
+		endGroups:       b.endGroups,
+		captureGroups:   b.captureGroups,
+		hasUpper:        b.hasUpper,
+		trimCRBeforeEnd: b.trimCRBeforeEnd,
+	}, nil
 }
 
 func (b *vimPatternBuilder) escape(i int) (bool, int, error) {
@@ -310,7 +326,16 @@ func (b *vimPatternBuilder) escape(i int) (bool, int, error) {
 		return false, 0, unsupportedVimPattern("look-around (\\@)")
 	case 'z':
 		if i+2 < len(b.runes) && (b.runes[i+2] == 's' || b.runes[i+2] == 'e') {
-			return false, 0, unsupportedVimPattern("\\z" + string(b.runes[i+2]))
+			b.groups++
+			b.out.WriteString("()")
+			if b.runes[i+2] == 's' {
+				b.startGroups = append(b.startGroups, b.groups)
+			} else {
+				b.endGroups = append(b.endGroups, b.groups)
+			}
+			// The marker consumes the complete three-rune item (\\zs or
+			// \\ze) and is a zero-width atom, not a quantifiable one.
+			return false, 2, nil
 		}
 		return false, 0, unsupportedVimPattern("\\z")
 	case '%':
@@ -730,7 +755,27 @@ func runeAt(text string, bytePos int) rune {
 
 func makeVimPatternMatch(text string, indexes []int, variant vimPatternVariant, withCaptures bool, cursor *runeOffsetCursor) vimPatternMatch {
 	start, end := indexes[0], indexes[1]
-	if variant.trimCRBeforeEnd && end > start && end <= len(text) && text[end-1] == '\r' {
+	endMarked := false
+	for _, group := range variant.startGroups {
+		index := group * 2
+		if index+1 < len(indexes) && indexes[index] >= 0 && indexes[index+1] >= 0 {
+			start = indexes[index]
+		}
+	}
+	for _, group := range variant.endGroups {
+		index := group * 2
+		if index+1 < len(indexes) && indexes[index] >= 0 && indexes[index+1] >= 0 {
+			end = indexes[index]
+			endMarked = true
+		}
+	}
+	if start < 0 || end < start || end > len(text) {
+		// A malformed marker range should never escape the RE2 result, but
+		// retaining the raw range is safer than slicing with invalid offsets.
+		start, end = indexes[0], indexes[1]
+		endMarked = false
+	}
+	if variant.trimCRBeforeEnd && !endMarked && end > start && end <= len(text) && text[end-1] == '\r' {
 		end--
 	}
 	m := vimPatternMatch{searchMatch: cursor.searchMatch(text, start, end)}

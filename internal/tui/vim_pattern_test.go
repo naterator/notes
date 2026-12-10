@@ -174,7 +174,7 @@ func TestVimPatternAlternationCaptureSlotsRemainStable(t *testing.T) {
 }
 
 func TestVimPatternRejectsUnsupportedAndMalformedItems(t *testing.T) {
-	for _, query := range []string{`\1`, `foo\@=`, `foo\@!`, `foo\zs`, `foo\ze`} {
+	for _, query := range []string{`\1`, `foo\@=`, `foo\@!`} {
 		if _, err := findVimPatternMatches("foo", query, "match", false); err == nil || !strings.Contains(err.Error(), unsupportedVimPatternItem) {
 			t.Errorf("query %q error = %v, want unsupported-pattern error", query, err)
 		}
