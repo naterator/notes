@@ -6,7 +6,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -43,8 +42,10 @@ const (
 )
 
 type markdownSpan struct {
-	text   string
-	format markdownFormat
+	text               string
+	format             markdownFormat
+	byteStart, byteEnd int
+	generated          bool
 }
 
 type markdownLine []markdownSpan
@@ -87,7 +88,7 @@ func compileMarkdown(data []byte) markdownRows {
 			source.code(n)
 		case *ast.ThematicBreak:
 			if row := source.row(n.Pos()); row >= 0 {
-				source.lines[row] = markdownLine{{"────", mdMarker}}
+				source.lines[row] = markdownLine{source.rowSpan(row, "────", mdMarker)}
 			}
 		case *gfm.Table:
 			source.table(n)
@@ -112,6 +113,15 @@ func (s markdownSource) rawLine(row int) string {
 		return strings.TrimSuffix(strings.TrimSuffix(raw, "\n"), "\r")
 	}
 	return raw
+}
+
+func (s markdownSource) span(start, end int, value string, format markdownFormat) markdownSpan {
+	return markdownSpan{text: value, format: format, byteStart: start, byteEnd: end, generated: value != string(s.data[start:end])}
+}
+
+func (s markdownSource) rowSpan(row int, value string, format markdownFormat) markdownSpan {
+	start := s.starts[row]
+	return s.span(start, start+len(s.rawLine(row)), value, format)
 }
 
 func (s markdownSource) prose(block ast.Node) {
@@ -152,7 +162,7 @@ func (s markdownSource) prose(block ast.Node) {
 			if prefix != original || strings.TrimSpace(prefix) != "" {
 				prefixFormat = mdMarker
 			}
-			rows[row] = markdownLine{{prefix, prefixFormat}}
+			rows[row] = markdownLine{s.span(s.starts[row], segment.Start, prefix, prefixFormat)}
 		} else {
 			rows[row] = nil
 		}
@@ -176,7 +186,7 @@ func (s markdownSource) prose(block ast.Node) {
 		if !strings.Contains(prefix, "#") && row+1 < len(s.starts) {
 			underline := strings.TrimSpace(s.rawLine(row + 1))
 			if underline != "" && (strings.Trim(underline, "=") == "" || strings.Trim(underline, "-") == "") {
-				s.lines[row+1] = markdownLine{{"─", mdMarker}}
+				s.lines[row+1] = markdownLine{s.rowSpan(row+1, "─", mdMarker)}
 			}
 		}
 	}
@@ -197,6 +207,7 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 		}
 		format := formats[len(formats)-1]
 		var value string
+		start, end := node.Pos(), node.Pos()
 		switch n := node.(type) {
 		case *ast.Emphasis:
 			if n.Level == 2 {
@@ -216,14 +227,33 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 		case *ast.AutoLink:
 			value = string(n.Label(s.data))
 			format |= mdLink
+			row := s.row(start)
+			if row >= 0 {
+				lineEnd := s.starts[row] + len(s.rawLine(row))
+				if offset := strings.Index(string(s.data[start:lineEnd]), value); offset >= 0 {
+					start += offset
+					end = start + len(value)
+				}
+			}
 		case *gfm.TaskCheckBox:
 			value = "☐ "
 			if n.IsChecked {
 				value = "☑ "
 			}
 			format |= mdMarker
+			if row := s.row(start); row >= 0 {
+				lineEnd := s.starts[row] + len(s.rawLine(row))
+				end = min(start+3, lineEnd)
+				if end < lineEnd && (s.data[end] == ' ' || s.data[end] == '\t') {
+					end++
+				}
+			}
 		case *ast.Text:
 			value = strings.TrimSuffix(strings.TrimSuffix(string(n.Segment.Value(s.data)), "\n"), "\r")
+			start, end = n.Segment.Start, n.Segment.Stop
+			for end > start && (s.data[end-1] == '\r' || s.data[end-1] == '\n') {
+				end--
+			}
 			if !n.IsRaw() {
 				decoded := string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations([]byte(value)))))
 				if value != decoded {
@@ -240,7 +270,7 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 		if value != "" {
 			row := s.row(node.Pos())
 			if line, exists := rows[row]; exists {
-				rows[row] = append(line, markdownSpan{value, format})
+				rows[row] = append(line, s.span(start, end, value, format))
 			}
 		}
 		formats = append(formats, format)
@@ -253,7 +283,7 @@ func (s markdownSource) code(block ast.Node) {
 	lines := block.Lines()
 	for i := 0; i < lines.Len(); i++ {
 		row := s.row(lines.At(i).Start)
-		s.lines[row] = markdownLine{{s.rawLine(row), mdCode}}
+		s.lines[row] = markdownLine{s.rowSpan(row, s.rawLine(row), mdCode)}
 	}
 	if block.Kind() != ast.KindFencedCodeBlock {
 		return
@@ -262,7 +292,7 @@ func (s markdownSource) code(block ast.Node) {
 	if open < 0 {
 		return
 	}
-	s.lines[open] = markdownLine{{s.rawLine(open), mdMarker}}
+	s.lines[open] = markdownLine{s.rowSpan(open, s.rawLine(open), mdMarker)}
 	closing := open + 1
 	if lines.Len() > 0 {
 		closing = s.row(lines.At(lines.Len()-1).Start) + 1
@@ -275,7 +305,7 @@ func (s markdownSource) code(block ast.Node) {
 	openCount := len(fence) - len(strings.TrimLeft(fence, char))
 	last := strings.TrimSpace(s.rawLine(closing))
 	if len(last) >= openCount && strings.Trim(last, char) == "" {
-		s.lines[closing] = markdownLine{{s.rawLine(closing), mdMarker}}
+		s.lines[closing] = markdownLine{s.rowSpan(closing, s.rawLine(closing), mdMarker)}
 	}
 }
 
@@ -308,7 +338,10 @@ func (s markdownSource) table(table *gfm.Table) {
 			for j := range cells[i] {
 				// Table widths are measured relative to the cell, so use
 				// fixed spaces for tabs within a cell.
-				cells[i][j].text = strings.ReplaceAll(cells[i][j].text, "\t", "    ")
+				if strings.ContainsRune(cells[i][j].text, '\t') {
+					cells[i][j].text = strings.ReplaceAll(cells[i][j].text, "\t", "    ")
+					cells[i][j].generated = true
+				}
 			}
 			widths[i] = max(widths[i], markdownWidth(cells[i]))
 		}
@@ -330,13 +363,13 @@ func (s markdownSource) table(table *gfm.Table) {
 		rule[i] = strings.Repeat("─", width)
 	}
 	headerRule := rows[0].row + 1
-	s.lines[headerRule] = markdownLine{{strings.Join(rule, "─┼─"), mdMarker}}
+	s.lines[headerRule] = markdownLine{s.rowSpan(headerRule, strings.Join(rule, "─┼─"), mdMarker)}
 	s.tableWidths[headerRule] = total
 	for _, row := range rows {
 		var line markdownLine
 		for i, cell := range row.cells {
 			if i > 0 {
-				line = append(line, markdownSpan{" │ ", mdMarker})
+				line = append(line, markdownSpan{text: " │ ", format: mdMarker, generated: true})
 			}
 			gap := widths[i] - markdownWidth(cell)
 			left := 0
@@ -346,9 +379,9 @@ func (s markdownSource) table(table *gfm.Table) {
 			case gfm.AlignCenter:
 				left = gap / 2
 			}
-			line = append(line, markdownSpan{strings.Repeat(" ", left), 0})
+			line = append(line, markdownSpan{text: strings.Repeat(" ", left), generated: true})
 			line = append(line, cell...)
-			line = append(line, markdownSpan{strings.Repeat(" ", gap-left), 0})
+			line = append(line, markdownSpan{text: strings.Repeat(" ", gap-left), generated: true})
 		}
 		s.lines[row.row] = line
 		s.tableWidths[row.row] = total
@@ -496,7 +529,7 @@ func (s markdownStyles) render(line markdownLine) string {
 			tab := strings.HasSuffix(part, "\t")
 			part = strings.TrimSuffix(part, "\t")
 			out.WriteString(style.Render(part))
-			column += utf8.RuneCountInString(part)
+			column += ansi.StringWidth(part)
 			if tab {
 				spaces := 4 - column%4
 				out.WriteString(style.Render(strings.Repeat(" ", spaces)))

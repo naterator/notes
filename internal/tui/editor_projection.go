@@ -1,0 +1,122 @@
+//go:build !plan9
+
+package tui
+
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type editorProjection struct {
+	rows     []textProjection
+	editor   *Editor
+	revision uint64
+}
+
+func (p editorProjection) sourceAt(x, y int) (sourcePosition, bool) {
+	if p.editor == nil || p.editor.Revision() != p.revision || y < 0 || y >= len(p.rows) {
+		return sourcePosition{}, false
+	}
+	return p.rows[y].sourceAt(x), true
+}
+
+func (p editorProjection) cellAt(runeOffset int) (x, y int, ok bool) {
+	if p.editor == nil || p.editor.Revision() != p.revision {
+		return 0, 0, false
+	}
+	for y, row := range p.rows {
+		if runeOffset >= row.source.start.runeOffset && runeOffset < row.source.end.runeOffset {
+			return row.columnAt(runeOffset), y, true
+		}
+	}
+	for y, row := range p.rows {
+		if runeOffset == row.source.end.runeOffset {
+			return row.width, y, true
+		}
+	}
+	return 0, 0, false
+}
+
+// projectVisibleRows pairs the text used by the frame with its source ranges.
+// It follows the same wrapped source-row budget as markdownView. The cursor
+// row, visual selection, and any rendered line that did not fit all retain
+// their source layout.
+func (e *Editor) projectVisibleRows(content string, rendered bool) editorProjection {
+	rows := strings.Split(content, "\n")
+	frame := editorProjection{rows: make([]textProjection, len(rows)), editor: e, revision: e.rev}
+	area := e.Area
+	visibleFirst := area.PositionAt(0, 0).Row
+	sourceStart := 0
+	for range e.displayFirst + visibleFirst {
+		sourceStart = e.nextLine(sourceStart)
+	}
+	absolute := sourcePosition{len(string(e.Text[:sourceStart])), sourceStart}
+	display := strings.Split(area.Value(), "\n")
+	for y := 0; y < len(rows); {
+		pos := area.PositionAt(0, y)
+		end := y + 1
+		for end < len(rows) && area.PositionAt(0, end).Row == pos.Row {
+			end++
+		}
+		sourceEnd := e.lineEnd(absolute.runeOffset)
+		raw := string(e.Text[absolute.runeOffset:sourceEnd])
+		boundary := sourcePosition{absolute.byteOffset + len(raw), sourceEnd}
+		fallback := true
+		if rendered && e.markdown != nil && pos.Row != area.Line() && pos.Col == 0 {
+			if line, exists := e.markdown.lines[e.displayFirst+pos.Row]; exists {
+				projected := projectCompiledLine(line, raw, absolute).wrap(area.Width())
+				if projectionMatchesFrame(projected, rows[y:end]) {
+					copy(frame.rows[y:end], projected)
+					for i := y + len(projected); i < end; i++ {
+						frame.rows[i].source = sourceRange{boundary, boundary}
+					}
+					fallback = false
+				}
+			}
+		}
+		if fallback {
+			projectSourceRows(frame.rows[y:end], area, y, absolute, boundary, raw, display[pos.Row])
+		}
+		breakSize := e.lineBreakLenAt(sourceEnd)
+		absolute = sourcePosition{boundary.byteOffset + breakSize, sourceEnd + breakSize}
+		y = end
+	}
+	return frame
+}
+
+func projectionMatchesFrame(projected []textProjection, visible []string) bool {
+	if len(projected) == 0 || len(projected) > len(visible) {
+		return false
+	}
+	for i, row := range visible {
+		want := ""
+		if i < len(projected) {
+			want = projected[i].text
+		}
+		if strings.TrimRight(ansi.Strip(row), " ") != strings.TrimRight(want, " ") {
+			return false
+		}
+	}
+	return true
+}
+
+func projectSourceRows(rows []textProjection, area textarea.Model, firstY int, start, end sourcePosition, raw, display string) {
+	logical := projectText([]projectionPiece{{text: raw, source: sourceRange{start, end}}})
+	shown := []rune(display)
+	for i := range rows {
+		from := min(len(shown), area.PositionAt(0, firstY+i).Col)
+		to := len(shown)
+		if i+1 < len(rows) {
+			to = min(len(shown), area.PositionAt(0, firstY+i+1).Col)
+		}
+		if from >= to {
+			rows[i].source = sourceRange{end, end}
+			continue
+		}
+		segment := string(shown[from:to])
+		column := min(logical.width, ansi.StringWidth(string(shown[:from])))
+		rows[i] = logical.slice(column, min(logical.width, column+ansi.StringWidth(segment)), segment)
+	}
+}

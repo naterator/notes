@@ -367,6 +367,7 @@ func (e *Editor) render() {
 		displayRow = strings.Count(display, "\n")
 	} else {
 		var b strings.Builder
+		cellCol, chunkStart := 0, 0
 		for i, r := range e.Text {
 			if bracketed && i == selectA {
 				b.WriteRune('⟦')
@@ -384,13 +385,17 @@ func (e *Editor) render() {
 			}
 			switch r {
 			case '\t':
-				n := 4 - displayCol%4
+				cellCol += ansi.StringWidth(b.String()[chunkStart:])
+				n := 4 - cellCol%4
 				b.WriteString(strings.Repeat(" ", n))
 				displayCol += n
+				cellCol += n
+				chunkStart = b.Len()
 			case '\n':
 				b.WriteRune(r)
 				displayRow++
 				displayCol = 0
+				cellCol, chunkStart = 0, b.Len()
 			default:
 				b.WriteRune(displayRune(r))
 				displayCol++
@@ -500,23 +505,24 @@ func selectionCell(area textarea.Model, lines []string, rowLimit, row, col int) 
 // string instead of rebuilding a near-limit note.
 func (e *Editor) displayPosition(pos int) (row, col int) {
 	pos = e.clampPos(pos)
-	for i := 0; i < pos; {
-		if e.isCRLF(i) {
+	start := e.lineStart(pos)
+	for _, r := range e.Text[:start] {
+		if r == '\n' {
 			row++
-			col = 0
-			i += 2
+		}
+	}
+	cellCol, chunkStart := 0, start
+	col = pos - start
+	for i := start; i < pos; i++ {
+		if e.Text[i] != '\t' {
 			continue
 		}
-		switch e.Text[i] {
-		case '\t':
-			col += 4 - col%4
-		case '\n':
-			row++
-			col = 0
-		default:
-			col++
-		}
-		i++
+		text := strings.Map(displayRune, string(e.Text[chunkStart:i]))
+		cellCol += ansi.StringWidth(text)
+		spaces := 4 - cellCol%4
+		col += spaces - 1
+		cellCol += spaces
+		chunkStart = i + 1
 	}
 	return row, col
 }
