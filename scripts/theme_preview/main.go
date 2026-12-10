@@ -24,15 +24,28 @@ func previewWriter(out io.Writer, environ []string) io.Writer {
 	return colorprofile.NewWriter(out, environ)
 }
 
+func previewBackground(value string) (dark, ok bool) {
+	switch value {
+	case "dark":
+		return true, true
+	case "light":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 func main() {
 	all := flag.Bool("all", false, "show all themes")
 	width := flag.Int("width", 80, "sample width in terminal columns")
+	background := flag.String("background", "dark", "background for the default theme alias (dark or light)")
 	flag.Usage = func() {
-		fmt.Fprintln(flag.CommandLine.Output(), "Usage: go run ./scripts/theme_preview [-width 80] [-all | THEME]")
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: go run ./scripts/theme_preview [-background dark|light] [-width 80] [-all | THEME]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() > 1 || *all && flag.NArg() != 0 || *width < 16 {
+	dark, ok := previewBackground(*background)
+	if !ok || flag.NArg() > 1 || *all && flag.NArg() != 0 || *width < 16 {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -49,6 +62,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Unknown theme %q\n", name)
 			os.Exit(2)
 		}
-		fmt.Fprintf(out, "%s\n%s\n", scheme.ID, tui.RenderThemeSample(scheme.ID, *width))
+		resolved := theme.ResolveDefaultID(scheme.ID, dark)
+		fmt.Fprintf(out, "%s\n%s\n", scheme.ID, tui.RenderThemeSample(resolved, *width))
 	}
 }
