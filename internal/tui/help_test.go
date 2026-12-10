@@ -39,7 +39,7 @@ func TestShortcutHelpDocumentGeneratesRegistryRowsAndSections(t *testing.T) {
 			t.Fatalf("help row for %q lost command aliases: %q", action.ID, row.Aliases)
 		}
 	}
-	for _, title := range []string{"Vim NORMAL", "Vim EDITS", "Vim VISUAL", "Search and Ex", "Traditional", "Differences from Vim", "Settings"} {
+	for _, title := range []string{"Vim NORMAL", "Vim EDITS", "Vim INSERT", "Vim VISUAL", "Search and Ex", "Traditional", "Differences from Vim", "Settings"} {
 		if !helpSectionNamed(doc.Sections, title) {
 			t.Fatalf("missing generated/help reference section %q", title)
 		}
@@ -189,6 +189,11 @@ func TestShortcutHelpFormatsKeysAliasesAndDifferences(t *testing.T) {
 	}
 	if !strings.Contains(text, "Leader in every mode") {
 		t.Fatalf("Differences from Vim rows missing: %q", text)
+	}
+	for _, keys := range []string{"Ctrl+N / Ctrl+P", "qa / q / @a / @@", "Ctrl+O / Tab", `\zs / \ze`, "/plan/e"} {
+		if !strings.Contains(text, keys) {
+			t.Errorf("Vim reference is missing %s", keys)
+		}
 	}
 	for _, cell := range shortcutHelpCells(doc) {
 		if cell.Text == "" {
