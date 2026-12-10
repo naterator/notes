@@ -271,7 +271,9 @@ func separateMarkdownHues(roles []markdownHueRole, hues, light bool) {
 
 func terminalMarkdown() Markdown {
 	return Markdown{
-		H1: "12", H1Background: "4", H2: "12", H3: "12", H4: "4",
+		// Several terminal palettes map normal and bright blue to the same
+		// color. Use the opposite neutral indexes for the badge.
+		H1: "15", H1Background: "0", H2: "12", H3: "12", H4: "4",
 		H2Marker: "8", H3Marker: "8", H4Marker: "8",
 		Strong: "15", Emphasis: "5", Strike: "8",
 		Code: "1", CodeBackground: "0", CodeBlockBackground: "0",

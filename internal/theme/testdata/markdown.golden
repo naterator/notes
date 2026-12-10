@@ -406,7 +406,7 @@ FrontMatterKey=#215caa FrontMatterValue=#536c88
 Search=#000000 SearchBackground=#bbb0a2 CurSearch=#f3f7fc CurSearchBackground=#835919
 Syntax=#215caa,#326745,#835919,#536c88,#544fa9,#813e8b,#006a99,#9d2f44,#22364f
 [terminal-native] kind=terminal hues=true canvas= panel= field=
-H1=12 H1Background=4 H2=12 H3=12 H4=4
+H1=15 H1Background=0 H2=12 H3=12 H4=4
 H2Marker=8 H3Marker=8 H4Marker=8
 Strong=15 Emphasis=5 Strike=8
 Code=1 CodeBackground=0 CodeBlockBackground=0 CodeFence=8 CodeLanguage=8
