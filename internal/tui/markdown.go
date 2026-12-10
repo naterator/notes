@@ -789,8 +789,14 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		for end < len(rows) && area.PositionAt(0, end).Row == position.Row {
 			end++
 		}
-		sourceRow, unchanged := frame.compiledRow(e.displayFirst + position.Row)
+		row := e.displayFirst + position.Row
+		sourceRow, unchanged := frame.compiledRow(row)
 		if !unchanged {
+			if position.Row == area.Line() && styles.activeSyntax {
+				if prefix, ok := frame.unchangedListOrQuotePrefix(row); ok {
+					paintMarkdownSourceRows(rows[y:end], area, y, styles.render(markdownLine{prefix}), nil, virtual)
+				}
+			}
 			y = end
 			continue
 		}

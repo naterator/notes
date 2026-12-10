@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -93,6 +94,65 @@ func TestDeferredMarkdownKeepsUnchangedRowsRenderedDuringInsert(t *testing.T) {
 	assertFrame("after stale completion", "- 界")
 	m.Update(latest())
 	assertFrame("after latest completion", "type here")
+}
+
+func TestDeferredMarkdownKeepsActiveListMarkerStyleWhileTyping(t *testing.T) {
+	for _, marker := range []string{"- ", "  1. ", "> - "} {
+		t.Run(marker, func(t *testing.T) {
+			const heading = "## Activities\r\n\r\n"
+			body := strings.Repeat("words ", 24) + "tail"
+			original := heading + marker + body + "\r\n\r\n## Notes\r\n"
+			m := markdownViewModel(t, original)
+			m.Config.Color = "always"
+			m.deferMarkdown = true
+			e := m.Editor
+			e.replaceText(original, len(heading+marker+body)-1)
+			m.Update(m.queueMarkdownCompile()())
+			press(m, 'A', "A", 0)
+
+			column := strings.IndexAny(marker, "-1")
+			markerCell := func(view string) uv.Cell {
+				t.Helper()
+				for y, row := range strings.Split(view, "\n") {
+					pos := e.Area.PositionAt(0, y)
+					if pos.Row == e.Area.Line() && pos.Col == 0 {
+						screen := uv.NewScreenBuffer(e.Area.Width(), 1)
+						uv.NewStyledString(row).Draw(&screen, screen.Bounds())
+						return *screen.CellAt(column, 0)
+					}
+				}
+				t.Fatal("start of wrapped list item fell out of view")
+				return uv.Cell{}
+			}
+			styles := m.markdownStyles()
+			want := markerCell(e.renderMarkdown(styles, false))
+			plain := markerCell(e.view())
+			if want.Equal(&plain) || want.Content != marker[column:column+1] {
+				t.Fatal("fixture requires a styled source list marker")
+			}
+			assertMarker := func(when string) {
+				t.Helper()
+				if got := markerCell(e.renderMarkdown(styles, false)); !got.Equal(&want) {
+					t.Fatalf("%s: marker %q has style %+v, want %q with style %+v", when, got.Content, got.Style, want.Content, want.Style)
+				}
+			}
+			_, pending := m.Update(key('界', "界"))
+			if pending == nil || !strings.Contains(e.Value(), "tail界") {
+				t.Fatal("insert did not update the source and queue a compile")
+			}
+			assertMarker("while compile is pending")
+			m.Update(pending())
+			assertMarker("after compile")
+
+			// Editing the marker itself must display the new source and drop
+			// the old marker styling until the current revision is parsed.
+			withoutMarker := strings.Replace(e.Value(), marker+body, marker[:column]+"x "+body, 1)
+			e.replaceText(withoutMarker, len(heading)+column+2)
+			if got, plain := markerCell(e.renderMarkdown(styles, false)), markerCell(e.view()); !got.Equal(&plain) || got.Content != "x" {
+				t.Fatalf("edited marker %q has style %+v, want plain current source", got.Content, got.Style)
+			}
+		})
+	}
 }
 
 func TestDeferredMarkdownStopsReusingRowsAcrossAnEditedFence(t *testing.T) {

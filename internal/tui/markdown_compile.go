@@ -16,6 +16,7 @@ type markdownCompiled struct {
 
 type markdownFrame struct {
 	preview      *markdownPreview
+	prefixBytes  int
 	prefixRows   int
 	oldSuffixRow int
 	newSuffixRow int
@@ -46,6 +47,7 @@ func (e *Editor) markdownForView() markdownFrame {
 	for prefix < min(len(old), len(raw)) && old[prefix] == raw[prefix] {
 		prefix++
 	}
+	frame.prefixBytes = prefix
 	frame.prefixRows = strings.Count(raw[:prefix], "\n")
 
 	oldStart, newStart := len(old), len(raw)
@@ -100,6 +102,22 @@ func (f markdownFrame) compiledRow(row int) (int, bool) {
 		return f.oldSuffixRow + row - f.newSuffixRow, true
 	}
 	return 0, false
+}
+
+// Keep list and quote prefixes styled on the first edited row when their
+// source bytes are unchanged. The rest of the row still comes from the editor.
+func (f markdownFrame) unchangedListOrQuotePrefix(row int) (markdownSpan, bool) {
+	line := f.preview.lines[row]
+	if row != f.prefixRows || len(line) == 0 {
+		return markdownSpan{}, false
+	}
+	prefix := line[0]
+	if prefix.format&(mdListMarker|mdQuoteBar) == 0 || prefix.byteEnd > f.prefixBytes {
+		return markdownSpan{}, false
+	}
+	prefix.text = f.preview.source[prefix.byteStart:prefix.byteEnd]
+	prefix.generated = false
+	return prefix, true
 }
 
 func buildMarkdownPreview(raw string, revision uint64) *markdownPreview {
