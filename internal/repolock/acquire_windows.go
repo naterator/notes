@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -26,26 +25,30 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	contended := false
 	for {
 		var overlapped windows.Overlapped
 		err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)
 		if err == nil {
+			if err := ctx.Err(); err != nil {
+				_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
+				_ = f.Close()
+				return nil, err
+			}
 			return func() {
 				_ = windows.UnlockFileEx(windows.Handle(f.Fd()), 0, 1, 0, &overlapped)
 				_ = f.Close()
 			}, nil
 		}
-		if !errors.Is(err, windows.ERROR_LOCK_VIOLATION) && !errors.Is(err, windows.ERROR_IO_PENDING) {
+		if errors.Is(err, windows.ERROR_LOCK_VIOLATION) || errors.Is(err, windows.ERROR_IO_PENDING) {
+			contended = true
+		} else {
 			_ = f.Close()
 			return nil, err
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if err := lockWait(ctx, contended); err != nil {
 			_ = f.Close()
-			return nil, ctx.Err()
-		case <-timer.C:
+			return nil, err
 		}
 	}
 }

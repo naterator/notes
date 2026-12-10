@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -26,6 +25,7 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	contended := false
 	for {
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
@@ -38,17 +38,15 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 			_ = f.Close()
 			return nil, err
 		}
-		if !errors.Is(err, unix.EWOULDBLOCK) && !errors.Is(err, unix.EINTR) {
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			contended = true
+		} else if !errors.Is(err, unix.EINTR) {
 			_ = f.Close()
 			return nil, err
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if err := lockWait(ctx, contended); err != nil {
 			_ = f.Close()
-			return nil, ctx.Err()
-		case <-timer.C:
+			return nil, err
 		}
 	}
 }

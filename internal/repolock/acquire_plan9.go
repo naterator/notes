@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Plan 9 exposes exclusive-use files through the ModeExclusive permission bit.
@@ -22,6 +21,7 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
+	contended := false
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600|os.ModeExclusive)
 		if errors.Is(err, os.ErrExist) {
@@ -50,12 +50,9 @@ func Acquire(ctx context.Context, path string) (func(), error) {
 		if !plan9LockBusy(err) {
 			return nil, err
 		}
-		timer := time.NewTimer(20 * time.Millisecond)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		contended = true
+		if err := lockWait(ctx, contended); err != nil {
+			return nil, err
 		}
 	}
 }

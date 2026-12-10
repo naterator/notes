@@ -50,6 +50,12 @@ func (n Note) Revision() [32]byte { return sha256.Sum256(n.Content) }
 // ErrChanged indicates that a note no longer matches the expected revision.
 var ErrChanged = errors.New("note changed on disk")
 
+// ErrBusy indicates that a repository lock remained held until an operation's
+// context ended. Store operations return an error that matches both ErrBusy
+// and the context's cancellation or deadline error, allowing callers to
+// retry contention without losing normal context semantics.
+var ErrBusy = repolock.ErrBusy
+
 // ScanIssue identifies a Markdown file or directory skipped during a
 // notebook scan. The remaining healthy notes are still returned by List and
 // Query alongside a ScanError containing these issues.

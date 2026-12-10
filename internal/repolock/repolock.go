@@ -1,12 +1,41 @@
 package repolock
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
+
+// ErrBusy reports that a repository lock was contended until the caller's
+// context ended. A returned error also unwraps to that context error, so
+// callers can distinguish retryable contention without losing cancellation or
+// deadline semantics:
+//
+//	errors.Is(err, ErrBusy)
+//	errors.Is(err, context.DeadlineExceeded)
+//
+// A context that was already canceled before lock acquisition, or an
+// unrelated filesystem/locking error, is returned without ErrBusy.
+var ErrBusy = errors.New("repository lock busy")
+
+func lockWait(ctx context.Context, contended bool) error {
+	timer := time.NewTimer(20 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		if contended {
+			return fmt.Errorf("%w: %w", ErrBusy, ctx.Err())
+		}
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
 
 // ID returns a short stable identifier for a repository. Symlink aliases of
 // an existing repository resolve to the same identifier, allowing state such
