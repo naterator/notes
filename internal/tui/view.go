@@ -342,6 +342,7 @@ func (m *Model) View() tea.View {
 		} else {
 			content = m.searchView(content, m.editorFrame, styles.roles)
 		}
+		content = markSoftWrappedRows(content, m.Editor.Area, editorWidth, m.textStyle(p.Muted, canvas).Render(editorWrapMarker))
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)
