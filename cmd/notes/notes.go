@@ -477,8 +477,11 @@ func (a *App) deleteCommand() {
 				return usage("delete in a pipeline requires --yes")
 			}
 			fmt.Fprintf(a.Err, "Delete %s? [y/N] ", termtext.Line(n.ID))
-			line, _ := bufio.NewReader(a.In).ReadString('\n')
-			if strings.TrimSpace(strings.ToLower(line)) != "y" {
+			confirmed, err := confirmDeletion(a.In)
+			if err != nil {
+				return err
+			}
+			if !confirmed {
 				return nil
 			}
 		}
@@ -490,6 +493,23 @@ func (a *App) deleteCommand() {
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm deletion")
 	a.Root.AddCommand(cmd)
 }
+
+// confirmDeletion requires a complete input line. In particular, a partial
+// affirmative followed by EOF must not be mistaken for confirmation. A
+// non-EOF read error is returned so the caller can report the failed prompt;
+// neither case authorizes a destructive operation.
+func confirmDeletion(in io.Reader) (bool, error) {
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, err
+	}
+	answer := strings.ToLower(strings.TrimSpace(line))
+	return answer == "y" || answer == "yes", nil
+}
+
 func (a *App) moveCommand() {
 	a.Root.AddCommand(&cobra.Command{Use: "move NOTE DESTINATION", Aliases: []string{"mv"}, Args: cobra.ExactArgs(2), Short: "Move a note", RunE: func(cmd *cobra.Command, args []string) error {
 		c, s, e := a.gitStore(cmd.Context())

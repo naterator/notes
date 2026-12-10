@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -501,6 +503,70 @@ func TestCharacterDeviceIsNotAnInteractiveTerminal(t *testing.T) {
 		t.Fatalf("automatic color treated /dev/null as TTY: %q", colored)
 	}
 }
+
+func TestConfirmDeletionRequiresCompleteAffirmativeLine(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{name: "lowercase y", input: "y\n", want: true},
+		{name: "lowercase yes", input: "yes\n", want: true},
+		{name: "uppercase yes", input: " YES \n", want: true},
+		{name: "partial affirmative at eof", input: "y", want: false},
+		{name: "yes at eof", input: "yes", want: false},
+		{name: "negative", input: "n\n", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := confirmDeletion(strings.NewReader(tc.input))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Fatalf("confirmDeletion(%q) = %t, want %t", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+type deleteReadError struct{}
+
+func (deleteReadError) Read([]byte) (int, error) { return 0, errors.New("input failed") }
+
+func TestConfirmDeletionRejectsReadFailure(t *testing.T) {
+	confirmed, err := confirmDeletion(deleteReadError{})
+	if confirmed {
+		t.Fatal("read failure confirmed deletion")
+	}
+	if err == nil || err.Error() != "input failed" {
+		t.Fatalf("read failure = %v, want input failed", err)
+	}
+}
+
+func TestConfirmDeletionDoesNotTreatUnexpectedEOFAsConfirmation(t *testing.T) {
+	confirmed, err := confirmDeletion(&readerWithError{data: "y", err: io.ErrUnexpectedEOF})
+	if confirmed {
+		t.Fatal("unexpected EOF confirmed deletion")
+	}
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("unexpected EOF error = %v", err)
+	}
+}
+
+type readerWithError struct {
+	data string
+	err  error
+}
+
+func (r *readerWithError) Read(p []byte) (int, error) {
+	if r.data == "" {
+		return 0, r.err
+	}
+	n := copy(p, r.data)
+	r.data = r.data[n:]
+	return n, r.err
+}
+
 func TestFailedExternalEditorLeavesItsChanges(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
