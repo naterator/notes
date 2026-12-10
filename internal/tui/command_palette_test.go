@@ -18,8 +18,8 @@ func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 	if m.Overlay != "command" {
 		t.Fatalf("Palette leader opened %q, want command palette", m.Overlay)
 	}
-	if width := lipgloss.Width(m.commandPaletteView()); width != 72 {
-		t.Fatalf("compact palette width = %d, want 72", width)
+	if width := lipgloss.Width(m.commandPaletteView()); width > 70 {
+		t.Fatalf("compact palette width = %d, want at most 70", width)
 	}
 	press(m, tea.KeyUp, "", 0)
 	last := m.matchingCommands(m.paletteCommands(), "")[m.CommandSelection]
@@ -58,8 +58,8 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	if !strings.Contains(frame, "Command palette") {
 		t.Fatal("command palette title is missing")
 	}
-	if width := lipgloss.Width(m.commandPaletteView()); width != 92 {
-		t.Fatalf("palette width = %d, want 92", width)
+	if width := lipgloss.Width(m.commandPaletteView()); width > 70 {
+		t.Fatalf("palette width = %d, want at most 70", width)
 	}
 	if got, want := lipgloss.Height(m.View().Content), 30; got != want {
 		t.Fatalf("palette changed the terminal height: got %d, want %d", got, want)
@@ -107,6 +107,53 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	}
 	if !strings.Contains(lines[27], footer) {
 		t.Fatal("filtering moved the palette footer")
+	}
+}
+
+func TestCommandPaletteSizesColumnsToContent(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.Update(tea.WindowSizeMsg{Width: 98, Height: 30})
+	pressLeaderKey(m, 'p')
+	frame := ansi.Strip(m.View().Content)
+	if width := lipgloss.Width(m.commandPaletteView()); width > 70 {
+		t.Fatalf("content-sized palette width = %d, want at most 70", width)
+	}
+	findLine := func(text string) string {
+		for _, line := range strings.Split(frame, "\n") {
+			if strings.Contains(line, text) {
+				return line
+			}
+		}
+		return ""
+	}
+	search := findLine("Focus all-notes search")
+	if search == "" {
+		t.Fatal("palette omitted the search command")
+	}
+	key := strings.Index(search, "Ctrl+G a")
+	descriptionEnd := strings.Index(search, "Focus all-notes search") + len("Focus all-notes search")
+	if key < 0 || key-descriptionEnd > 14 {
+		t.Fatalf("shortcut column left an excessive gap: %q", search)
+	}
+	m2 := modelFixture(t, "vim")
+	m2.Update(tea.WindowSizeMsg{Width: 98, Height: 30})
+	if err := m2.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m2.focus("editor")
+	pressLeaderKey(m2, 'p')
+	for _, r := range "save" {
+		press(m2, r, string(r), 0)
+	}
+	save := ""
+	for _, line := range strings.Split(ansi.Strip(m2.View().Content), "\n") {
+		if strings.Contains(line, "Save note") {
+			save = line
+			break
+		}
+	}
+	if !strings.Contains(save, ":w / :write") {
+		t.Fatalf("save aliases were clipped from the row: %q", save)
 	}
 }
 

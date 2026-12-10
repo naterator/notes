@@ -321,7 +321,44 @@ func (m *Model) commandPaletteHeight() int {
 }
 
 func (m *Model) commandPaletteWidth() int {
-	return max(24, min(m.Width-8, 100))
+	return measurePaletteColumns(m.paletteCommands()).width(m.Width)
+}
+
+const (
+	paletteMaxLabelWidth   = 36
+	paletteMaxKeyWidth     = 12
+	paletteMaxCommandWidth = 18
+)
+
+type paletteColumns struct {
+	label, key, alias, secondary int
+}
+
+// Measure the catalog once and keep the column widths stable while filtering.
+// A long note title or path can fill its column without widening the dialog.
+func measurePaletteColumns(items []commandItem) paletteColumns {
+	columns := paletteColumns{label: 8}
+	for _, item := range items {
+		if columns.label < paletteMaxLabelWidth {
+			columns.label = min(paletteMaxLabelWidth, max(columns.label, 2+ansi.StringWidth(item.label)))
+		}
+		columns.key = min(paletteMaxKeyWidth, max(columns.key, ansi.StringWidth(primaryHint(item.keyHint))))
+		columns.alias = min(paletteMaxCommandWidth, max(columns.alias, ansi.StringWidth(item.vimHint())))
+		if columns.secondary < paletteMaxCommandWidth {
+			columns.secondary = min(paletteMaxCommandWidth, max(columns.secondary, ansi.StringWidth(item.secondary)))
+		}
+	}
+	return columns
+}
+
+func (c paletteColumns) suffixWidth() int {
+	return max(c.key+c.alias+1, c.secondary)
+}
+
+func (c paletteColumns) width(screenWidth int) int {
+	maxWidth := max(24, min(screenWidth-8, 100))
+	inner := max(c.label+c.suffixWidth()+1, ansi.StringWidth("↑/↓ Move · Enter Run · Esc Close"))
+	return min(maxWidth, inner+4)
 }
 
 func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
@@ -491,22 +528,19 @@ type paletteDisplayRow struct {
 }
 
 func (m *Model) commandPaletteView() string {
-	width, height := m.commandPaletteWidth(), m.commandPaletteHeight()
+	catalog := m.paletteCommands()
+	columns := measurePaletteColumns(catalog)
+	width, height := columns.width(m.Width), m.commandPaletteHeight()
 	inner := width - 4
 	m.CommandPrompt.Prompt = "› "
 	m.CommandPrompt.Placeholder = "Find a command"
 	filterValue := strings.TrimSpace(m.CommandPrompt.Value())
 	filterPrefix, filterQuery := palettePrefix(filterValue)
 	filter := m.block(inputView(&m.CommandPrompt, inner), inner, 1, m.panelBackground())
-	catalog := m.paletteCommands()
-	keyWidth, commandWidth := commandPaletteColumns(catalog)
+	keyWidth, commandWidth := columns.key, columns.alias
 	items := m.matchingCommands(catalog, m.CommandPrompt.Value())
-	secondaryWidth := 0
-	for _, item := range items {
-		secondaryWidth = max(secondaryWidth, lipgloss.Width(item.secondary))
-	}
-	suffixWidth := max(keyWidth+commandWidth+1, secondaryWidth)
-	labelWidth := max(8, inner-suffixWidth-1)
+	suffixWidth := columns.suffixWidth()
+	labelWidth := min(columns.label, max(8, inner-suffixWidth-1))
 	selectedIndex := -1
 	if len(items) > 0 {
 		selectedIndex = min(m.CommandSelection, len(items)-1)
@@ -546,7 +580,7 @@ func (m *Model) commandPaletteView() string {
 	if selectedIndex >= 0 {
 		item := items[selectedIndex]
 		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
-		command := paletteCell(primaryHint(item.vimHint()), commandWidth)
+		command := paletteCell(item.vimHint(), commandWidth)
 		details = paletteDetails(item, "› "+item.label, keys, command, inner)
 	}
 	if m.DialogMessage != "" {
@@ -578,7 +612,7 @@ func (m *Model) commandPaletteView() string {
 		}
 		label := paletteLabelCell(item, mark, labelWidth, text, warning)
 		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
-		command := paletteCell(primaryHint(item.vimHint()), commandWidth)
+		command := paletteCell(item.vimHint(), commandWidth)
 		hints := keys + " " + command
 		if item.secondary != "" {
 			hints = paletteRightCell(item.secondary, suffixWidth)
@@ -684,13 +718,4 @@ func paletteItemDetail(item commandItem) string {
 		}
 	}
 	return ""
-}
-
-func commandPaletteColumns(items []commandItem) (int, int) {
-	var keyboard, vim int
-	for _, item := range items {
-		keyboard = max(keyboard, lipgloss.Width(primaryHint(item.keyHint)))
-		vim = max(vim, lipgloss.Width(primaryHint(item.vimHint())))
-	}
-	return min(10, keyboard), min(9, vim)
 }

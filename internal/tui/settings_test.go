@@ -419,6 +419,44 @@ func TestSettingsViewsFitAndPlainWidgets(t *testing.T) {
 	}
 }
 
+func TestSettingsLongLabelsStayOnOneRowAndAlignValues(t *testing.T) {
+	m := settingsFixture(t, "vim")
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	settingsCmd(t, m, m.openSettings(false))
+	plain := ansi.Strip(m.View().Content)
+	var longRow, ordinaryRow string
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, "Send yanks and deletes to clipboard") {
+			longRow = line
+		}
+		if strings.Contains(line, "Color output") {
+			ordinaryRow = line
+		}
+	}
+	if longRow == "" {
+		t.Fatal("long setting label missing from settings view")
+	}
+	if !strings.Contains(longRow, "false") {
+		t.Fatalf("long setting row lost its value: %q", longRow)
+	}
+	ordinaryPrefix, _, hasValue := strings.Cut(ordinaryRow, "never")
+	longPrefix, _, _ := strings.Cut(longRow, "false")
+	valueColumn := ansi.StringWidth(longPrefix)
+	if !hasValue || valueColumn != ansi.StringWidth(ordinaryPrefix) {
+		t.Fatalf("value columns do not align:\n%q\n%q", ordinaryRow, longRow)
+	}
+
+	m.Width = 44
+	m.Settings.Filter.SetValue("yanks")
+	plain = ansi.Strip(m.settingsView())
+	for _, line := range strings.Split(plain, "\n") {
+		if strings.Contains(line, "Send yanks") && strings.Contains(line, "…") && strings.Contains(line, "false") {
+			return
+		}
+	}
+	t.Fatal("narrow settings view lost the long setting row")
+}
+
 func TestSettingsRestoresFilterCursorAfterPicker(t *testing.T) {
 	m := settingsFixture(t, "vim")
 	settingsCmd(t, m, m.openSettings(false))

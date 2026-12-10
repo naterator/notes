@@ -180,7 +180,8 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 	case m.Overlay == "command":
 		owner = cursorOwnerPalette
 		widget = m.CommandPrompt.Cursor()
-		origin = l.paletteCursorOrigin(m.Width, m.Height, m.commandPaletteWidth(), m.commandPaletteHeight())
+		overlay := m.pointerFrame.overlay
+		origin = l.paletteCursorOrigin(m.Width, m.Height, overlay.Dx(), overlay.Dy())
 	case m.Overlay == "new" && len(m.Fields) > 0:
 		field := min(max(m.Field, 0), len(m.Fields)-1)
 		owner = cursorOwnerPalette

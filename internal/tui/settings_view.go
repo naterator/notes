@@ -100,6 +100,7 @@ func (m *Model) settingsView() string {
 		window = max(1, window)
 		display, currentLine, group := []string{}, 0, ""
 		rowIndices := make(map[int]int)
+		labelWidth := settingsLabelWidth(rows, inner)
 		for i, r := range rows {
 			if r.Group != "" && r.Group != group {
 				display = append(display, m.textStyle(m.palette().Accent, m.panelBackground()).Bold(true).Render(r.Group))
@@ -135,7 +136,8 @@ func (m *Model) settingsView() string {
 				if r.Key == "editor" && value == "[]" {
 					value = "Use environment/TUI"
 				}
-				label = lipgloss.NewStyle().Width(min(29, inner/3)).Render(label) + " " + termtext.Line(value)
+				label = clipText(termtext.Line(label), labelWidth)
+				label += strings.Repeat(" ", 1+labelWidth-lipgloss.Width(label)) + termtext.Line(value)
 			}
 			line := clipText(mark+label, inner)
 			if i == s.Selected {
@@ -185,6 +187,20 @@ func (m *Model) themeSample() string {
 	selected := m.selectedStyle().Render("› Sample note")
 	markers := m.textStyle(p.Success, bg).Render("●") + " Saved  " + m.textStyle(p.Warning, bg).Render("●") + " Pending  " + m.textStyle(p.Error, bg).Render("●") + " Error"
 	return fmt.Sprintf("%s %s  %s", focus, selected, markers)
+}
+
+// settingsLabelWidth keeps the settings value column aligned while leaving
+// enough room for values on narrow terminals. Long labels stay on one display
+// row and are clipped with an ellipsis when the terminal cannot fit them.
+func settingsLabelWidth(rows []settingRow, inner int) int {
+	maxLabel := 0
+	for _, row := range rows {
+		maxLabel = max(maxLabel, lipgloss.Width(termtext.Line(row.Label)))
+	}
+	if maxLabel == 0 {
+		return 1
+	}
+	return min(maxLabel, max(1, inner-12))
 }
 
 func (m *Model) finishView(content string) string {
