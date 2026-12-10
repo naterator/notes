@@ -55,6 +55,10 @@ func (e *Editor) projectVisibleRows(content string, styles *markdownStyles) edit
 	absolute := sourcePosition{len(string(e.Text[:sourceStart])), sourceStart}
 	display := strings.Split(area.Value(), "\n")
 	selectionStart, selectionEnd, selected := e.selectionRange()
+	var markdown markdownFrame
+	if styles != nil && !styles.highlighted && !selected && len(e.Text) <= markdownPreviewLimit {
+		markdown = e.markdownForView()
+	}
 	for y := 0; y < len(rows); {
 		pos := area.PositionAt(0, y)
 		end := y + 1
@@ -65,9 +69,9 @@ func (e *Editor) projectVisibleRows(content string, styles *markdownStyles) edit
 		raw := string(e.Text[absolute.runeOffset:sourceEnd])
 		boundary := sourcePosition{absolute.byteOffset + len(raw), sourceEnd}
 		fallback := true
-		if styles != nil && !styles.highlighted && e.markdown != nil && e.markdown.revision == e.rev && pos.Row != area.Line() && pos.Col == 0 {
-			if line, exists := e.markdown.lineForView(e.displayFirst+pos.Row, area.Width(), styles.preserveSyntax); exists {
-				projected := projectCompiledLine(line, raw, absolute).wrap(area.Width())
+		if row, unchanged := markdown.compiledRow(e.displayFirst + pos.Row); unchanged && pos.Row != area.Line() && pos.Col == 0 {
+			if line, exists := markdown.preview.lineForView(row, area.Width(), styles.preserveSyntax); exists {
+				projected := projectCompiledLine(line, raw, absolute, markdown.preview.starts[row]).wrap(area.Width())
 				if projectionMatchesFrame(projected, rows[y:end]) {
 					copy(frame.rows[y:end], projected)
 					for i := y + len(projected); i < end; i++ {

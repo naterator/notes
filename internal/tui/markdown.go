@@ -761,20 +761,15 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 	if _, _, selected := e.selectionRange(); selected || len(e.Text) > markdownPreviewLimit {
 		return view
 	}
-	if e.markdown == nil || e.markdown.revision != e.rev || styles.codeHighlighting && !e.markdown.syntax {
-		if !compileInline {
-			if e.markdown == nil || e.markdown.revision != e.rev {
-				return view
-			}
-		} else {
-			var syntax *markdownSyntaxCache
-			if styles.codeHighlighting {
-				syntax = defaultMarkdownSyntaxCache()
-			}
-			e.markdown = buildMarkdownPreviewWithSyntax(e.Value(), e.rev, syntax)
+	if compileInline && (e.markdown == nil || e.markdown.revision != e.rev || styles.codeHighlighting && !e.markdown.syntax) {
+		var syntax *markdownSyntaxCache
+		if styles.codeHighlighting {
+			syntax = defaultMarkdownSyntaxCache()
 		}
+		e.markdown = buildMarkdownPreviewWithSyntax(e.Value(), e.rev, syntax)
 	}
-	if len(e.markdown.lines) == 0 {
+	frame := e.markdownForView()
+	if frame.preview == nil || len(frame.preview.lines) == 0 {
 		return view
 	}
 	rows := strings.Split(view, "\n")
@@ -791,9 +786,13 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		for end < len(rows) && area.PositionAt(0, end).Row == position.Row {
 			end++
 		}
-		sourceRow := e.displayFirst + position.Row
+		sourceRow, unchanged := frame.compiledRow(e.displayFirst + position.Row)
+		if !unchanged {
+			y = end
+			continue
+		}
 		if (styles.highlighted && position.Row != area.Line()) || (position.Row == area.Line() && styles.activeSyntax) {
-			if line, ok := e.markdown.highlightedLine(sourceRow); ok {
+			if line, ok := frame.preview.highlightedLine(sourceRow); ok {
 				var band *lipgloss.Style
 				if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
 					band = &styles.roles.colors[roleCodeBlock]
@@ -803,10 +802,10 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 			y = end
 			continue
 		}
-		line, ok := e.markdown.lineForView(sourceRow, width, styles.preserveSyntax)
+		line, ok := frame.preview.lineForView(sourceRow, width, styles.preserveSyntax)
 		// Keep the active row and retain source for a clipped leading wrap,
 		// where the beginning of the formatted line is outside the viewport.
-		if ok && position.Row != area.Line() && position.Col == 0 && e.markdown.tableWidths[sourceRow] <= width {
+		if ok && position.Row != area.Line() && position.Col == 0 && frame.preview.tableWidths[sourceRow] <= width {
 			formatted := wrapMarkdown(styles.render(line), width)
 			if len(formatted) > 0 && len(formatted) <= end-y {
 				for i := y; i < end; i++ {

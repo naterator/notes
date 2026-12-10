@@ -67,7 +67,7 @@ func TestCompiledMarkdownProjectionUsesGoldmarkOffsets(t *testing.T) {
 	rows := compileMarkdown([]byte(raw))
 	const lineStart = len("界\r\n")
 	line, _, _ := strings.Cut(raw[lineStart:], "\r\n")
-	p := projectCompiledLine(rows.lines[1], line, sourcePosition{lineStart, 3})
+	p := projectCompiledLine(rows.lines[1], line, sourcePosition{lineStart, 3}, lineStart)
 	if p.text != "bold tail link ↗ example.org" {
 		t.Fatalf("compiled projection = %q", p.text)
 	}

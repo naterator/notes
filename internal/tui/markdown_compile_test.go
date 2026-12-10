@@ -2,7 +2,13 @@
 
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
 
 func TestDeferredMarkdownDropsStaleCompileAndKeepsLatestRevision(t *testing.T) {
 	m := modelFixture(t, "vim")
@@ -32,4 +38,59 @@ func TestDeferredMarkdownDropsStaleCompileAndKeepsLatestRevision(t *testing.T) {
 	if e.markdown == nil || e.markdown.revision != e.rev || e.markdown.source != "# Current\n\n**fresh**\n" {
 		t.Fatalf("latest preview = %+v", e.markdown)
 	}
+}
+
+func TestDeferredMarkdownKeepsUnchangedRowsRenderedDuringInsert(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.deferMarkdown = true
+	m.Config.Color = "always"
+	m.focus("editor")
+	e := m.Editor
+	const original = "# Heading\r\n\r\n- type here\r\n\r\n**bold** tail and `code`\r\n"
+	e.replaceText(original, strings.Index(original, "type"))
+	e.newline = "\r\n"
+	m.Update(m.queueMarkdownCompile()())
+	press(m, 'i', "i", 0)
+
+	assertFrame := func(row, wantEdited string) {
+		t.Helper()
+		frame := m.View()
+		plain := ansi.Strip(frame.Content)
+		if strings.Contains(plain, "# Heading") || strings.Contains(plain, "**bold**") || strings.Contains(plain, "`code`") {
+			t.Fatalf("%s: unchanged Markdown reverted to source:\n%s", row, plain)
+		}
+		if !strings.Contains(plain, wantEdited) {
+			t.Fatalf("%s: edited text missing %q:\n%s", row, wantEdited, plain)
+		}
+		at := strings.Index(e.Value(), "tail")
+		for y, line := range m.editorFrame.rows {
+			if strings.HasPrefix(line.text, "bold tail") {
+				p, ok := m.editorFrame.sourceAt(5, y)
+				if !ok || p != (sourcePosition{at, len([]rune(e.Value()[:at]))}) {
+					t.Fatalf("%s: shifted rendered tail mapped to %+v, ok=%t", row, p, ok)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: missing projection for bold row", row)
+	}
+
+	assertFrame("before editing", "- type here")
+	_, pending := m.Update(key('界', "界"))
+	if pending == nil {
+		t.Fatal("edit did not queue a compile")
+	}
+	assertFrame("while compile is pending", "- 界type here")
+	press(m, tea.KeyEnter, "", 0)
+	assertFrame("after inserting a new line", "type here")
+	_, latest := m.Update(pending())
+	if latest == nil {
+		t.Fatal("stale result did not queue the latest revision")
+	}
+	assertFrame("after stale completion", "- 界")
+	m.Update(latest())
+	assertFrame("after latest completion", "type here")
 }

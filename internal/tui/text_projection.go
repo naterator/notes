@@ -100,7 +100,7 @@ func (p textProjection) sourceAt(column int) sourcePosition {
 // between Goldmark spans. The same projected columns can therefore be used
 // for source selections and search ranges even when the rendered line is
 // shorter than its source.
-func projectCompiledLine(line markdownLine, raw string, start sourcePosition) textProjection {
+func projectCompiledLine(line markdownLine, raw string, start sourcePosition, compiledStart int) textProjection {
 	pieces := make([]projectionPiece, 0, len(line)*2+1)
 	byteCursor, runeCursor := 0, start.runeOffset
 	position := func(relative int) sourcePosition {
@@ -110,7 +110,7 @@ func projectCompiledLine(line markdownLine, raw string, start sourcePosition) te
 	}
 	previous := 0
 	for _, span := range line {
-		lo, hi := span.byteStart-start.byteOffset, span.byteEnd-start.byteOffset
+		lo, hi := span.byteStart-compiledStart, span.byteEnd-compiledStart
 		if span.generated && span.byteStart == 0 && span.byteEnd == 0 {
 			lo, hi = previous, previous
 		}
