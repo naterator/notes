@@ -309,6 +309,9 @@ func (c Client) Install(ctx context.Context, release Release) error {
 	defer os.RemoveAll(tempDir)
 	tempAsset := filepath.Join(tempDir, binary.Name)
 	actual, err := c.downloadAsset(ctx, binary.URL, tempAsset)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("download release asset %q: %w", binary.Name, ctxErr)
+	}
 	if err != nil {
 		return fmt.Errorf("download release asset %q: %w", binary.Name, err)
 	}
@@ -366,6 +369,11 @@ func (c Client) downloadAsset(ctx context.Context, endpoint, path string) (strin
 	defer file.Close()
 	hash := sha256.New()
 	written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(body, maxDownload+1))
+	// A server can close the response as cancellation arrives, in which
+	// case Copy can see EOF instead of a context error.
+	if ctxErr := downloadContext.Err(); ctxErr != nil {
+		return "", ctxErr
+	}
 	if err != nil {
 		return "", err
 	}
@@ -375,7 +383,7 @@ func (c Client) downloadAsset(ctx context.Context, endpoint, path string) (strin
 	if err := file.Sync(); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return hex.EncodeToString(hash.Sum(nil)), downloadContext.Err()
 }
 
 func parseSHA256File(content, assetName string) (string, error) {
