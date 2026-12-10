@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/pkg/notebook"
 )
@@ -198,6 +199,9 @@ func (m *Model) treeBatchView(width int) (string, string) {
 	}
 	count := len(state.ids)
 	title := fmt.Sprintf("%s %d notes", state.operation, count)
+	if count == 1 {
+		title = state.operation + " 1 note"
+	}
 	var body, list []string
 	switch {
 	case state.finished:
@@ -210,13 +214,16 @@ func (m *Model) treeBatchView(width int) (string, string) {
 			body[0] = "r choose an unused destination · Esc close"
 		}
 		if state.recovery != "" {
-			body = append(body, "Recovery: "+termtext.Line(state.recovery))
+			destination := "Recovery folder: " + termtext.Line(state.recovery)
+			body = append(body, strings.Split(ansi.Hardwrap(destination, max(1, width), false), "\n")...)
 		}
 	case state.cancel != nil:
 		body = append(body, "Working… · Esc cancel")
 		list = state.preview
 	case state.operation == "Delete":
 		body = append(body, "Enter delete after making recovery copies · Esc cancel")
+		destination := "Recovery folder: " + termtext.Line(state.store.RecoveryDirectory())
+		body = append(body, strings.Split(ansi.Hardwrap(destination, max(1, width), false), "\n")...)
 		list = state.ids
 	case state.confirmed:
 		body = append(body, "Enter apply · Esc cancel")

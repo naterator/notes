@@ -89,6 +89,13 @@ func TestTreeDeleteRevisionRetryAndRestoreToFreePath(t *testing.T) {
 	if m.treeBatch == nil || len(m.treeBatch.notes) != 1 {
 		t.Fatalf("delete did not load its preview: %+v", m.treeBatch)
 	}
+	title, preview := m.treeBatchView(100)
+	if title != "Delete 1 note" || !strings.Contains(preview, "question.md") || !strings.Contains(strings.ReplaceAll(preview, "\n", ""), m.Store.RecoveryDirectory()) {
+		t.Fatalf("delete confirmation did not show the target and recovery folder: %q // %q", title, preview)
+	}
+	if _, err := os.Stat(m.Store.RecoveryDirectory()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opening the confirmation created recovery state: %v", err)
+	}
 	path := filepath.Join(m.Store.Repo, "question.md")
 	external := "# External\r\nbody\r\n"
 	if err := os.WriteFile(path, []byte(external), 0600); err != nil {

@@ -143,8 +143,12 @@ func decodeRecoveryDigest(value string) ([32]byte, error) {
 	return digest, nil
 }
 
+// RecoveryDirectory returns the configured parent directory for recovery
+// bundles. It does not create the directory or resolve symbolic links.
+func (s *Store) RecoveryDirectory() string { return filepath.Join(s.StateDir, "recovery") }
+
 func (s *Store) recoveryRoot() (string, error) {
-	root := filepath.Join(s.StateDir, "recovery")
+	root := s.RecoveryDirectory()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return "", err
 	}
