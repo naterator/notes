@@ -63,10 +63,14 @@ func TestMouseDragCopiesCRLFSelectionWithoutChangingRegister(t *testing.T) {
 			}
 			m.pointerClick = mouseClick{}
 			m.Update(tea.MouseClickMsg{X: origin.X + 1, Y: origin.Y, Button: tea.MouseLeft})
-			m.Update(tea.MouseMotionMsg{X: origin.X + 1, Y: origin.Y + 1, Button: tea.MouseLeft})
+			// A terminal can report the final cell only on release.
+			m.Update(tea.MouseMotionMsg{X: origin.X, Y: origin.Y + 1, Button: tea.MouseLeft})
 			_, cmd = m.Update(tea.MouseReleaseMsg{X: origin.X + 1, Y: origin.Y + 1, Button: tea.MouseLeft})
-			if cmd == nil || fmt.Sprint(cmd()) != fmt.Sprint(tea.SetClipboard("bc\nde")()) {
-				t.Fatalf("clipboard command = %v", cmd)
+			if cmd == nil {
+				t.Fatal("drag release did not copy text")
+			}
+			if got, want := fmt.Sprint(cmd()), fmt.Sprint(tea.SetClipboard("bc\nde")()); got != want {
+				t.Fatalf("clipboard command = %q, want %q", got, want)
 			}
 			if m.Editor.Register != "existing-register" || m.Message != "Copied 2 lines" {
 				t.Fatalf("drag changed the register or footer: %q / %q", m.Editor.Register, m.Message)

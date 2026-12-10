@@ -111,10 +111,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 			return m.clickFrame(point)
 		}
 	case tea.MouseMotionMsg:
-		return m.extendPointerDrag(point)
+		return m.extendPointerDrag(point, true)
 	case tea.MouseReleaseMsg:
 		if event.Button == tea.MouseLeft || event.Button == tea.MouseNone {
-			return m.finishPointerDrag()
+			return m.finishPointerDrag(point)
 		}
 	case tea.MouseWheelMsg:
 		return m.scrollPointer(event, point)
@@ -198,7 +198,7 @@ func (m *Model) selectPointerRange(anchor, head int, linewise bool) {
 	m.pointerDrag.moved = true
 }
 
-func (m *Model) extendPointerDrag(point image.Point) tea.Cmd {
+func (m *Model) extendPointerDrag(point image.Point, allowEdgeScroll bool) tea.Cmd {
 	drag := &m.pointerDrag
 	if drag.editor == nil || drag.editor != m.Editor || drag.point == point {
 		return nil
@@ -212,7 +212,7 @@ func (m *Model) extendPointerDrag(point image.Point) tea.Cmd {
 	if pos, ok := m.positionAtPointer(target); ok && (pos != drag.anchor || drag.moved) {
 		m.selectPointerRange(drag.anchor, pos, drag.count == 3)
 	}
-	if !drag.armed && target.Y != point.Y {
+	if allowEdgeScroll && !drag.armed && target.Y != point.Y {
 		return m.armPointerEdge()
 	}
 	return nil
@@ -245,8 +245,13 @@ func (m *Model) scrollPointerEdge(epoch mouseEdgeTick) tea.Cmd {
 	return m.armPointerEdge()
 }
 
-func (m *Model) finishPointerDrag() tea.Cmd {
+func (m *Model) finishPointerDrag(point image.Point) tea.Cmd {
 	drag := m.pointerDrag
+	// Terminals can coalesce motion events. Finish a character drag at
+	// the reported release cell while preserving word and line clicks.
+	if drag.moved && drag.count == 1 {
+		m.extendPointerDrag(point, false)
+	}
 	m.pointerDrag.editor = nil
 	if drag.editor == nil || drag.editor != m.Editor || !drag.moved || m.Config.TUI.Clipboard == "off" {
 		return nil
