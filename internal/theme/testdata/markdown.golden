@@ -1,0 +1,396 @@
+[default] kind=dark hues=true canvas=#2E3440 panel=#3B4252 field=#343C4C
+H1=#ffffff H1Background=#2b5556 H2=#98c5c5 H3=#c6f1ff H4=#bbd1dc
+H2Marker=#798893 H3Marker=#7a8895 H4Marker=#7f8a95
+Strong=#f7f9fb Emphasis=#f2ffff Strike=#bcc4d3
+Code=#fda8b2 CodeBackground=#393f4b CodeBlockBackground=#343a46 CodeFence=#7e8594 CodeLanguage=#f8b186
+Link=#a6e3a1 URL=#aac4b8 Image=#ffc599 Tag=#ebcb8b
+ListMarker=#9db8bf TaskOpen=#ecd6ac TaskDone=#a6e3a1 TaskDoneText=#bcc4d3
+QuoteBar=#7ea0a3 QuoteText=#cad1db Rule=#7b8292 Marker=#7e8594
+FrontMatterKey=#8bc3d3 FrontMatterValue=#b9c3d3
+Search=#000000 SearchBackground=#7a7770 CurSearch=#000000 CurSearchBackground=#ebcb8b
+Syntax=,,,,,,,,
+[ocean] kind=dark hues=true canvas=#0B1220 panel=#17233A field=#111D32
+H1=#ffffff H1Background=#005d6d H2=#67e8f9 H3=#adffff H4=#b7e6ff
+H2Marker=#264c5c H3Marker=#2b4a5e H4Marker=#344c5b
+Strong=#f5faff Emphasis=#ebffff Strike=#717f93
+Code=#ffc3d2 CodeBackground=#2e3746 CodeBlockBackground=#121927 CodeFence=#3a485c CodeLanguage=#ffc7b2
+Link=#a6e3a1 URL=#5f856a Image=#ffc7b2 Tag=#fbcb7a
+ListMarker=#81c7dd TaskOpen=#f5d8a6 TaskDone=#a6e3a1 TaskDoneText=#717f93
+QuoteBar=#4eacbd QuoteText=#b9cbe0 Rule=#355175 Marker=#3a485c
+FrontMatterKey=#7dd3fc FrontMatterValue=#8ea6c2
+Search=#ffffff SearchBackground=#49443d CurSearch=#000000 CurSearchBackground=#fbcb7a
+Syntax=,,,,,,,,
+[forest] kind=dark hues=true canvas=#0D1B16 panel=#17352A field=#122920
+H1=#ffffff H1Background=#00602f H2=#7ee2a8 H3=#47e2e5 H4=#b1ebc7
+H2Marker=#2c523f H3Marker=#235248 H4Marker=#3c5749
+Strong=#f6fbf7 Emphasis=#a8eaf6 Strike=#73897f
+Code=#fcb5b1 CodeBackground=#202f29 CodeBlockBackground=#14221d CodeFence=#3e5449 CodeLanguage=#f2bf92
+Link=#bcde90 URL=#628b64 Image=#f2bf92 Tag=#f6d487
+ListMarker=#8dcfa8 TaskOpen=#f2dea7 TaskDone=#a6e3a1 TaskDoneText=#73897f
+QuoteBar=#5fab80 QuoteText=#c0d8c9 Rule=#3a6d55 Marker=#3e5449
+FrontMatterKey=#9be7c2 FrontMatterValue=#98bca7
+Search=#ffffff SearchBackground=#4b4c36 CurSearch=#000000 CurSearchBackground=#f6d487
+Syntax=,,,,,,,,
+[amber] kind=dark hues=true canvas=#1F1710 panel=#382818 field=#2B2116
+H1=#ffffff H1Background=#6c4500 H2=#f4c95d H3=#ffd89a H4=#fffcbb
+H2Marker=#5a4828 H3Marker=#5c4b36 H4Marker=#5a4c36
+Strong=#fffaf2 Emphasis=#cbeebc Strike=#8d8275
+Code=#ffb2a2 CodeBackground=#3c322a CodeBlockBackground=#2e261d CodeFence=#544a3e CodeLanguage=#eebf83
+Link=#a6e3a1 URL=#739167 Image=#eebf83 Tag=#dae183
+ListMarker=#d8bc80 TaskOpen=#ffdc9a TaskDone=#a6e3a1 TaskDoneText=#8d8275
+QuoteBar=#b99849 QuoteText=#ded0bb Rule=#715531 Marker=#544a3e
+FrontMatterKey=#ffd89a FrontMatterValue=#bdae99
+Search=#ffffff SearchBackground=#5a482d CurSearch=#000000 CurSearchBackground=#ffd17a
+Syntax=,,,,,,,,
+[rose] kind=dark hues=true canvas=#21141C panel=#3B2431 field=#2D1C27
+H1=#ffffff H1Background=#773153 H2=#f5a3c7 H3=#ffbcd8 H4=#ffeeff
+H2Marker=#624050 H3Marker=#5e4250 H4Marker=#5b4350
+Strong=#fff9fb Emphasis=#d5e0b4 Strike=#917c87
+Code=#feb4a1 CodeBackground=#362730 CodeBlockBackground=#281b23 CodeFence=#584550 CodeLanguage=#f6bb8c
+Link=#a6e3a1 URL=#738f6d Image=#f6bb8c Tag=#ffd39a
+ListMarker=#dca5be TaskOpen=#ffdcb7 TaskDone=#a6e3a1 TaskDoneText=#917c87
+QuoteBar=#ba7b98 QuoteText=#e0cad5 Rule=#70415c Marker=#584550
+FrontMatterKey=#ffbcd8 FrontMatterValue=#c2a6b5
+Search=#ffffff SearchBackground=#5c463f CurSearch=#000000 CurSearchBackground=#ffd39a
+Syntax=,,,,,,,,
+[violet] kind=dark hues=true canvas=#171424 panel=#2A2140 field=#211B35
+H1=#ffffff H1Background=#573987 H2=#c4a7ff H3=#b8d5ff H4=#e5c3f6
+H2Marker=#4e4369 H3Marker=#434860 H4Marker=#4c4561
+Strong=#faf8ff Emphasis=#ffedff Strike=#827d97
+Code=#feb3bf CodeBackground=#322f41 CodeBlockBackground=#1e1b2b CodeFence=#4b465e CodeLanguage=#fbba98
+Link=#a6e3a1 URL=#7a8c85 Image=#fbba98 Tag=#ffda8a
+ListMarker=#baa7e5 TaskOpen=#fbe1b0 TaskDone=#a6e3a1 TaskDoneText=#827d97
+QuoteBar=#947ec2 QuoteText=#d1c9e5 Rule=#5f4c89 Marker=#4b465e
+FrontMatterKey=#b8d5ff FrontMatterValue=#b1a6cb
+Search=#ffffff SearchBackground=#534944 CurSearch=#000000 CurSearchBackground=#ffda8a
+Syntax=,,,,,,,,
+[mono] kind=dark hues=false canvas=#181A1F panel=#2C3038 field=#22262D
+H1=#ffffff H1Background=#474e57 H2=#d3dbe6 H3=#ffffff H4=#e1e6ee
+H2Marker=#484c53 H3Marker=#4a4c51 H4Marker=#494c52
+Strong=#fafbfc Emphasis=#f5f9fb Strike=#81858d
+Code=#fdc4c5 CodeBackground=#33353a CodeBlockBackground=#1f2126 CodeFence=#484c53 CodeLanguage=#ffeeef
+Link=#a6e3a1 URL=#738979 Image=#ffeeef Tag=#e9c98e
+ListMarker=#c0c8d3 TaskOpen=#ecd6af TaskDone=#a6e3a1 TaskDoneText=#81858d
+QuoteBar=#9fa5af QuoteText=#cfd4db Rule=#5c6472 Marker=#484c53
+FrontMatterKey=#ffffff FrontMatterValue=#aeb5c0
+Search=#ffffff SearchBackground=#565046 CurSearch=#000000 CurSearchBackground=#e9c98e
+Syntax=,,,,,,,,
+[tookie] kind=dark hues=true canvas=#1D2531 panel=#334155 field=#242F3F
+H1=#ffffff H1Background=#005b50 H2=#85d7c8 H3=#9ac8ff H4=#b5e2dc
+H2Marker=#3c585d H3Marker=#42556e H4Marker=#44565e
+Strong=#f6f8fb Emphasis=#e5ffff Strike=#828c9c
+Code=#ffc3c0 CodeBackground=#29313d CodeBlockBackground=#2b3340 CodeFence=#4a5462 CodeLanguage=#f6cba6
+Link=#a6e3a1 URL=#6d9475 Image=#f6cba6 Tag=#ffd18e
+ListMarker=#9ccacb TaskOpen=#f9daaf TaskDone=#a6e3a1 TaskDoneText=#828c9c
+QuoteBar=#69a69f QuoteText=#ccd5e1 Rule=#536478 Marker=#4a5462
+FrontMatterKey=#9ac8ff FrontMatterValue=#afbccd
+Search=#ffffff SearchBackground=#59544e CurSearch=#000000 CurSearchBackground=#ffd18e
+Syntax=,,,,,,,,
+[dracula] kind=dark hues=true canvas=#1E1F29 panel=#282A36 field=#232532
+H1=#ffffff H1Background=#00596b H2=#8be9fd H3=#bd93f9 H4=#c3eeff
+H2Marker=#3f5764 H3Marker=#564972 H4Marker=#48545e
+Strong=#fcfcfa Emphasis=#f5ffff Strike=#8c8d99
+Code=#ff948f CodeBackground=#2a2c35 CodeBlockBackground=#252630 CodeFence=#4f505b CodeLanguage=#f1a358
+Link=#a6e3a1 URL=#8ba093 Image=#f1a358 Tag=#ffb86c
+ListMarker=#9ec9da TaskOpen=#fecc97 TaskDone=#a6e3a1 TaskDoneText=#8c8d99
+QuoteBar=#6fb1c3 QuoteText=#d0d0d4 Rule=#6272a4 Marker=#4f505b
+FrontMatterKey=#bd93f9 FrontMatterValue=#a9a9b7
+Search=#ffffff SearchBackground=#5a4940 CurSearch=#000000 CurSearchBackground=#ffb86c
+Syntax=,,,,,,,,
+[solarized] kind=dark hues=true canvas=#002B36 panel=#073642 field=#06313C
+H1=#ffffff H1Background=#005f56 H2=#5fd7cb H3=#6cc3ff H4=#a9e0d0
+H2Marker=#1b5e63 H3Marker=#225b75 H4Marker=#305c60
+Strong=#f8f6ee Emphasis=#c0d7ef Strike=#75959f
+Code=#ffc3b6 CodeBackground=#123740 CodeBlockBackground=#0a323c CodeFence=#3e5960 CodeLanguage=#f1cda0
+Link=#a6e3a1 URL=#649978 Image=#f1cda0 Tag=#f0c674
+ListMarker=#80bcb6 TaskOpen=#f0d193 TaskDone=#a6e3a1 TaskDoneText=#75959f
+QuoteBar=#45a8a3 QuoteText=#c0c4bb Rule=#586e75 Marker=#3e5960
+FrontMatterKey=#6cc3ff FrontMatterValue=#93a1a1
+Search=#ffffff SearchBackground=#49574c CurSearch=#000000 CurSearchBackground=#f0c674
+Syntax=,,,,,,,,
+[gruvbox] kind=dark hues=true canvas=#282828 panel=#3C3836 field=#32302F
+H1=#ffffff H1Background=#2d5a19 H2=#8ec07c H3=#a8c9e8 H4=#b9cd94
+H2Marker=#4b5b46 H3Marker=#4e5760 H4Marker=#535949
+Strong=#f7f1e0 Emphasis=#d3ffec Strike=#9b968c
+Code=#fca58c CodeBackground=#3b3a38 CodeBlockBackground=#2f2e2d CodeFence=#5a564c CodeLanguage=#e6b56a
+Link=#90e6b5 URL=#779c74 Image=#e6b56a Tag=#fe8019
+ListMarker=#b3c28f TaskOpen=#fb9e57 TaskDone=#a6e3a1 TaskDoneText=#9b968c
+QuoteBar=#739766 QuoteText=#e0cfaa Rule=#665c54 Marker=#5a564c
+FrontMatterKey=#a8c9e8 FrontMatterValue=#d5c4a1
+Search=#ffffff SearchBackground=#6a4a35 CurSearch=#000000 CurSearchBackground=#fe8019
+Syntax=,,,,,,,,
+[catppuccin] kind=dark hues=true canvas=#1E1E2E panel=#313244 field=#242437
+H1=#ffffff H1Background=#005b51 H2=#94e2d5 H3=#89b4fa H4=#dbffff
+H2Marker=#425760 H3Marker=#424f70 H4Marker=#475261
+Strong=#ebeffb Emphasis=#b9d7fa Strike=#999cb3
+Code=#ffc4e1 CodeBackground=#2f3042 CodeBlockBackground=#242435 CodeFence=#4b4e62 CodeLanguage=#ffc5bc
+Link=#a6e3a1 URL=#849990 Image=#ffc5bc Tag=#f9e2af
+ListMarker=#9fc8cf TaskOpen=#ecdfc6 TaskDone=#a6e3a1 TaskDoneText=#999cb3
+QuoteBar=#74aca8 QuoteText=#b9c1de Rule=#585b70 Marker=#4b4e62
+FrontMatterKey=#89b4fa FrontMatterValue=#a6adc8
+Search=#ffffff SearchBackground=#575354 CurSearch=#000000 CurSearchBackground=#f9e2af
+Syntax=,,,,,,,,
+[high-contrast] kind=dark hues=true canvas=#000000 panel=#1A1A1A field=#0E0E0E
+H1=#ffffff H1Background=#00692a H2=#00ffb3 H3=#4db8ff H4=#a6ffd6
+H2Marker=#314e40 H3Marker=#334350 H4Marker=#2a4539
+Strong=#ffffff Emphasis=#aefaff Strike=#777777
+Code=#ff8c81 CodeBackground=#1b1b1b CodeBlockBackground=#0f0f0f CodeFence=#404141 CodeLanguage=#ed9e42
+Link=#a6e3a1 URL=#5a7d57 Image=#ed9e42 Tag=#ffd75f
+ListMarker=#98e9c2 TaskOpen=#ffe497 TaskDone=#a6e3a1 TaskDoneText=#777777
+QuoteBar=#00ae79 QuoteText=#e7e7e7 Rule=#777777 Marker=#404141
+FrontMatterKey=#4db8ff FrontMatterValue=#d0d0d0
+Search=#ffffff SearchBackground=#463c21 CurSearch=#000000 CurSearchBackground=#ffd75f
+Syntax=,,,,,,,,
+[paper] kind=light hues=true canvas=#F4F1EA panel=#E7E1D7 field=#F0ECE4
+H1=#000000 H1Background=#398a80 H2=#00645b H3=#005fa8 H4=#214742
+H2Marker=#97a49d H3Marker=#96a4b0 H4Marker=#a2aea8
+Strong=#080808 Emphasis=#081c2b Strike=#6e6b66
+Code=#852d29 CodeBackground=#d8d5cf CodeBlockBackground=#ebe8e1 CodeFence=#aeaba5 CodeLanguage=#7a3d00
+Link=#426538 URL=#5f6f5e Image=#7a3d00 Tag=#8a5a00
+ListMarker=#395750 TaskOpen=#6a4a1b TaskDone=#326745 TaskDoneText=#6e6b66
+QuoteBar=#50867c QuoteText=#393735 Rule=#aeaba5 Marker=#aeaba5
+FrontMatterKey=#005fa8 FrontMatterValue=#4e4a45
+Search=#000000 SearchBackground=#beac95 CurSearch=#ffffff CurSearchBackground=#8a5a00
+Syntax=,,,,,,,,
+[midnight] kind=dark hues=true canvas=#0A0F1C panel=#111A2E field=#0E1626
+H1=#ffffff H1Background=#005b69 H2=#76e4f2 H3=#a9c7ff H4=#b0ebf8
+H2Marker=#2a4a59 H3Marker=#394661 H4Marker=#374b5a
+Strong=#f7faff Emphasis=#edffff Strike=#788297
+Code=#ffbac5 CodeBackground=#2d3442 CodeBlockBackground=#111623 CodeFence=#3c465a CodeLanguage=#fcc0a2
+Link=#a6e3a1 URL=#608569 Image=#fcc0a2 Tag=#fbd38d
+ListMarker=#83bed3 TaskOpen=#f7ddb2 TaskDone=#a6e3a1 TaskDoneText=#788297
+QuoteBar=#59a8b7 QuoteText=#b8c5da Rule=#2d476b Marker=#3c465a
+FrontMatterKey=#a9c7ff FrontMatterValue=#8798b5
+Search=#ffffff SearchBackground=#47433e CurSearch=#000000 CurSearchBackground=#fbd38d
+Syntax=,,,,,,,,
+[terminal] kind=dark hues=false canvas=#001B0B panel=#003219 field=#002610
+H1=#ffffff H1Background=#006a00 H2=#21ff7a H3=#5cffaf H4=#7dffa1
+H2Marker=#035528 H3Marker=#125434 H4Marker=#1b5330
+Strong=#e4ffea Emphasis=#95ffb7 Strike=#5c8f6a
+Code=#ffae9d CodeBackground=#10301d CodeBlockBackground=#042211 CodeFence=#1b532e CodeLanguage=#ffdbca
+Link=#a6e3a1 URL=#5c8b5e Image=#ffdbca Tag=#e5ff77
+ListMarker=#4ce57b TaskOpen=#d8ff94 TaskDone=#a6e3a1 TaskDoneText=#5c8f6a
+QuoteBar=#14bf5b QuoteText=#8de5a2 Rule=#1b7843 Marker=#1b532e
+FrontMatterKey=#5cffaf FrontMatterValue=#5fcb7a
+Search=#ffffff SearchBackground=#3c5728 CurSearch=#000000 CurSearchBackground=#e5ff77
+Syntax=,,,,,,,,
+[sunset] kind=dark hues=true canvas=#24151D panel=#3D2333 field=#2D1B28
+H1=#ffffff H1Background=#7b3700 H2=#ffb07c H3=#ffcf93 H4=#fff4d3
+H2Marker=#64433c H3Marker=#5e463f H4Marker=#5d4544
+Strong=#fff9f6 Emphasis=#b6ead2 Strike=#947c85
+Code=#ffa6a3 CodeBackground=#312129 CodeBlockBackground=#2b1c24 CodeFence=#5b454d CodeLanguage=#f3b279
+Link=#a6e3a1 URL=#738d6b Image=#f3b279 Tag=#efe798
+ListMarker=#e1aa94 TaskOpen=#ffe5af TaskDone=#a6e3a1 TaskDoneText=#947c85
+QuoteBar=#c28564 QuoteText=#e1c9c8 Rule=#75445a Marker=#5b454d
+FrontMatterKey=#ffcf93 FrontMatterValue=#c4a2a8
+Search=#ffffff SearchBackground=#5e4b3f CurSearch=#000000 CurSearchBackground=#ffe095
+Syntax=,,,,,,,,
+[mocha] kind=dark hues=true canvas=#313244 panel=#1e1e2e field=#1e1e2e
+H1=#ffffff H1Background=#5c3980 H2=#cba6f7 H3=#f09acb H4=#bec1fb
+H2Marker=#787293 H3Marker=#735a7d H4Marker=#787692
+Strong=#ebeffb Emphasis=#e7b9d2 Strike=#9b9db5
+Code=#ffcce8 CodeBackground=#3b3c4f CodeBlockBackground=#3d3f51 CodeFence=#6e738a CodeLanguage=#f0a38e
+Link=#a6e3a1 URL=#8da39c Image=#f0a38e Tag=#f9e2af
+ListMarker=#b9aae0 TaskOpen=#ecdfc6 TaskDone=#a6e3a1 TaskDoneText=#9b9db5
+QuoteBar=#a187c7 QuoteText=#b9c1de Rule=#76798f Marker=#6e738a
+FrontMatterKey=#cba6f7 FrontMatterValue=#a6adc8
+Search=#ffffff SearchBackground=#676364 CurSearch=#000000 CurSearchBackground=#f9e2af
+Syntax=,,,,,,,,
+[frappe] kind=dark hues=true canvas=#414559 panel=#303446 field=#303446
+H1=#ffffff H1Background=#613879 H2=#d0a4ed H3=#f6a1c7 H4=#c3c2fb
+H2Marker=#7d7898 H3Marker=#847894 H4Marker=#757591
+Strong=#e8ecfb Emphasis=#ffeeff Strike=#c0c8e3
+Code=#ffbbc4 CodeBackground=#4f556a CodeBlockBackground=#4d5166 CodeFence=#6d738d CodeLanguage=#fbc2a2
+Link=#a6d189 URL=#b3c6be Image=#fbc2a2 Tag=#e5c890
+ListMarker=#b8a6da TaskOpen=#dccbb1 TaskDone=#a6d189 TaskDoneText=#c0c8e3
+QuoteBar=#bb9cd7 QuoteText=#bac3e6 Rule=#737994 Marker=#6d738d
+FrontMatterKey=#d0a4ed FrontMatterValue=#bcc4e6
+Search=#000000 SearchBackground=#797577 CurSearch=#000000 CurSearchBackground=#e5c890
+Syntax=,,,,,,,,
+[catppuccin-macchiato] kind=dark hues=true canvas=#363a4f panel=#24273a field=#24273a
+H1=#ffffff H1Background=#5c3784 H2=#c6a0f6 H3=#f69cd1 H4=#b9bcfc
+H2Marker=#7a769b H3Marker=#817696 H4Marker=#737393
+Strong=#e9edfb Emphasis=#e4b4d0 Strike=#a2a8c3
+Code=#f0a2a3 CodeBackground=#3f445a CodeBlockBackground=#42465c CodeFence=#6d738d CodeLanguage=#eda78a
+Link=#a6da95 URL=#a1b8b1 Image=#eda78a Tag=#eed49f
+ListMarker=#b6a7e1 TaskOpen=#e3d4bb TaskDone=#a6da95 TaskDoneText=#a2a8c3
+QuoteBar=#9f85c9 QuoteText=#b7c0e0 Rule=#6e738d Marker=#6d738d
+FrontMatterKey=#c6a0f6 FrontMatterValue=#a5adcb
+Search=#ffffff SearchBackground=#686568 CurSearch=#000000 CurSearchBackground=#eed49f
+Syntax=,,,,,,,,
+[catppuccin-latte] kind=light hues=true canvas=#eff1f5 panel=#ccd0da field=#ccd0da
+H1=#000000 H1Background=#944afe H2=#812fe7 H3=#b119c6 H4=#6c4bb2
+H2Marker=#9b92bb H3Marker=#b59bbe H4Marker=#a39fba
+Strong=#181924 Emphasis=#94436f Strike=#646570
+Code=#a3273d CodeBackground=#d6d8de CodeBlockBackground=#e8eaef CodeFence=#a6a9b7 CodeLanguage=#9c3b00
+Link=#007000 URL=#4b694a Image=#953500 Tag=#9a4e00
+ListMarker=#7155b3 TaskOpen=#905e2a TaskDone=#007000 TaskDoneText=#646570
+QuoteBar=#9f71f4 QuoteText=#545770 Rule=#9ca0b0 Marker=#a6a9b7
+FrontMatterKey=#812fe7 FrontMatterValue=#5c5f77
+Search=#000000 SearchBackground=#bca58f CurSearch=#ffffff CurSearchBackground=#9a4e00
+Syntax=,,,,,,,,
+[nord] kind=dark hues=true canvas=#3b4252 panel=#2e3440 field=#2e3440
+H1=#ffffff H1Background=#1c5563 H2=#8bc3d3 H3=#c9f2ff H4=#b6d5e0
+H2Marker=#5a7383 H3Marker=#607389 H4Marker=#647382
+Strong=#f7f9fb Emphasis=#f8feff Strike=#acb4c4
+Code=#f8adb3 CodeBackground=#464d5c CodeBlockBackground=#414858 CodeFence=#6c7382 CodeLanguage=#f2b58e
+Link=#a9c492 URL=#a5b5b0 Image=#f2b58e Tag=#ebcb8b
+ListMarker=#b1cfdd TaskOpen=#ecd6ac TaskDone=#a9c492 TaskDoneText=#acb4c4
+QuoteBar=#749eaf QuoteText=#e2e6ef Rule=#6c7382 Marker=#6c7382
+FrontMatterKey=#8bc3d3 FrontMatterValue=#d8dee9
+Search=#ffffff SearchBackground=#6c6965 CurSearch=#000000 CurSearchBackground=#ebcb8b
+Syntax=,,,,,,,,
+[gruvbox-dark] kind=dark hues=true canvas=#3c3836 panel=#282828 field=#282828
+H1=#ffffff H1Background=#753e00 H2=#fabd2f H3=#d3cf3e H4=#ffc47d
+H2Marker=#78633f H3Marker=#737042 H4Marker=#73644c
+Strong=#f7f1e0 Emphasis=#bde09a Strike=#a8a198
+Code=#ff9c7b CodeBackground=#47423e CodeBlockBackground=#494542 CodeFence=#71695d CodeLanguage=#e5af51
+Link=#b8bb26 URL=#aaa97f Image=#e5af51 Tag=#fe8019
+ListMarker=#dbb66e TaskOpen=#fb9e57 TaskDone=#b8bb26 TaskDoneText=#a8a198
+QuoteBar=#c79a3d QuoteText=#d4c4a2 Rule=#7c6f64 Marker=#71695d
+FrontMatterKey=#fabd2f FrontMatterValue=#bdae93
+Search=#ffffff SearchBackground=#805c45 CurSearch=#000000 CurSearchBackground=#fe8019
+Syntax=,,,,,,,,
+[solarized-light] kind=light hues=true canvas=#fdf6e3 panel=#eee8d5 field=#eee8d5
+H1=#000000 H1Background=#247fc5 H2=#006cb0 H3=#675fbb H4=#006786
+H2Marker=#9daaac H3Marker=#a5a8af H4Marker=#a9b2af
+Strong=#010f14 Emphasis=#545282 Strike=#686b62
+Code=#952a28 CodeBackground=#dedacb CodeBlockBackground=#e5e1cf CodeFence=#aab2ad CodeLanguage=#883f00
+Link=#5f7000 URL=#6e7241 Image=#883f00 Tag=#936800
+ListMarker=#477da3 TaskOpen=#7b6a2c TaskDone=#5f7000 TaskDoneText=#686b62
+QuoteBar=#4c8cbc QuoteText=#32515b Rule=#93a1a1 Marker=#aab2ad
+FrontMatterKey=#006cb0 FrontMatterValue=#586e75
+Search=#000000 SearchBackground=#c3b289 CurSearch=#ffffff CurSearchBackground=#936800
+Syntax=,,,,,,,,
+[notes-midnight] kind=dark hues=true canvas=#1a2638 panel=#101827 field=#101827
+H1=#ffffff H1Background=#0d5083 H2=#87c5ff H3=#bab5fc H4=#b1d7fc
+H2Marker=#3b5675 H3Marker=#455475 H4Marker=#42566d
+Strong=#f3f7fc Emphasis=#fff7ff Strike=#8493aa
+Code=#ffc4d5 CodeBackground=#263244 CodeBlockBackground=#283447 CodeFence=#46556a CodeLanguage=#ffc8b4
+Link=#94d9b3 URL=#749596 Image=#ffc8b4 Tag=#f3d18c
+ListMarker=#95bce6 TaskOpen=#eed9ae TaskDone=#94d9b3 TaskDoneText=#8493aa
+QuoteBar=#699ac9 QuoteText=#c1cfe1 Rule=#526782 Marker=#46556a
+FrontMatterKey=#87c5ff FrontMatterValue=#a0b3cc
+Search=#ffffff SearchBackground=#545553 CurSearch=#000000 CurSearchBackground=#f3d18c
+Syntax=,,,,,,,,
+[graphite] kind=dark hues=false canvas=#272a2f panel=#181a1d field=#181a1d
+H1=#ffffff H1Background=#474d58 H2=#c1c9d6 H3=#eff7ff H4=#d1d6df
+H2Marker=#53585f H3Marker=#54585e H4Marker=#54585e
+Strong=#f4f5f6 Emphasis=#e9eef4 Strike=#90959b
+Code=#eab5b6 CodeBackground=#32353a CodeBlockBackground=#2d3035 CodeFence=#54585f CodeLanguage=#ffe2e3
+Link=#a8d5b5 URL=#8a9b95 Image=#ffe2e3 Tag=#e3ca92
+ListMarker=#b7bdc8 TaskOpen=#e3d3ad TaskDone=#a8d5b5 TaskDoneText=#90959b
+QuoteBar=#979ea9 QuoteText=#c8ccd2 Rule=#626975 Marker=#54585f
+FrontMatterKey=#c1c9d6 FrontMatterValue=#adb2bb
+Search=#ffffff SearchBackground=#5a564c CurSearch=#000000 CurSearchBackground=#e3ca92
+Syntax=,,,,,,,,
+[notes-ocean] kind=dark hues=true canvas=#19323b panel=#0e2027 field=#0e2027
+H1=#ffffff H1Background=#005e59 H2=#73e2db H3=#7cd5fe H4=#cbffff
+H2Marker=#709ca2 H3Marker=#77a2af H4Marker=#789ba3
+Strong=#f0f9f9 Emphasis=#b7def8 Strike=#aac9d2
+Code=#f8bbb4 CodeBackground=#334c55 CodeBlockBackground=#364f58 CodeFence=#79979f CodeLanguage=#edc49b
+Link=#a7dfb2 URL=#9ec4bc Image=#edc49b Tag=#f0d58f
+ListMarker=#89cfce TaskOpen=#eaddae TaskDone=#a7dfb2 TaskDoneText=#aac9d2
+QuoteBar=#6bc3c0 QuoteText=#bbd7da Rule=#76949d Marker=#79979f
+FrontMatterKey=#73e2db FrontMatterValue=#a0c3c8
+Search=#000000 SearchBackground=#6c796e CurSearch=#000000 CurSearchBackground=#f0d58f
+Syntax=,,,,,,,,
+[pine] kind=dark hues=true canvas=#26362b panel=#16211b field=#16211b
+H1=#ffffff H1Background=#2c5926 H2=#a4d69c H3=#7adaca H4=#e9ffe2
+H2Marker=#758d77 H3Marker=#698776 H4Marker=#728775
+Strong=#f2f7f1 Emphasis=#aee3de Strike=#aec3b1
+Code=#efb7a8 CodeBackground=#314136 CodeBlockBackground=#2c3c31 CodeFence=#708373 CodeLanguage=#e1c195
+Link=#b3ffda URL=#9ec5ae Image=#e3c397 Tag=#e5cf91
+ListMarker=#a6cba1 TaskOpen=#e4d8a8 TaskDone=#86d4ad TaskDoneText=#aec3b1
+QuoteBar=#82ab7e QuoteText=#c4d5c0 Rule=#758878 Marker=#708373
+FrontMatterKey=#a4d69c FrontMatterValue=#aec5ab
+Search=#000000 SearchBackground=#71795f CurSearch=#000000 CurSearchBackground=#e5cf91
+Syntax=,,,,,,,,
+[ember] kind=dark hues=true canvas=#372722 panel=#241a17 field=#241a17
+H1=#ffffff H1Background=#763b00 H2=#ffba87 H3=#decc7b H4=#fff5d2
+H2Marker=#715240 H3Marker=#6b543c H4Marker=#6b5347
+Strong=#fbf5ef Emphasis=#ddddb0 Strike=#a79187
+Code=#feacb1 CodeBackground=#43322d CodeBlockBackground=#3e2d28 CodeFence=#68544a CodeLanguage=#eebb7f
+Link=#b4d79d URL=#9b9a82 Image=#eebb7f Tag=#94eec1
+ListMarker=#e7b794 TaskOpen=#f6d99e TaskDone=#b4d79d TaskDoneText=#a79187
+QuoteBar=#c8926c QuoteText=#e1ccbc Rule=#89614e Marker=#68544a
+FrontMatterKey=#ffba87 FrontMatterValue=#ceb3a0
+Search=#ffffff SearchBackground=#6b563d CurSearch=#000000 CurSearchBackground=#f7d382
+Syntax=,,,,,,,,
+[amethyst] kind=dark hues=true canvas=#32263f panel=#20192c field=#20192c
+H1=#ffffff H1Background=#5c3981 H2=#d1adff H3=#f7a1d3 H4=#dec5fc
+H2Marker=#64507b H3Marker=#6c4e74 H4Marker=#625274
+Strong=#f8f3fc Emphasis=#ffecff Strike=#ac9dbc
+Code=#f9b4bd CodeBackground=#443852 CodeBlockBackground=#3f334e CodeFence=#655673 CodeLanguage=#f9b7a6
+Link=#a5dcb5 URL=#98a1a7 Image=#f9b7a6 Tag=#eed29c
+ListMarker=#c8ace6 TaskOpen=#eed7b9 TaskDone=#a5dcb5 TaskDoneText=#ac9dbc
+QuoteBar=#a688cb QuoteText=#d6c6e1 Rule=#7d6491 Marker=#655673
+FrontMatterKey=#d1adff FrontMatterValue=#bfaacc
+Search=#ffffff SearchBackground=#6a5b62 CurSearch=#000000 CurSearchBackground=#eed29c
+Syntax=,,,,,,,,
+[notes-rose] kind=dark hues=true canvas=#3d2833 panel=#281a23 field=#281a23
+H1=#ffffff H1Background=#733456 H2=#f3a8cd H3=#fbaa9e H4=#f5c2da
+H2Marker=#765064 H3Marker=#79505b H4Marker=#735564
+Strong=#fbf3f7 Emphasis=#cad2fa Strike=#b99cab
+Code=#ffe2de CodeBackground=#4f3a45 CodeBlockBackground=#4b3540 CodeFence=#735967 CodeLanguage=#f4be90
+Link=#b3d5ac URL=#a59f9a Image=#f4be90 Tag=#edd299
+ListMarker=#dfa9c4 TaskOpen=#efd7b2 TaskDone=#b3d5ac TaskDoneText=#b99cab
+QuoteBar=#c285a3 QuoteText=#e0c5d2 Rule=#8e647a Marker=#735967
+FrontMatterKey=#f3a8cd FrontMatterValue=#cba9bb
+Search=#ffffff SearchBackground=#735c57 CurSearch=#000000 CurSearchBackground=#edd299
+Syntax=,,,,,,,,
+[sand] kind=light hues=true canvas=#faf4e8 panel=#eee3ce field=#eee3ce
+H1=#000000 H1Background=#9c703c H2=#805620 H3=#636421 H4=#674a28
+H2Marker=#b1a28e H3Marker=#aca48d H4Marker=#bdac97
+Strong=#17110a Emphasis=#2a2e0a Strike=#70675a
+Code=#792e23 CodeBackground=#dfd9ce CodeBlockBackground=#f2ece0 CodeFence=#b9ad9c CodeLanguage=#6d3c00
+Link=#316a49 URL=#666f59 Image=#6d3c00 Tag=#5b2d00
+ListMarker=#7a5d39 TaskOpen=#734d20 TaskDone=#42683c TaskDoneText=#70675a
+QuoteBar=#9e7c53 QuoteText=#5e4f3c Rule=#aa9273 Marker=#b9ad9c
+FrontMatterKey=#805620 FrontMatterValue=#74634d
+Search=#000000 SearchBackground=#c1ac94 CurSearch=#ffffff CurSearchBackground=#855413
+Syntax=,,,,,,,,
+[mint] kind=light hues=true canvas=#f0f8f2 panel=#dcece1 field=#dcece1
+H1=#000000 H1Background=#488975 H2=#216452 H3=#003c3f H4=#002d20
+H2Marker=#95a89f H3Marker=#93a8a4 H4Marker=#9bb2a8
+Strong=#07110d Emphasis=#244d55 Strike=#5f6d64
+Code=#6d2d31 CodeBackground=#d3ddd6 CodeBlockBackground=#e7f0ea CodeFence=#9db0a5 CodeLanguage=#673602
+Link=#0b3f16 URL=#5c715e Image=#673602 Tag=#805919
+ListMarker=#3b6858 TaskOpen=#655126 TaskDone=#35663b TaskDoneText=#5f6d64
+QuoteBar=#578777 QuoteText=#395347 Rule=#83a68e Marker=#9db0a5
+FrontMatterKey=#216452 FrontMatterValue=#506c5d
+Search=#000000 SearchBackground=#b8b09c CurSearch=#ffffff CurSearchBackground=#805919
+Syntax=,,,,,,,,
+[blueprint] kind=light hues=true canvas=#f3f7fc panel=#e0e9f5 field=#e0e9f5
+H1=#000000 H1Background=#3f7acb H2=#215caa H3=#544fa9 H4=#234b80
+H2Marker=#a2b1c9 H3Marker=#aaafc8 H4Marker=#9fb2cd
+Strong=#070f19 Emphasis=#513d6f Strike=#616b77
+Code=#782f41 CodeBackground=#d6dbe2 CodeBlockBackground=#eaeef5 CodeFence=#a3b2c3 CodeLanguage=#77360e
+Link=#326745 URL=#5d7167 Image=#77360e Tag=#835919
+ListMarker=#3c659a TaskOpen=#665034 TaskDone=#326745 TaskDoneText=#616b77
+QuoteBar=#5783c0 QuoteText=#3a506b Rule=#87a3c4 Marker=#a3b2c3
+FrontMatterKey=#215caa FrontMatterValue=#536c88
+Search=#000000 SearchBackground=#bbb0a2 CurSearch=#f3f7fc CurSearchBackground=#835919
+Syntax=,,,,,,,,
+[terminal-native] kind=terminal hues=true canvas= panel= field=
+H1=12 H1Background=4 H2=12 H3=12 H4=4
+H2Marker=8 H3Marker=8 H4Marker=8
+Strong=15 Emphasis=5 Strike=8
+Code=1 CodeBackground=0 CodeBlockBackground=0 CodeFence=8 CodeLanguage=8
+Link=2 URL=2 Image=1 Tag=3
+ListMarker=8 TaskOpen=3 TaskDone=2 TaskDoneText=8
+QuoteBar=8 QuoteText=7 Rule=8 Marker=8
+FrontMatterKey=4 FrontMatterValue=7
+Search=7 SearchBackground=0 CurSearch=7 CurSearchBackground=0
+Syntax=,,,,,,,,
+[history] kind=dark hues=true canvas=#313244 panel=#1e1e2e field=#1e1e2e
+H1=#ffffff H1Background=#5c3980 H2=#cba6f7 H3=#f09acb H4=#bec1fb
+H2Marker=#787293 H3Marker=#735a7d H4Marker=#787692
+Strong=#ebeffb Emphasis=#e7b9d2 Strike=#9b9db5
+Code=#ffcce8 CodeBackground=#3b3c4f CodeBlockBackground=#3d3f51 CodeFence=#6e738a CodeLanguage=#f0a38e
+Link=#a6e3a1 URL=#8da39c Image=#f0a38e Tag=#f9e2af
+ListMarker=#b9aae0 TaskOpen=#ecdfc6 TaskDone=#a6e3a1 TaskDoneText=#9b9db5
+QuoteBar=#a187c7 QuoteText=#b9c1de Rule=#76798f Marker=#6e738a
+FrontMatterKey=#cba6f7 FrontMatterValue=#a6adc8
+Search=#ffffff SearchBackground=#676364 CurSearch=#000000 CurSearchBackground=#f9e2af
+Syntax=,,,,,,,,
