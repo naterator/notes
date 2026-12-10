@@ -425,10 +425,10 @@ func (s *Store) DeletePrepared(ctx context.Context, plan *DeletePlan) BatchResul
 				return result
 			}
 			if current.Revision() != revision {
-				changedErr := changedError("note changed on disk; review it before deleting")
+				var changedErr error = changedError("note changed on disk; review it before deleting")
 				entry.Deleting = false
 				if saveErr := persist(entryIndex, i, entry); saveErr != nil {
-					changedErr = changedError(fmt.Sprintf("%s; recovery status was not persisted: %v", changedErr, saveErr))
+					changedErr = fmt.Errorf("%w; recovery status was not persisted: %w", changedErr, saveErr)
 				}
 				result.Items = append(result.Items, BatchItem{ID: target.ID, Status: BatchFailed, Err: changedErr})
 				appendUnattemptedTargets(&result, plan.Targets[i+1:])
