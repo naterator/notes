@@ -249,7 +249,15 @@ func TestMarkdownGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(got) != want {
-		t.Fatalf("Markdown golden is stale; run go test ./internal/theme -run TestMarkdownGolden -update")
+	// A checkout can give the fixture CRLF endings on Windows.
+	actual := strings.ReplaceAll(string(got), "\r\n", "\n")
+	if actual != want {
+		actualLines, wantLines := strings.Split(actual, "\n"), strings.Split(want, "\n")
+		for i := range min(len(actualLines), len(wantLines)) {
+			if actualLines[i] != wantLines[i] {
+				t.Fatalf("Markdown golden differs at line %d\nfixture: %s\ncurrent: %s", i+1, actualLines[i], wantLines[i])
+			}
+		}
+		t.Fatalf("Markdown golden has %d lines; current palette has %d", len(actualLines), len(wantLines))
 	}
 }
