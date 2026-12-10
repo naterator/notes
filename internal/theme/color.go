@@ -30,6 +30,27 @@ func canonicalColor(value colorful.Color) colorful.Color {
 
 func formatColor(value colorful.Color) string { return canonicalColor(value).Hex() }
 
+// Keep generated colors off the ANSI-256 cube boundaries where fused
+// floating-point arithmetic can truncate into the previous cell and change
+// whether a contrast candidate passes across architectures.
+func contrastCandidate(value colorful.Color) colorful.Color {
+	r, g, b := value.Clamped().RGB255()
+	return colorful.Color{
+		R: float64(awayFromCubeBoundary(r)) / 255,
+		G: float64(awayFromCubeBoundary(g)) / 255,
+		B: float64(awayFromCubeBoundary(b)) / 255,
+	}
+}
+
+func awayFromCubeBoundary(channel uint8) uint8 {
+	switch channel {
+	case 155, 195, 235:
+		return channel + 1
+	default:
+		return channel
+	}
+}
+
 func relativeLuminance(value colorful.Color) float64 {
 	r, g, b := value.LinearRgb()
 	return 0.2126*r + 0.7152*g + 0.0722*b
@@ -116,7 +137,7 @@ func distance(a, b colorful.Color) float64 {
 // background. It checks truecolor and the actual pinned ANSI-256 conversion
 // together, and is bounded to 24 attempts as specified by the palette plan.
 func ensureContrast(foreground, background colorful.Color, minimum float64) colorful.Color {
-	foreground = canonicalColor(foreground)
+	foreground = contrastCandidate(foreground)
 	background = canonicalColor(background)
 	if minimumContrast(foreground, background) >= minimum {
 		return foreground
@@ -134,7 +155,7 @@ func ensureContrast(foreground, background colorful.Color, minimum float64) colo
 	}
 	for step := 1; step <= 24; step++ {
 		candidateL := l + (target-l)*float64(step)/24
-		candidate := canonicalColor(colorful.OkLch(candidateL, c, h))
+		candidate := contrastCandidate(colorful.OkLch(candidateL, c, h))
 		if minimumContrast(candidate, background) >= minimum {
 			return candidate
 		}
@@ -161,7 +182,7 @@ func decorative(value, background colorful.Color) colorful.Color {
 func dimmed(value, background, muted colorful.Color, minimum float64) colorful.Color {
 	mutedContrast := minimumContrast(muted, background)
 	for step := 1; step <= 96; step++ {
-		candidate := canonicalColor(mix(background, value, float64(step)/96))
+		candidate := contrastCandidate(mix(background, value, float64(step)/96))
 		contrast := minimumContrast(candidate, background)
 		if contrast >= minimum && contrast < mutedContrast-0.001 {
 			return candidate
@@ -171,9 +192,10 @@ func dimmed(value, background, muted colorful.Color, minimum float64) colorful.C
 }
 
 func bestContrast(candidates []colorful.Color, background colorful.Color) colorful.Color {
-	best := candidates[0]
+	best := contrastCandidate(candidates[0])
 	bestRatio := minimumContrast(best, background)
 	for _, candidate := range candidates[1:] {
+		candidate = contrastCandidate(candidate)
 		if ratio := minimumContrast(candidate, background); ratio > bestRatio {
 			best, bestRatio = candidate, ratio
 		}
@@ -186,7 +208,7 @@ func bestContrast(candidates []colorful.Color, background colorful.Color) colorf
 // search backgrounds in the middle of a lightness ramp; the background still
 // keeps its own minimum separation from the canvas.
 func ensureForegroundContrast(foreground, background, canvas colorful.Color, minimum, backgroundMinimum float64) (colorful.Color, colorful.Color) {
-	foreground, background, canvas = canonicalColor(foreground), canonicalColor(background), canonicalColor(canvas)
+	foreground, background, canvas = contrastCandidate(foreground), contrastCandidate(background), canonicalColor(canvas)
 	if minimumContrast(foreground, background) >= minimum {
 		return foreground, background
 	}
@@ -200,7 +222,7 @@ func ensureForegroundContrast(foreground, background, canvas colorful.Color, min
 		target = 0
 	}
 	for step := 1; step <= 24; step++ {
-		candidate := canonicalColor(colorful.OkLch(l+(target-l)*float64(step)/24, c, h))
+		candidate := contrastCandidate(colorful.OkLch(l+(target-l)*float64(step)/24, c, h))
 		if minimumContrast(candidate, canvas) >= backgroundMinimum && minimumContrast(foreground, candidate) >= minimum {
 			return foreground, candidate
 		}
@@ -317,7 +339,7 @@ func deriveMarkdown(s Scheme) Markdown {
 	if light {
 		h1Background = setMarkdownLightness(h2, 0.58)
 	}
-	h1Background = canonicalColor(h1Background)
+	h1Background = contrastCandidate(h1Background)
 	h1 := bestContrast([]colorful.Color{text, base, white, black}, h1Background)
 	h1, h1Background = ensureForegroundContrast(h1, h1Background, canvas, readableContrast, 1.0)
 	h1 = ensureContrast(h1, h1Background, readableContrast)
@@ -338,7 +360,7 @@ func deriveMarkdown(s Scheme) Markdown {
 	strike := dimmed(mix(muted, canvas, 0.45), canvas, muted, readableContrast)
 	quoteBar := decorative(mix(accent, canvas, 0.25), canvas)
 	quoteText := readable(mix(text, muted, 0.5), canvas)
-	rule := colorForRole(p.Border, p.Muted)
+	rule := contrastCandidate(colorForRole(p.Border, p.Muted))
 	if minimumContrast(rule, canvas) < dimContrast {
 		rule = dimmed(mix(muted, canvas, 0.5), canvas, muted, dimContrast)
 	}
