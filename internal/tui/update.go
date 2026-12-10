@@ -4,6 +4,7 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -53,10 +54,11 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Raw(requestCellSize) // A font size change resizes cells.
 		}
 		return m, nil
+	case notebookWriteDone:
+		return m, m.finishNotebookWrite(v)
 	case tickMsg:
 		now := time.Time(v)
-		m.maybeAutosave(now)
-		var cmd tea.Cmd
+		cmd := m.maybeAutosave(now)
 		if m.Overlay == "" && !m.Dirty {
 			if err := m.reconcileActive(); err != nil {
 				m.Message = termtext.Line(err.Error())
@@ -69,9 +71,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			for _, id := range checks {
 				commands = append(commands, m.checkIgnored(id))
 			}
-			cmd = tea.Batch(commands...)
+			cmd = tea.Batch(cmd, tea.Batch(commands...))
 		}
-		if m.Config.Git.AutoSync && m.Overlay == "" && !m.SyncRunning && !m.SyncBlocked && !now.Before(m.NextDue) {
+		if m.Config.Git.AutoSync && m.Overlay == "" && m.notebookWrite == nil && !m.SyncRunning && !m.SyncBlocked && !now.Before(m.NextDue) {
 			interval, _ := time.ParseDuration(m.Config.Git.MaxInterval)
 			if m.SyncFailed {
 				interval = time.Minute
@@ -95,79 +97,10 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case syncMsg:
-		exitAfterSync := m.ExitAfterSync
-		m.ExitAfterSync = false
-		changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration
-		if v.err == nil && !v.skipped && !v.noOrigin {
-			for id, generation := range m.PendingWrites {
-				if generation <= m.SyncGeneration {
-					delete(m.PendingWrites, id)
-				}
-			}
+		if cmd := m.finishSync(v); cmd != nil {
+			return m, cmd
 		}
-		m.SyncRunning = false
-		m.SyncCancel = nil
-		if exitAfterSync && changedDuringSync {
-			// The user can still type while the network worker runs. Do not
-			// quit over bytes written after this sync's snapshot; leave the
-			// editor in place and let the next explicit/idle attempt handle it.
-			m.Message = "Exit canceled; edits made while syncing remain in the editor"
-			return m, nil
-		}
-		if v.skipped {
-			m.NextDue = time.Now().Add(v.dueAfter)
-			if changedDuringSync {
-				m.SyncPending = true
-			}
-			if exitAfterSync {
-				m.ExitMessage = "Saved locally; sync deferred until the next due check"
-				return m, tea.Quit
-			}
-			return m, nil
-		}
-		m.SyncFailed = v.err != nil
-		m.SyncBlocked = errors.Is(v.err, syncgit.ErrConflict)
-		if v.err != nil {
-			m.SyncPending = true
-			m.NextDue = time.Now().Add(m.originRetryDelay())
-			m.Message = termtext.Line("Sync pending: " + v.err.Error())
-			if exitAfterSync {
-				m.ExitFailure = v.err
-				m.ExitMessage = termtext.Line("Saved locally; sync failed: " + v.err.Error())
-				return m, tea.Quit
-			}
-		} else if v.noOrigin {
-			m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
-			m.SyncFailed = false
-			m.SyncBlocked = false
-			m.NextDue = time.Now().Add(m.originRetryDelay())
-			if v.force {
-				m.Message = "Local Git repo ready; add origin to enable sync"
-			}
-			if exitAfterSync {
-				m.ExitMessage = "Saved locally; no Git origin is configured, so sync was deferred"
-				return m, tea.Quit
-			}
-		} else {
-			m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
-			m.NextDue = time.Time{}
-			m.Message = "Synced with origin"
-			if m.SyncPending {
-				m.Message += "; local edits pending"
-			}
-			if e := m.refresh(); e != nil {
-				m.Message = e.Error()
-			}
-			if exitAfterSync {
-				if m.SyncPending {
-					m.ExitMessage = "Saved locally; newer edits remain pending sync"
-				} else {
-					m.ExitMessage = "Saved and synced before exit"
-				}
-				return m, tea.Quit
-			}
-		}
-		return m, nil
+		return m, m.advanceNotebookWrite(time.Now())
 	case searchDueMsg:
 		if v.Generation == m.SearchGeneration {
 			rows := buildRowsForSelection(m.Notes, m.Query.Value(), m.selectedTagKey(), m.Expanded)
@@ -182,6 +115,9 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.PasteMsg:
+		if m.notebookWriteOwnsDialog() {
+			return m, nil
+		}
 		if m.Overlay == "settings" {
 			return m, m.settingsPaste(v)
 		}
@@ -222,8 +158,93 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	return m, nil
 }
+func (m *Model) finishSync(v syncMsg) tea.Cmd {
+	exitAfterSync := m.ExitAfterSync
+	m.ExitAfterSync = false
+	changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration
+	if v.err == nil && !v.skipped && !v.noOrigin {
+		for id, generation := range m.PendingWrites {
+			if generation <= m.SyncGeneration {
+				delete(m.PendingWrites, id)
+			}
+		}
+	}
+	m.SyncRunning = false
+	m.SyncCancel = nil
+	if exitAfterSync && changedDuringSync {
+		// The user can still type while the network worker runs. Do not
+		// quit over bytes written after this sync's snapshot; leave the
+		// editor in place and let the next explicit/idle attempt handle it.
+		m.Message = "Exit canceled; edits made while syncing remain in the editor"
+		return nil
+	}
+	if v.skipped {
+		m.NextDue = time.Now().Add(v.dueAfter)
+		if changedDuringSync {
+			m.SyncPending = true
+		}
+		if exitAfterSync {
+			m.ExitMessage = "Saved locally; sync deferred until the next due check"
+			return tea.Quit
+		}
+		return nil
+	}
+	m.SyncFailed = v.err != nil
+	m.SyncBlocked = errors.Is(v.err, syncgit.ErrConflict)
+	if v.err != nil {
+		m.SyncPending = true
+		m.NextDue = time.Now().Add(m.originRetryDelay())
+		m.Message = termtext.Line("Sync pending: " + v.err.Error())
+		if exitAfterSync {
+			m.ExitFailure = v.err
+			m.ExitMessage = termtext.Line("Saved locally; sync failed: " + v.err.Error())
+			return tea.Quit
+		}
+	} else if v.noOrigin {
+		m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
+		m.SyncFailed = false
+		m.SyncBlocked = false
+		m.NextDue = time.Now().Add(m.originRetryDelay())
+		if v.force {
+			m.Message = "Local Git repo ready; add origin to enable sync"
+		}
+		if exitAfterSync {
+			m.ExitMessage = "Saved locally; no Git origin is configured, so sync was deferred"
+			return tea.Quit
+		}
+	} else {
+		m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
+		m.NextDue = time.Time{}
+		m.Message = "Synced with origin"
+		if m.SyncPending {
+			m.Message += "; local edits pending"
+		}
+		if e := m.refresh(); e != nil {
+			m.Message = e.Error()
+		}
+		if exitAfterSync {
+			if m.SyncPending {
+				m.ExitMessage = "Saved locally; newer edits remain pending sync"
+			} else {
+				m.ExitMessage = "Saved and synced before exit"
+			}
+			return tea.Quit
+		}
+	}
+	return nil
+}
+
 func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := keyName(k)
+	if key == "ctrl+c" && m.cancelNotebookWrite() {
+		return m, nil
+	}
+	if m.notebookWriteOwnsDialog() {
+		if key == "esc" {
+			m.cancelNotebookWrite()
+		}
+		return m, nil
+	}
 	// A pending literal quote bypasses all ordinary key bindings.
 	if m.Quoted {
 		m.Quoted = false
@@ -340,10 +361,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if e := m.cycle(key == "shift+tab"); e != nil {
-			m.Message = e.Error()
-		}
-		return m, nil
+		return m, m.cycle(key == "shift+tab")
 	}
 	if key == "ctrl+s" {
 		return m, m.action(actionForSequence(key))
@@ -371,8 +389,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				if m.SearchApplied != m.SearchGeneration {
 					m.rebuildRows()
 				}
-				m.openSelected()
-				return m, nil
+				return m, m.openSelected()
 			}
 			q, cmd := m.Query.Update(k)
 			m.Query = q
@@ -386,7 +403,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.SearchApplied != m.SearchGeneration {
 				m.rebuildRows()
 			}
-			m.openSelected()
+			return m, m.openSelected()
 		} else {
 			m.syncQueryEditor()
 			if m.QueryVim.Flavor == "vim" && (key == "o" || key == "O") {
@@ -410,7 +427,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key == "enter" || key == "l" || key == "right" {
-			m.openSelected()
+			return m, m.openSelected()
 		} else if key == "h" || key == "left" {
 			m.collapseSelected()
 		}
@@ -545,9 +562,9 @@ func (m *Model) listKey(key string) bool {
 	}
 	return false
 }
-func (m *Model) openSelected() {
+func (m *Model) openSelected() tea.Cmd {
 	if len(m.Rows) == 0 {
-		return
+		return nil
 	}
 	r := m.Rows[m.Selected]
 	if r.Root {
@@ -555,13 +572,9 @@ func (m *Model) openSelected() {
 		m.SelectedTagKey = r.Key
 		m.Expanded[r.Key] = true
 		m.rebuildRows()
-		return
+		return nil
 	}
-	if e := m.open(r.ID); e != nil {
-		m.Message = e.Error()
-	} else {
-		m.focus("editor")
-	}
+	return m.openAfterSave(r.ID)
 }
 func (m *Model) collapseSelected() {
 	if len(m.Rows) == 0 {
@@ -661,7 +674,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if e := m.saveCopy(); e != nil {
 				return m, nil
 			}
-		} else if key == "x" || key == "q" {
+		} else if key == "ctrl+x" {
 			if e := m.saveCopyAndQuit(); e != nil {
 				return m, nil
 			} else {
@@ -669,18 +682,19 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 	case "save-error":
-		if key == "x" || key == "q" {
+		if key == "ctrl+x" {
 			if e := m.saveCopyAndQuit(); e != nil {
 				return m, nil
 			} else {
 				return m, tea.Quit
 			}
 		} else if key == "r" {
-			if e := m.save(); e != nil {
-				m.Message = termtext.Line(e.Error())
-			} else {
-				m.closeOverlay()
-			}
+			return m, m.afterSave("retry save", func() tea.Cmd {
+				if m.Overlay == "save-error" {
+					m.closeOverlay()
+				}
+				return nil
+			})
 		}
 	case "new":
 		if key == "tab" || key == "shift+tab" {
@@ -700,28 +714,11 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.Fields[m.Field].Focus()
 				return m, nil
 			}
-			title := m.Fields[0].Value()
-			cat := m.Fields[1].Value()
-			tags := strings.Fields(m.Fields[2].Value())
-			ctx, cancel := m.writeContext()
-			n, e := m.Store.Create(ctx, notebook.NewOptions{Title: title, Category: cat, Tags: tags})
-			cancel()
-			if e != nil {
-				m.Message = termtext.Line(e.Error())
-				m.DialogMessage = m.Message
-				return m, nil
-			}
-			m.markChanged(n.ID)
-			m.closeOverlay()
-			if e = m.refresh(); e != nil {
-				m.Message = e.Error()
-			}
-			if e = m.open(n.ID); e != nil {
-				m.Message = e.Error()
-			} else {
-				m.focus("editor")
-			}
-			return m, nil
+			return m, m.createNote(notebook.NewOptions{
+				Title:    m.Fields[0].Value(),
+				Category: m.Fields[1].Value(),
+				Tags:     strings.Fields(m.Fields[2].Value()),
+			})
 		}
 		field, cmd := m.Fields[m.Field].Update(k)
 		m.Fields[m.Field] = field
@@ -729,9 +726,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "tags", "confirm-tags":
 		if m.Overlay == "confirm-tags" {
 			if key == "enter" {
-				if m.applyTags() {
-					m.closeOverlay()
-				}
+				return m, m.applyTags()
 			}
 			return m, nil
 		}
@@ -749,10 +744,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.DialogMessage = ""
 				return m, nil
 			}
-			if m.applyTags() {
-				m.closeOverlay()
-			}
-			return m, nil
+			return m, m.applyTags()
 		}
 		p, cmd := m.Prompt.Update(k)
 		m.Prompt = p
@@ -851,39 +843,30 @@ func editorAfterTagEdit(previous *Editor, content string, width, height int) *Ed
 	next.SetSize(width, height)
 	return &next
 }
-func (m *Model) applyTags() bool {
+func (m *Model) applyTags() tea.Cmd {
 	if m.Active == nil {
-		return false
+		return nil
 	}
-	b, _, e := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
-	if e != nil {
-		m.Message = termtext.Line(e.Error())
-		m.DialogMessage = m.Message
-		return false
+	content, _, err := notebook.ReplaceTags(m.Active.Content, strings.Fields(m.Prompt.Value()))
+	if err != nil {
+		m.showNotebookWriteNotice(err.Error(), m.Overlay)
+		return nil
 	}
-	changed := !bytes.Equal(b, m.Active.Content)
-	ctx, cancel := m.writeContext()
-	defer cancel()
-	if e = m.Store.Save(ctx, m.Active.ID, m.Saved, b); e != nil {
-		m.Message = termtext.Line(e.Error())
-		m.DialogMessage = m.Message
-		return false
-	}
-	if !changed {
-		return true
-	}
-	m.markChanged(m.Active.ID)
-	n, e := m.Store.Read(m.Context, m.Active.ID)
-	if e != nil {
-		m.Message = termtext.Line(e.Error())
-		m.DialogMessage = m.Message
-		return false
-	}
-	m.Active = &n
-	m.upsertNoteSnapshot(n)
-	w, h := m.layout().editorSize()
-	m.Editor = editorAfterTagEdit(m.Editor, string(n.Content), w, h)
-	m.Saved = n.Revision()
-	m.Dirty = false
-	return true
+	store, id, expected := m.Store, m.Active.ID, m.Saved
+	return m.queueNotebookWrite(notebookAction{
+		label: "apply tags to " + termtext.Line(id),
+		mutate: func(ctx context.Context) notebookWriteResult {
+			return writeNoteContent(ctx, store, id, expected, content)
+		},
+		finish: func(note notebook.Note) tea.Cmd {
+			if revision := note.Revision(); revision != m.Saved {
+				m.Active = &note
+				w, h := m.layout().editorSize()
+				m.Editor = editorAfterTagEdit(m.Editor, string(note.Content), w, h)
+				m.Saved = revision
+			}
+			m.closeOverlay()
+			return nil
+		},
+	})
 }

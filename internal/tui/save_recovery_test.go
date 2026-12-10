@@ -3,7 +3,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,20 +58,6 @@ func saveFailureCases() []saveFailureCase {
 				return nil
 			},
 		},
-		{
-			name:        "temporarily held notebook lock",
-			content:     "local busy notebook\n",
-			wantOverlay: "save-error",
-			wantMessage: "notebook is busy, retry save",
-			prepare: func(t *testing.T, m *Model) func() {
-				t.Helper()
-				release, err := m.Store.Lock(context.Background())
-				if err != nil {
-					t.Fatal(err)
-				}
-				return release
-			},
-		},
 	}
 }
 
@@ -104,8 +89,8 @@ func assertSaveFailure(t *testing.T, m *Model, want, wantOverlay, wantMessage st
 	if m.Overlay != wantOverlay {
 		t.Fatalf("save failure overlay: got %q, want %q", m.Overlay, wantOverlay)
 	}
-	if !strings.Contains(m.Message, wantMessage) {
-		t.Fatalf("save failure message: got %q, want substring %q", m.Message, wantMessage)
+	if !strings.Contains(m.DialogMessage, wantMessage) {
+		t.Fatalf("save failure message: got %q, want substring %q", m.DialogMessage, wantMessage)
 	}
 }
 
@@ -156,7 +141,7 @@ func TestAutosaveFailuresPreserveDirtyBuffer(t *testing.T) {
 			}
 
 			want := m.Editor.Value()
-			m.maybeAutosave(time.Now())
+			finishNoteWrites(m, m.maybeAutosave(time.Now()))
 			assertSaveFailure(t, m, want, tc.wantOverlay, tc.wantMessage)
 		})
 	}
@@ -172,7 +157,7 @@ func TestQuitSaveFailuresStayOpenUntilRecovery(t *testing.T) {
 			}
 
 			want := m.Editor.Value()
-			if cmd := m.action("quit"); cmd != nil {
+			if cmd := finishNoteWrites(m, m.action("quit")); cmd != nil {
 				t.Fatalf("failed save quit unexpectedly returned %T", cmd())
 			}
 			assertSaveFailure(t, m, want, tc.wantOverlay, tc.wantMessage)
@@ -182,7 +167,7 @@ func TestQuitSaveFailuresStayOpenUntilRecovery(t *testing.T) {
 
 			// Recovery is outside Git and remains available while a notebook lock
 			// is held; the failed quit stays open until this explicit step.
-			_, cmd := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+			_, cmd := m.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
 			assertQuitCommand(t, cmd)
 			if m.ExitMessage == "" {
 				t.Fatal("recovery quit did not report its draft")
@@ -195,43 +180,16 @@ func TestQuitSaveFailuresStayOpenUntilRecovery(t *testing.T) {
 func TestQuitRetriesAfterNotebookLockRelease(t *testing.T) {
 	m := dirtySaveModel(t, "local retry after lock release\n")
 	want := m.Editor.Value()
-	release, err := m.Store.Lock(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	unlock := holdNotebookLock(t, m)
+	assertWaitingForLock(t, m, m.action("quit"))
+	if m.Overlay != "" || !m.Dirty {
+		t.Fatalf("quit changed the buffer while waiting: overlay=%q dirty=%t", m.Overlay, m.Dirty)
 	}
-	released := false
-	defer func() {
-		if !released {
-			release()
-		}
-	}()
-
-	if cmd := m.action("quit"); cmd != nil {
-		t.Fatalf("busy notebook quit unexpectedly returned %T", cmd())
+	unlock()
+	cmd := finishNoteWrites(m, m.maybeAutosave(time.Now()))
+	assertQuitCommand(t, cmd)
+	if m.Overlay != "" || m.Dirty || m.Editor.Value() != want || m.WriteGeneration != 1 {
+		t.Fatalf("quit retry did not save exactly once: dirty=%t writes=%d", m.Dirty, m.WriteGeneration)
 	}
-	assertSaveFailure(t, m, want, "save-error", "notebook is busy, retry save")
-
-	release()
-	released = true
-	_, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	if cmd != nil {
-		t.Fatalf("retry unexpectedly returned a command: %T", cmd())
-	}
-	if m.Overlay != "" || m.Dirty {
-		t.Fatalf("successful retry left recovery state open: overlay=%q dirty=%t", m.Overlay, m.Dirty)
-	}
-	if m.Editor.Value() != want {
-		t.Fatalf("successful retry changed editor buffer: got %s, want %s", bufferSummary(m.Editor.Value()), bufferSummary(want))
-	}
-	if !strings.Contains(m.Message, "Saved question.md") {
-		t.Fatalf("successful retry feedback: %q", m.Message)
-	}
-	n, err := m.Store.Read(context.Background(), "question.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(n.Content) != want {
-		t.Fatalf("successful retry wrote %q, want %q", n.Content, want)
-	}
-	assertQuitCommand(t, m.action("quit"))
+	assertNoteBytes(t, m, "question.md", want)
 }

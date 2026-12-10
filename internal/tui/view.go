@@ -271,10 +271,13 @@ func (m *Model) overlayView() string {
 		return m.commandPaletteView()
 	case "conflict":
 		title = "Note changed outside Notes"
-		body = termtext.Line(m.Message) + "\n\nr reload disk · c save a recovery draft outside Git · x save draft and exit · Esc keep editing"
+		body = termtext.Line(m.DialogMessage) + "\n\nr reload disk · c save recovery draft\nCtrl+X save draft and exit · Esc keep editing"
 	case "save-error":
 		title = "Could not save note"
-		body = termtext.Line(m.Message) + "\n\nr retry · x save a recovery draft outside Git and exit · Esc keep editing"
+		body = termtext.Line(m.DialogMessage) + "\n\nr retry · Ctrl+X save recovery draft and exit · Esc keep editing"
+	}
+	if m.notebookWriteOwnsDialog() {
+		body = termtext.Line(m.notebookWriteStatus()) + " · Esc cancel\n\n" + body
 	}
 	return m.panel(title, body, width, min(m.Height-4, strings.Count(body, "\n")+5), true)
 }
@@ -350,6 +353,9 @@ func (m *Model) View() tea.View {
 	status := m.modeLabel()
 	if len(m.ScanIssues) > 0 {
 		status += " · " + scanSummary(len(m.ScanIssues))
+	}
+	if progress := m.notebookWriteStatus(); progress != "" {
+		status += " · " + termtext.Line(progress)
 	}
 	if m.Message != "" && m.Message != scanSummary(len(m.ScanIssues)) {
 		status += " · " + termtext.Line(m.Message)

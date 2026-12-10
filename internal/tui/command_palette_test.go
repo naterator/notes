@@ -132,6 +132,7 @@ func TestVimCommandPaletteRunsExactAlias(t *testing.T) {
 				t.Fatalf("exact alias %q was not selected", command.alias)
 			}
 			_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			cmd = finishNoteWrites(m, cmd)
 			if command.quit {
 				if cmd == nil {
 					t.Fatal("quit command did not return a quit message")

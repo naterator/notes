@@ -4,6 +4,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -81,7 +82,11 @@ func TestLargeNoteUsesExternalEditor(t *testing.T) {
 	}
 }
 func press(m *Model, code rune, text string, mod tea.KeyMod) {
-	m.Update(tea.KeyPressMsg{Code: code, Text: text, Mod: mod})
+	wasWriting := m.notebookWrite != nil && m.notebookWrite.cancel != nil
+	_, cmd := m.Update(tea.KeyPressMsg{Code: code, Text: text, Mod: mod})
+	if !wasWriting {
+		finishNoteWrites(m, cmd)
+	}
 }
 func TestFocusHelpAndLiteralEntry(t *testing.T) {
 	m := modelFixture(t, "vim")
@@ -409,7 +414,12 @@ func TestSaveFailureOffersRecoveryExit(t *testing.T) {
 	if e := m.save(); e == nil || m.Overlay != "save-error" {
 		t.Fatalf("oversize save did not open recovery overlay: %v %q", e, m.Overlay)
 	}
+	press(m, 'q', "q", 0)
 	press(m, 'x', "x", 0)
+	if m.ExitMessage != "" {
+		t.Fatal("ordinary typing triggered recovery exit")
+	}
+	press(m, 'x', "", tea.ModCtrl)
 	if m.ExitMessage == "" {
 		t.Fatal("recovery exit did not report its draft")
 	}
@@ -520,10 +530,9 @@ func TestSaveFailureClassificationAndRecoveryWriteFailure(t *testing.T) {
 func TestRecoveryOverlayShowsExitHotkeyAtMinimumSize(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Width, m.Height = 80, 16
-	m.Message = "note or its directory is missing"
-	m.setOverlay("save-error")
+	m.saveFailure(errors.New("note or its directory is missing"))
 	content := m.View().Content
-	if !strings.Contains(content, "x save a recovery") || !strings.Contains(content, "Esc keep editi") {
+	if !strings.Contains(content, "Ctrl+X save recovery draft") || !strings.Contains(content, "Esc keep editi") {
 		t.Fatalf("recovery controls clipped at minimum size: %q", content)
 	}
 }
@@ -615,30 +624,27 @@ func TestSyncKeepsEditorResponsive(t *testing.T) {
 		t.Fatal("help unavailable during read-only sync")
 	}
 }
-func TestQuitCancelsBackgroundSyncAndRecovers(t *testing.T) {
-	m := modelFixture(t, "vim")
-	if e := m.open("question.md"); e != nil {
-		t.Fatal(e)
-	}
-	m.Editor.insert("local ")
-	m.Dirty = true
-	m.SyncRunning = true
-	canceled := false
-	m.SyncCancel = func() { canceled = true }
+func TestQuitCancelsBackgroundSyncAndWaitsForItsLock(t *testing.T) {
 	for _, action := range []string{"quit", "save-quit"} {
-		if cmd := m.action(action); cmd == nil {
-			t.Fatalf("%s did not exit during sync: command=%v message=%q", action, cmd, m.Message)
-		}
-		if m.ExitMessage == "" {
-			b, e := os.ReadFile(m.Active.Path)
-			if e != nil || !strings.Contains(string(b), "local ") {
-				t.Fatalf("%s did not persist local buffer: %q, %v", action, b, e)
+		t.Run(action, func(t *testing.T) {
+			m := dirtySaveModel(t, "local while sync is running")
+			unlock := holdNotebookLock(t, m)
+			m.SyncRunning = true
+			canceled := false
+			m.SyncCancel = func() { canceled = true }
+			if cmd := m.action(action); cmd != nil || !canceled || m.notebookWrite == nil {
+				t.Fatalf("quit did not wait for canceled sync: command=%v canceled=%t", cmd, canceled)
 			}
-		}
-		m.ExitMessage = ""
-	}
-	if !canceled {
-		t.Fatal("quit did not cancel the background sync")
+			m.Editor.Mode = "INSERT"
+			press(m, '!', "!", 0)
+			unlock()
+			_, cmd := m.update(syncMsg{err: context.Canceled})
+			assertQuitCommand(t, finishNoteWrites(m, cmd))
+			assertNoteBytes(t, m, "question.md", "local while sync is running!")
+			if m.Dirty || m.WriteGeneration != 1 {
+				t.Fatalf("final write: dirty=%t writes=%d", m.Dirty, m.WriteGeneration)
+			}
+		})
 	}
 }
 func TestIgnoredSavedNoteWarnsInTUI(t *testing.T) {
@@ -731,11 +737,11 @@ func TestAutosaveKeepsEditorUndo(t *testing.T) {
 	before := m.Editor.Value()
 	press(m, 'i', "i", 0)
 	press(m, 'X', "X", 0)
-	m.maybeAutosave(m.LastEdit.Add(5*time.Second - time.Millisecond))
+	finishNoteWrites(m, m.maybeAutosave(m.LastEdit.Add(5*time.Second-time.Millisecond)))
 	if !m.Dirty {
 		t.Fatal("autosaved before five seconds of inactivity")
 	}
-	m.maybeAutosave(m.LastEdit.Add(5 * time.Second))
+	finishNoteWrites(m, m.maybeAutosave(m.LastEdit.Add(5*time.Second)))
 	if m.Dirty {
 		t.Fatal("autosave did not clear dirty state")
 	}
@@ -945,7 +951,7 @@ func TestAutosyncExitWaitsForSavedEdit(t *testing.T) {
 	}
 	m.Editor.insert("saved before exit")
 	m.Dirty = true
-	cmd := m.action("quit")
+	cmd := finishNoteWrites(m, m.action("quit"))
 	if cmd == nil || !m.SyncRunning || !m.ExitAfterSync || m.Dirty {
 		t.Fatalf("quit did not schedule a background sync: cmd=%v running=%t exit=%t dirty=%t", cmd, m.SyncRunning, m.ExitAfterSync, m.Dirty)
 	}

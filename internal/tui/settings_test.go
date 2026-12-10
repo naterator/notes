@@ -318,13 +318,13 @@ func TestSettingsModeSchedulingAndNestedConflicts(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.LastEdit = time.Now().Add(-time.Hour)
-	m.maybeAutosave(time.Now())
+	finishNoteWrites(m, m.maybeAutosave(time.Now()))
 	if m.Overlay != "conflict" {
 		t.Fatal("missing note conflict")
 	}
 	press(m, 'g', "", tea.ModCtrl)
 	press(m, 'h', "h", 0)
-	m.maybeAutosave(time.Now())
+	finishNoteWrites(m, m.maybeAutosave(time.Now()))
 	press(m, tea.KeyEsc, "", 0)
 	if m.Overlay != "conflict" {
 		t.Fatal("autosave disturbed nested help")
