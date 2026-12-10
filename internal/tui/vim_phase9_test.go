@@ -80,9 +80,21 @@ func TestVimMarksJumpsAndMacrosThroughModel(t *testing.T) {
 	if got := m.Editor.Value(); got != "two three four" {
 		t.Fatalf("recording command did not execute: %q", got)
 	}
+	keys("@@")
+	if got := m.Editor.Value(); got != "two three four" {
+		t.Fatalf("@@ replayed a macro before its first playback: %q", got)
+	}
 	keys("@a@@")
 	if got := m.Editor.Value(); got != "four" {
 		t.Fatalf("@a or @@ missed an edit: %q", got)
+	}
+	keys("qbi")
+	press(m, 'q', "", tea.ModCtrl)
+	press(m, 'c', "", tea.ModCtrl)
+	press(m, tea.KeyEsc, "", 0)
+	keys("q@b")
+	if got := m.Editor.Value(); got != "\x03\x03four" {
+		t.Fatalf("macro did not replay the quoted key: %q", got)
 	}
 }
 

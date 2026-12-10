@@ -319,6 +319,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	// A pending literal quote bypasses all ordinary key bindings.
 	if m.Quoted {
+		m.recordMacroKey(k, key)
 		vimLiteral := m.quotedVim
 		m.Quoted, m.quotedVim = false, false
 		if !vimLiteral && (key == "esc" || key == "ctrl+c") {

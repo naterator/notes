@@ -11,6 +11,7 @@ import (
 
 func (m *Model) macroKey(k tea.KeyPressMsg, key string) (tea.Cmd, bool) {
 	if m.Focus != "editor" || m.Editor == nil || m.Flavor != "vim" || m.Leader {
+		m.recordMacroKey(k, key)
 		return nil, false
 	}
 	e := m.Editor
@@ -27,15 +28,7 @@ func (m *Model) macroKey(k tea.KeyPressMsg, key string) (tea.Cmd, bool) {
 			return nil, true
 		}
 	}
-	if recording && m.macros.PlaybackDepth() == 0 {
-		token := key
-		if k.Text != "" && utf8.RuneCountInString(k.Text) > 1 {
-			token = "\x00" + k.Text
-		}
-		if !m.macros.AppendKey(token) {
-			m.Message = "Macro recording limit reached"
-		}
-	}
+	m.recordMacroKey(k, key)
 	if !normal {
 		return nil, false
 	}
@@ -78,7 +71,7 @@ func (m *Model) macroKey(k tea.KeyPressMsg, key string) (tea.Cmd, bool) {
 			for _, token := range playback.Keys {
 				if m.macroSteps >= 100_000 || m.Editor != e {
 					m.Message = "Macro playback stopped"
-					return tea.Batch(commands...), true
+					return tea.Sequence(commands...), true
 				}
 				m.macroSteps++
 				press := pressForKeyName(token)
@@ -98,4 +91,16 @@ func (m *Model) macroKey(k tea.KeyPressMsg, key string) (tea.Cmd, bool) {
 		return nil, true
 	}
 	return nil, false
+}
+
+func (m *Model) recordMacroKey(k tea.KeyPressMsg, key string) {
+	if _, recording := m.macros.Recording(); !recording || m.macros.PlaybackDepth() != 0 {
+		return
+	}
+	if utf8.RuneCountInString(k.Text) > 1 {
+		key = "\x00" + k.Text
+	}
+	if !m.macros.AppendKey(key) {
+		m.Message = "Macro recording limit reached"
+	}
 }

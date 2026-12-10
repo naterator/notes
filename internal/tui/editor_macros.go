@@ -124,8 +124,6 @@ func (s *MacroState) Stop() bool {
 	}
 	s.registers[s.recordingIndex] = append([]string(nil), s.recordingKeys...)
 	s.set[s.recordingIndex] = true
-	s.lastRegister = s.recordingName
-	s.lastRegisterSet = true
 	s.recording = false
 	s.recordingIndex = 0
 	s.recordingName = 0
@@ -171,8 +169,7 @@ func (s *MacroState) Macro(name rune) ([]string, bool) {
 	return append([]string(nil), s.registers[index]...), true
 }
 
-// LastRegister returns the register used by the last completed recording or
-// playback. It is the register addressed by @@.
+// LastRegister returns the register last used for playback, which @@ repeats.
 func (s *MacroState) LastRegister() (rune, bool) {
 	if !s.lastRegisterSet {
 		return 0, false
@@ -207,7 +204,7 @@ func (s *MacroState) BeginPlayback(name rune, count int) (MacroPlayback, bool) {
 	}, true
 }
 
-// RepeatLast starts @@ with the last recorded or played register.
+// RepeatLast starts @@ with the last played register.
 func (s *MacroState) RepeatLast(count int) (MacroPlayback, bool) {
 	if !s.lastRegisterSet {
 		return MacroPlayback{}, false

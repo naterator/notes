@@ -43,8 +43,8 @@ func TestMacroStateRecordAndAppend(t *testing.T) {
 	if got, ok := state.Macro('a'); !ok || strings.Join(got, ",") != "h,x,l" {
 		t.Fatalf("macro a = %#v, %t; want h,x,l", got, ok)
 	}
-	if got, ok := state.LastRegister(); !ok || got != 'a' {
-		t.Fatalf("last register = %q, %t; want a, true", got, ok)
+	if got, ok := state.LastRegister(); ok {
+		t.Fatalf("recording selected a playback register: %q", got)
 	}
 
 	// Uppercase qA appends to the lowercase register.
@@ -158,6 +158,8 @@ func TestMacroStateMatchesNeovim(t *testing.T) {
 		"call cursor(1, 1)",
 		"call feedkeys(\"qahxlq\", 'xt')",
 		"call writefile([json_encode({'case': 'record', 'reg': getreg('a'), 'line': getline(1), 'col': col('.') - 1})], " + strconv.Quote(resultsPath) + ", 'a')",
+		"silent! call feedkeys(\"@@\", 'xt')",
+		"call writefile([json_encode({'case': 'no-last', 'line': getline(1), 'col': col('.') - 1})], " + strconv.Quote(resultsPath) + ", 'a')",
 		"call feedkeys(\"@a\", 'xt')",
 		"call writefile([json_encode({'case': 'at', 'line': getline(1), 'col': col('.') - 1})], " + strconv.Quote(resultsPath) + ", 'a')",
 		"call feedkeys(\"@@\", 'xt')",
@@ -205,6 +207,7 @@ func TestMacroStateMatchesNeovim(t *testing.T) {
 		Col  int
 	}{
 		{Case: "record", Reg: "hxl", Line: "bcdef", Col: 1},
+		{Case: "no-last", Line: "bcdef", Col: 1},
 		{Case: "at", Line: "cdef", Col: 1},
 		{Case: "at-at", Line: "def", Col: 1},
 	}
