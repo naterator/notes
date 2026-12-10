@@ -4,11 +4,15 @@ package tui
 
 import (
 	"image/color"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestScreenLayoutCursorOriginsTrackSearchHeightAndBodyFrame(t *testing.T) {
@@ -19,10 +23,10 @@ func TestScreenLayoutCursorOriginsTrackSearchHeightAndBodyFrame(t *testing.T) {
 		want struct{ editor, search, footer tea.Position }
 	}{
 		{name: "text logo", h: 5, want: struct{ editor, search, footer tea.Position }{
-			editor: tea.Position{X: 2, Y: 9}, search: tea.Position{X: 4, Y: 5}, footer: tea.Position{X: 2, Y: 27},
+			editor: tea.Position{X: 2, Y: 9}, search: tea.Position{X: 4, Y: 4}, footer: tea.Position{X: 2, Y: 27},
 		}},
 		{name: "native logo", h: 4, want: struct{ editor, search, footer tea.Position }{
-			editor: tea.Position{X: 2, Y: 8}, search: tea.Position{X: 4, Y: 4}, footer: tea.Position{X: 2, Y: 26},
+			editor: tea.Position{X: 2, Y: 8}, search: tea.Position{X: 4, Y: 3}, footer: tea.Position{X: 2, Y: 26},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,6 +49,51 @@ func TestPaletteCursorOriginUsesCenteredPanelAndPrompt(t *testing.T) {
 	want := tea.Position{X: 24, Y: 4}
 	if got != want {
 		t.Fatalf("palette input origin = %+v, want %+v", got, want)
+	}
+}
+
+func TestSearchCursorMatchesRenderedQuery(t *testing.T) {
+	for _, logo := range []struct {
+		name  string
+		phase logoPhase
+	}{
+		{name: "text logo", phase: logoUnavailable},
+		{name: "native logo", phase: logoVisible},
+	} {
+		t.Run(logo.name, func(t *testing.T) {
+			m := modelFixture(t, "vim")
+			m.Config.Color = "always"
+			m.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
+			m.logoPhase = logo.phase
+			m.logoCols = logoColumns(fallbackCellWidth, fallbackCellHeight)
+
+			assertCursor := func(text string, atEnd bool) {
+				t.Helper()
+				view := m.View()
+				for row, line := range strings.Split(ansi.Strip(view.Content), "\n") {
+					prefix, _, found := strings.Cut(line, text)
+					if !found {
+						continue
+					}
+					col := lipgloss.Width(prefix)
+					if atEnd {
+						col += lipgloss.Width(text)
+					}
+					want := tea.Position{X: col, Y: row}
+					if view.Cursor == nil || view.Cursor.Position != want {
+						t.Fatalf("cursor = %+v, want %+v for search text %q", view.Cursor, want, text)
+					}
+					return
+				}
+				t.Fatalf("search text %q not found in the rendered frame", text)
+			}
+
+			press(m, tea.KeyEsc, "", 0)
+			assertCursor(m.Query.Placeholder, false)
+			press(m, 'i', "i", 0)
+			press(m, '界', "界", 0)
+			assertCursor("界", true)
+		})
 	}
 }
 
@@ -150,8 +199,8 @@ func TestFrameCursorUsesFocusedInputAndEditorProjection(t *testing.T) {
 	m.Query.CursorEnd()
 	cursorWidgetCursor(&m.Query, true)
 	search := m.frameCursor(m.layout(), nil)
-	if search == nil || search.Position != (tea.Position{X: 8, Y: 5}) || search.Shape != tea.CursorBlock {
-		t.Fatalf("search frame cursor = %+v, want 8,5 block", search)
+	if search == nil || search.Position != (tea.Position{X: 8, Y: 4}) || search.Shape != tea.CursorBlock {
+		t.Fatalf("search frame cursor = %+v, want 8,4 block", search)
 	}
 
 	m.Focus = "editor"

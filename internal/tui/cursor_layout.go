@@ -90,10 +90,9 @@ func (l screenLayout) editorCursorOrigin(searchHeight int) tea.Position {
 }
 
 func (l screenLayout) searchCursorOrigin(searchHeight int) tea.Position {
-	// The query line is the last row of the padded search card. Two cells of
-	// the outer frame and two cells of the card's horizontal padding precede
-	// the textinput; its configured prompt is part of Cursor().
-	return tea.Position{X: 4, Y: searchHeight}
+	// The card starts after the top frame margin and has one row of padding
+	// below the query. Cursor() already includes the text input's prompt.
+	return tea.Position{X: 4, Y: searchHeight - 1}
 }
 
 func (l screenLayout) footerCursorOrigin(searchHeight int) tea.Position {
