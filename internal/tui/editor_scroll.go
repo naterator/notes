@@ -114,6 +114,11 @@ func (e *Editor) scrollBy(key string, count int) {
 }
 
 func (e *Editor) moveToScreenRow(key string, count int) {
+	e.Pos = e.screenMotionPosition(key, count)
+	e.render()
+}
+
+func (e *Editor) screenMotionPosition(key string, count int) int {
 	height := max(1, e.Area.Height())
 	target := 0
 	switch key {
@@ -133,8 +138,7 @@ func (e *Editor) moveToScreenRow(key string, count int) {
 	if position.Col == 0 {
 		pos = e.firstNonblank(e.lineStart(pos))
 	}
-	e.Pos = e.clampPos(pos)
-	e.render()
+	return e.clampPos(pos)
 }
 
 // sourcePosition converts a textarea Position (whose row is relative to the

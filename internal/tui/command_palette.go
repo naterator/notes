@@ -16,6 +16,7 @@ import (
 
 type commandItem struct {
 	action, label, keys, keyHint, commandHint, completion string
+	noteID                                                string
 	aliases                                               []string
 	group, rank, line                                     int
 }
@@ -35,15 +36,22 @@ func primaryHint(hint string) string {
 func (m *Model) openCommandPalette(initial string) {
 	m.setOverlay("command")
 	m.CommandSelection = 0
+	m.commandNotesOnly = false
 	m.CommandPrompt = textinput.New()
+	m.CommandPrompt.Prompt = "› "
 	m.CommandPrompt.SetValue(initial)
 	m.CommandPrompt.CursorEnd()
 	m.CommandPrompt.Focus()
 }
 
+func (m *Model) openNotePalette() {
+	m.openCommandPalette("")
+	m.commandNotesOnly = true
+}
+
 func (m *Model) parsePaletteEx(filter string) ExParseResult {
 	raw := strings.TrimSpace(filter)
-	if m.paletteOrigin() != "" || !strings.HasPrefix(raw, ":") || raw == ":" {
+	if m.paletteOrigin() != "" || m.commandNotesOnly || !strings.HasPrefix(raw, ":") || raw == ":" {
 		return ExParseResult{Kind: ExParsePlain}
 	}
 	return ParseEx(raw)
@@ -82,7 +90,7 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 			item.rank = 1
 		}
 		searchText := strings.ToLower(strings.Join([]string{
-			item.label, item.action, commandGroups[item.group], item.keyHint, item.vimHint(), item.keys,
+			item.label, item.action, item.noteID, commandGroups[item.group], item.keyHint, item.vimHint(), item.keys,
 		}, " "))
 		if item.rank < 3 || strings.Contains(searchText, query) {
 			matches = append(matches, item)
@@ -204,6 +212,9 @@ func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
 	if m.Overlay != origin {
 		return nil
 	}
+	if item.noteID != "" {
+		return m.openAfterSave(item.noteID)
+	}
 	if item.action == "goto-line" {
 		m.gotoLine(item.line)
 		return nil
@@ -224,10 +235,9 @@ func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
 func (m *Model) commandPaletteView() string {
 	width, height := m.commandPaletteWidth(), m.commandPaletteHeight()
 	inner := width - 4
-	prompt := m.CommandPrompt
-	prompt.Prompt = "› "
+	prompt := &m.CommandPrompt
 	prompt.Placeholder = "Find a command"
-	filter := m.block(inputView(&prompt, inner), inner, 1, m.panelBackground())
+	filter := m.block(inputView(prompt, inner), inner, 1, m.panelBackground())
 	catalog := m.paletteCommands()
 	keyWidth, commandWidth := commandPaletteColumns(catalog)
 	items := m.matchingCommands(catalog, prompt.Value())

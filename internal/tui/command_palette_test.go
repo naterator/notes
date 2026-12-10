@@ -14,9 +14,9 @@ import (
 func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
-	press(m, 'p', "", tea.ModCtrl)
+	pressLeaderKey(m, 'p')
 	if m.Overlay != "command" {
-		t.Fatalf("Ctrl+P opened %q, want command palette", m.Overlay)
+		t.Fatalf("Palette leader opened %q, want command palette", m.Overlay)
 	}
 	if width := lipgloss.Width(m.commandPaletteView()); width != 50 {
 		t.Fatalf("compact palette width = %d, want 50", width)
@@ -50,7 +50,7 @@ func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	press(m, 'p', "", tea.ModCtrl)
+	pressLeaderKey(m, 'p')
 	frame := ansi.Strip(m.View().Content)
 	if strings.Contains(frame, "{Command palette}") {
 		t.Fatal("command palette title still has focus braces")
@@ -87,7 +87,7 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 		}
 		return lipgloss.Width(before)
 	}
-	searchKey, treeKey := column(search, "CTRL+G A"), column(tree, "CTRL+G B")
+	searchKey, treeKey := column(search, "Ctrl+G a"), column(tree, "Ctrl+G b")
 	searchCommand, treeCommand := column(search, ":search"), column(tree, ":tree")
 	if searchKey < 0 || treeKey < 0 || searchKey != treeKey {
 		t.Fatalf("keyboard shortcuts are not aligned: search=%d tree=%d", searchKey, treeKey)
@@ -102,7 +102,7 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	m.Update(tea.PasteMsg{Content: "search"})
 	lines = strings.Split(ansi.Strip(m.View().Content), "\n")
 	filteredSearch := findLine("Focus all-notes search")
-	if column(filteredSearch, "CTRL+G A") != searchKey || column(filteredSearch, ":search") != searchCommand {
+	if column(filteredSearch, "Ctrl+G a") != searchKey || column(filteredSearch, ":search") != searchCommand {
 		t.Fatal("filtering moved the shortcut columns")
 	}
 	if !strings.Contains(lines[27], footer) {
@@ -167,9 +167,13 @@ func TestCommandPaletteCancelPreservesEntry(t *testing.T) {
 			if m.Overlay != "" || !strings.HasPrefix(m.Editor.Value(), ":") {
 				t.Fatal("colon in text entry opened the palette or lost the text")
 			}
-			press(m, 'p', "", tea.ModCtrl)
+			if flavor == "traditional" {
+				press(m, 'p', "", tea.ModCtrl)
+			} else {
+				pressLeaderKey(m, 'p')
+			}
 			if m.Overlay != "command" {
-				t.Fatal("Ctrl+P did not open the palette from text entry")
+				t.Fatal("Palette shortcut did not open the palette from text entry")
 			}
 			m.Update(tea.PasteMsg{Content: "no-such-command"})
 			if !strings.Contains(ansi.Strip(m.View().Content), "No matching commands") {
@@ -268,7 +272,7 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 		}
 		m.focus("editor")
 		before := m.Editor.Value()
-		press(m, 'p', "", tea.ModCtrl)
+		pressLeaderKey(m, 'p')
 		catalog := m.paletteCommands()
 		for query, keys := range map[string]string{"dd": "d d", "dw": "d w", "y$": "y $", "W": "W"} {
 			if items := m.matchingCommands(catalog, query); len(items) == 0 || items[0].keys != keys {
@@ -288,7 +292,7 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 		if pending == "" {
 			t.Fatal("delete operator not pending")
 		}
-		press(m, 'p', "", tea.ModCtrl)
+		pressLeaderKey(m, 'p')
 		press(m, tea.KeyEsc, "", 0)
 		if m.Editor.Prefix != pending {
 			t.Fatal("closing the palette lost the pending Vim operator")

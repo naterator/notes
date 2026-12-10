@@ -15,7 +15,6 @@ import (
 	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/internal/tui"
 	"github.com/naterator/notes/internal/update"
-	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
 )
 
@@ -34,7 +33,7 @@ func (a *App) configCommands() {
 			b, e = json.MarshalIndent(c, "", "  ")
 			b = append(b, '\n')
 		} else {
-			b, e = toml.Marshal(c)
+			b, e = config.RenderTOML(c)
 		}
 		if e != nil {
 			return e

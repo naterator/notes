@@ -52,12 +52,26 @@ type TUI struct {
 	SearchCase         string `toml:"search_case" json:"search_case"`
 	Clipboard          string `toml:"clipboard" json:"clipboard"`
 	YankToClipboard    bool   `toml:"yank_to_clipboard" json:"yank_to_clipboard"`
+	Leader             string `toml:"leader" json:"leader"`
+	LeaderDelay        string `toml:"leader_delay" json:"leader_delay"`
 	MarkdownFormatting bool   `toml:"markdown_formatting" json:"markdown_formatting"`
+	MarkdownView       string `toml:"markdown_view" json:"markdown_view"`
+	markdownViewSet    bool
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
 	// They remain part of the effective configuration so CLI inspection can
 	// report the last tree state without making them editable preferences.
 	TreeExpanded string `toml:"tree_expanded" json:"tree_expanded"`
 	TreeSelected string `toml:"tree_selected" json:"tree_selected"`
+}
+
+func (t TUI) EffectiveMarkdownView() string {
+	if t.markdownViewSet || t.MarkdownView == "source" || t.MarkdownView == "highlighted" {
+		return t.MarkdownView
+	}
+	if !t.MarkdownFormatting {
+		return "source"
+	}
+	return "rendered"
 }
 
 func xdg(name, fallback string) string {
@@ -100,7 +114,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", MarkdownFormatting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", Leader: "space", LeaderDelay: "300ms", MarkdownFormatting: true, MarkdownView: "rendered", TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -229,12 +243,38 @@ func (c *Config) apply(k string, value any, base string) error {
 			return fmt.Errorf("tui.yank_to_clipboard must be boolean (choose true or false)")
 		}
 		c.TUI.YankToClipboard = value
+	case "tui.leader":
+		switch str {
+		case "space", "backslash", "off":
+			c.TUI.Leader = str
+		default:
+			return fmt.Errorf("invalid tui.leader %q (choose space, backslash, or off)", str)
+		}
+	case "tui.leader_delay":
+		duration, err := time.ParseDuration(str)
+		if str != "off" && (err != nil || duration < 0) {
+			return fmt.Errorf("invalid tui.leader_delay %q (choose a nonnegative duration or off)", str)
+		}
+		c.TUI.LeaderDelay = str
 	case "tui.markdown_formatting":
 		b, ok := value.(bool)
 		if !ok {
 			return fmt.Errorf("tui.markdown_formatting must be boolean")
 		}
 		c.TUI.MarkdownFormatting = b
+		if !c.TUI.markdownViewSet {
+			c.TUI.MarkdownView = "rendered"
+			if !b {
+				c.TUI.MarkdownView = "source"
+			}
+		}
+	case "tui.markdown_view":
+		switch str {
+		case "rendered", "highlighted", "source":
+			c.TUI.MarkdownView, c.TUI.markdownViewSet = str, true
+		default:
+			return fmt.Errorf("invalid tui.markdown_view %q (choose rendered, highlighted, or source)", str)
+		}
 	case "tui.tree_expanded":
 		str, ok := value.(string)
 		if !ok {
@@ -437,8 +477,14 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.Clipboard
 	case "tui.yank_to_clipboard":
 		return c.TUI.YankToClipboard
+	case "tui.leader":
+		return c.TUI.Leader
+	case "tui.leader_delay":
+		return c.TUI.LeaderDelay
 	case "tui.markdown_formatting":
 		return c.TUI.MarkdownFormatting
+	case "tui.markdown_view":
+		return c.TUI.EffectiveMarkdownView()
 	}
 	return nil
 }

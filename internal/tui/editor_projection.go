@@ -43,7 +43,7 @@ func (p editorProjection) cellAt(runeOffset int) (x, y int, ok bool) {
 // It follows the same wrapped source-row budget as markdownView. The cursor
 // row, visual selection, and any rendered line that did not fit all retain
 // their source layout.
-func (e *Editor) projectVisibleRows(content string, rendered bool) editorProjection {
+func (e *Editor) projectVisibleRows(content string, styles *markdownStyles) editorProjection {
 	rows := strings.Split(content, "\n")
 	frame := editorProjection{rows: make([]textProjection, len(rows)), editor: e, revision: e.rev}
 	area := e.Area
@@ -64,8 +64,8 @@ func (e *Editor) projectVisibleRows(content string, rendered bool) editorProject
 		raw := string(e.Text[absolute.runeOffset:sourceEnd])
 		boundary := sourcePosition{absolute.byteOffset + len(raw), sourceEnd}
 		fallback := true
-		if rendered && e.markdown != nil && pos.Row != area.Line() && pos.Col == 0 {
-			if line, exists := e.markdown.lines[e.displayFirst+pos.Row]; exists {
+		if styles != nil && !styles.highlighted && e.markdown != nil && e.markdown.revision == e.rev && pos.Row != area.Line() && pos.Col == 0 {
+			if line, exists := e.markdown.lineForView(e.displayFirst+pos.Row, area.Width(), styles.preserveSyntax); exists {
 				projected := projectCompiledLine(line, raw, absolute).wrap(area.Width())
 				if projectionMatchesFrame(projected, rows[y:end]) {
 					copy(frame.rows[y:end], projected)

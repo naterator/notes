@@ -68,14 +68,14 @@ func TestCompiledMarkdownProjectionUsesGoldmarkOffsets(t *testing.T) {
 	const lineStart = len("界\r\n")
 	line, _, _ := strings.Cut(raw[lineStart:], "\r\n")
 	p := projectCompiledLine(rows.lines[1], line, sourcePosition{lineStart, 3})
-	if p.text != "bold tail link" {
+	if p.text != "bold tail link ↗ example.org" {
 		t.Fatalf("compiled projection = %q", p.text)
 	}
 	if got := p.sourceAt(5); got.byteOffset != strings.Index(raw, "tail") || got.runeOffset != 12 {
 		t.Fatalf("tail mapped to %+v", got)
 	}
-	if got := p.columnAt(3 + strings.Index(line, "https://")); got != p.width {
-		t.Fatalf("hidden destination mapped to column %d, want %d", got, p.width)
+	if got := p.columnAt(3 + strings.Index(line, "https://")); got != len("bold tail link") {
+		t.Fatalf("hidden destination mapped to column %d, want %d", got, len("bold tail link"))
 	}
 }
 
@@ -83,7 +83,8 @@ func TestActualMarkdownFrameProjectsConcealedText(t *testing.T) {
 	const raw = "start\r\n**bold** tail\r\n[link](https://example.org)\r\n"
 	e := NewEditor("vim", raw)
 	e.SetSize(40, 8)
-	frame := e.projectVisibleRows(e.markdownView(markdownStyles{}), true)
+	styles := markdownStyles{}
+	frame := e.projectVisibleRows(e.markdownView(styles), &styles)
 	if got, ok := frame.sourceAt(5, 1); !ok || got.byteOffset != strings.Index(raw, "tail") {
 		t.Fatalf("rendered cell maps to %+v, ok=%t", got, ok)
 	}
@@ -101,7 +102,7 @@ func TestActualSourceFrameWideTabAndCRLF(t *testing.T) {
 	const raw = "界\tname\r\nnext\r\n"
 	e := NewEditor("vim", raw)
 	e.SetSize(30, 6)
-	frame := e.projectVisibleRows(e.view(), false)
+	frame := e.projectVisibleRows(e.view(), nil)
 	if got, ok := frame.sourceAt(3, 0); !ok || got != (sourcePosition{3, 1}) {
 		t.Fatalf("tab expansion maps to %+v, ok=%t", got, ok)
 	}

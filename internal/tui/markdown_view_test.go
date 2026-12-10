@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/colorprofile"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/theme"
 	"github.com/naterator/notes/pkg/notebook"
@@ -50,6 +50,7 @@ func markdownViewAtEnd(m *Model) {
 
 func TestMarkdownViewLeavesActiveLineAsSource(t *testing.T) {
 	m := markdownViewModel(t, markdownViewFixture)
+	m.Config.Color = "always"
 	m.Editor.Pos = 0
 	m.Editor.render()
 	plain := ansi.Strip(m.View().Content)
@@ -134,6 +135,7 @@ func TestMarkdownVisualSelectionKeepsSourceLiteral(t *testing.T) {
 func TestMarkdownViewHandlesCRLFWithoutChangingLineEndings(t *testing.T) {
 	content := "# One\r\n\r\n**two**\r\nlast\r\n"
 	m := markdownViewModel(t, content)
+	m.Config.Color = "always"
 	markdownViewAtEnd(m)
 	plain := ansi.Strip(m.View().Content)
 	if strings.Contains(plain, "\r") {
@@ -187,39 +189,19 @@ func TestMarkdownStylesApplyToRenderedSpans(t *testing.T) {
 	}
 }
 
-func TestMarkdownCodeForegroundCoversFixedColorProfiles(t *testing.T) {
+func TestMarkdownInlineCodeUsesDerivedRole(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Color = "always"
 	for _, scheme := range theme.List() {
 		if scheme.Kind == "terminal" {
-			// terminal-native intentionally stays on its existing terminal-color
-			// path until the complete Markdown role palette lands.
 			continue
 		}
 		m.Config.Theme = scheme.ID
-		p, canvas := m.palette(), m.canvasBackground()
-		code := markdownCodeForeground(p.Key, p.Accent, canvas)
-		if code == "" {
-			t.Fatalf("%s: inline code has no foreground", scheme.ID)
-		}
-		foreground, ok := markdownParseColor(code)
-		if !ok {
-			t.Fatalf("%s: inline code foreground is not fixed-color hex: %q", scheme.ID, code)
-		}
-		background, ok := markdownParseColor(canvas)
-		if !ok {
-			t.Fatalf("%s: editor canvas is not fixed-color hex: %q", scheme.ID, canvas)
-		}
-		for _, profile := range []colorprofile.Profile{colorprofile.TrueColor, colorprofile.ANSI256} {
-			fg := markdownProfileColor(foreground, profile)
-			bg := markdownProfileColor(background, profile)
-			if ratio := markdownContrast(fg, bg); ratio < 4.5 {
-				t.Errorf("%s: inline code contrast in %s profile is %.2f:1 (%s on %s)", scheme.ID, profile, ratio, code, canvas)
-			}
-		}
-		rendered := m.markdownStyles().render(markdownLine{{text: "inline", format: mdCode}})
-		if !strings.Contains(rendered, "\x1b[") {
-			t.Fatalf("%s: inline code has no terminal foreground style: %q", scheme.ID, rendered)
+		p := m.palette().Markdown
+		actual := m.markdownStyles().render(markdownLine{{text: "inline", format: mdCode}})
+		want := lipgloss.NewStyle().Foreground(lipgloss.Color(p.Code)).Background(lipgloss.Color(p.CodeBackground)).Render("inline")
+		if actual != want || !strings.Contains(actual, "\x1b[") {
+			t.Fatalf("%s: inline code did not use derived foreground and background: %q, want %q", scheme.ID, actual, want)
 		}
 		if got := theme.Get(scheme.ID).Key; got != scheme.Palette.Key {
 			t.Fatalf("%s: Markdown rendering changed shared palette Key from %q to %q", scheme.ID, scheme.Palette.Key, got)

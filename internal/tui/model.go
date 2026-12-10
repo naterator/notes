@@ -57,80 +57,33 @@ type treeRow struct {
 	Label, ID, Tag, Key string
 	Root                bool
 }
-type Binding struct {
-	Sequence, Action, Scope, Description string
-	Commands                             []string
-	Priority                             int
-}
-
-var bindings = []Binding{
-	{"?", "help", "navigation", "Show all shortcuts", []string{"help"}, 0},
-	{"ctrl+g h", "help", "all", "Show all shortcuts", nil, 0},
-	{"tab", "next-focus", "navigation", "Search → tree → editor", nil, 1},
-	{"shift+tab", "previous-focus", "navigation", "Move focus backward", nil, 1},
-	{"ctrl+g c", "settings", "all", "Configure Notes", []string{"settings", "config"}, 3},
-	{"markdown", "markdown", "command", "Toggle Markdown formatting", []string{"markdown"}, 3},
-	{"themes", "themes", "command", "Choose a theme", []string{"themes"}, 3},
-	{"ctrl+g n", "new", "all", "Create a note", []string{"new"}, 3},
-	{"ctrl+g j", "journal", "all", "Open today's journal", []string{"journal"}, 3},
-	{"ctrl+g t", "tags", "all", "Edit active note tags", []string{"tags"}, 3},
-	{"ctrl+g f", "find", "all", "Find within the active note", []string{"find"}, 3},
-	{"ctrl+g a", "search", "all", "Focus all-notes search", []string{"search"}, 3},
-	{"ctrl+g 1", "search", "all", "Focus all-notes search", nil, 3},
-	{"ctrl+g b", "tree", "all", "Focus tag tree", []string{"tree"}, 3},
-	{"ctrl+g 2", "tree", "all", "Focus tag tree", nil, 3},
-	{"ctrl+g e", "editor", "all", "Focus note editor", []string{"editor"}, 3},
-	{"ctrl+g 3", "editor", "all", "Focus note editor", nil, 3},
-	{"ctrl+s", "save", "all", "Save note", []string{"w", "write"}, 3},
-	{"ctrl+g s", "save", "all", "Save note", nil, 3},
-	{"ctrl+g y", "sync", "all", "Save and sync", []string{"sync"}, 3},
-	{"ctrl+g r", "refresh", "all", "Refresh notes", []string{"refresh"}, 3},
-	{"ctrl+g w", "warnings", "all", "Show scan warnings", []string{"warnings"}, 3},
-	{"ctrl+q", "quit", "all", "Quit safely", []string{"q", "quit"}, 3},
-	{"ctrl+g q", "quit", "all", "Quit safely", nil, 3},
-	{"/", "find", "search/command", "Find in current note", nil, 3},
-	{"ctrl+p", "command", "all", "Open the command palette", nil, 3},
-	{"ctrl+g p", "command", "all", "Open the command palette in any dialog", nil, 3},
-	{":", "command", "navigation", "Open the command palette", nil, 3},
-	{"ctrl+o", "save", "traditional entry", "Save note", nil, 4},
-	{"wq", "save-quit", "command", "Save and quit", []string{"wq"}, 3},
-}
 
 func actionForSequence(sequence string) string {
-	for _, b := range bindings {
-		if b.Sequence == sequence {
-			return b.Action
-		}
-	}
-	return ""
+	action, _ := ActionForSequence(sequence, 0, FlavorAny)
+	return action.LegacyID
 }
+
 func leaderHints(width int) (string, string) {
-	order := []string{}
-	sequences := map[string][]string{}
-	for _, b := range bindings {
-		if strings.HasPrefix(b.Sequence, "ctrl+g ") && b.Action != "command" {
-			if _, seen := sequences[b.Action]; !seen {
-				order = append(order, b.Action)
-			}
-			sequences[b.Action] = append(sequences[b.Action], strings.TrimPrefix(b.Sequence, "ctrl+g "))
+	first, second := "Ctrl+G", ""
+	const quit = "q quit"
+	for _, action := range actionRegistry {
+		if action.Leader == "" || action.ID == ActionQuitID {
+			continue
 		}
-	}
-	first, second := "Ctrl+G: ", ""
-	for _, action := range order {
-		part := strings.Join(sequences[action], "/") + " " + action
-		if first != "Ctrl+G: " && len([]rune(first))+len([]rune(part))+3 > width {
+		part := keyLabel(action.Leader) + " " + action.LegacyID
+		if len([]rune(first))+len([]rune(part))+3 <= width {
+			first += " · " + part
+		} else if len([]rune(second))+len([]rune(part))+len(quit)+6 <= width {
 			if second != "" {
 				second += " · "
 			}
 			second += part
-		} else {
-			if first != "Ctrl+G: " {
-				first += " · "
-			}
-			first += part
 		}
 	}
-	return first, second
+	if second != "" {
+		second += " · "
+	}
+	return first, second + quit
 }
 
 type Model struct {
@@ -143,7 +96,7 @@ type Model struct {
 	OverlayStack               []overlayFrame
 	Settings                   *settingsState
 	Flavor                     string
-	invertMarkdownFormatting   bool
+	markdownViewOverride       string
 	Query, Prompt              textinput.Model
 	QueryVim                   *Editor
 	Fields                     []textinput.Model
@@ -167,6 +120,7 @@ type Model struct {
 	notebookWrite              *notebookWrite
 	LastEdit                   time.Time
 	LastSyncAttempt            time.Time
+	lastSyncSuccess            time.Time
 	SyncRunning                bool
 	SyncCancel                 context.CancelFunc
 	SyncFailed                 bool
@@ -185,6 +139,13 @@ type Model struct {
 	NextDue                    time.Time
 	ExitAfterSync              bool
 	Leader, Quoted             bool
+	leaderKey                  string
+	leaderPopup                bool
+	leaderGeneration           uint64
+	windowPending              bool
+	previousFocus              string
+	lastBodyFocus              string
+	quotedVim                  bool
 	NavPrefix                  string
 	NavCount                   int
 	Message                    string
@@ -201,13 +162,18 @@ type Model struct {
 	afterWriteDiscard          func() tea.Cmd
 	lastSubstitution           *exSubstitution
 	substitution               *substitutionConfirm
-
-	TagPreview       string
-	HelpOffset       int
-	helpTopic        string
-	sessionTheme     string
-	CommandPrompt    textinput.Model
-	CommandSelection int
+	markdownRoleCache          markdownStyleCache
+	deferMarkdown              bool
+	realCursor                 bool
+	editorFrame                editorProjection
+	markdownCompiling          bool
+	TagPreview                 string
+	HelpOffset                 int
+	helpTopic                  string
+	sessionTheme               string
+	CommandPrompt              textinput.Model
+	CommandSelection           int
+	commandNotesOnly           bool
 }
 
 // singleLineSearch keeps the global query compatible with the one-line
@@ -308,7 +274,7 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	if selectedKey == "" {
 		selectedKey = allGroupKey
 	}
-	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded)}
+	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded), realCursor: true}
 	if c.Git.AutoSync {
 		// A clean launch should not turn the first one-second tick into an
 		// unconditional fetch.  The first due check happens after the configured
@@ -341,7 +307,8 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	return m, nil
 }
 func (m *Model) Init() tea.Cmd {
-	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+	tick := tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) })
+	return tea.Batch(tick, m.queueMarkdownCompile())
 }
 func noteInTag(n notebook.Note, tag string) bool {
 	switch tag {
@@ -897,8 +864,15 @@ func (m *Model) saveCopyAndQuit() error {
 	return nil
 }
 func (m *Model) focus(area string) {
+	if area != m.Focus {
+		m.previousFocus = m.Focus
+	}
+	if area == "editor" || area == "tree" {
+		m.lastBodyFocus = area
+	}
 	m.Focus = area
 	m.Leader = false
+	m.windowPending = false
 	m.NavPrefix = ""
 	m.NavCount = 0
 	if area == "search" {
@@ -943,6 +917,7 @@ type overlayFrame struct {
 	DialogMessage                                  string
 	CommandPrompt                                  textinput.Model
 	CommandSelection                               int
+	CommandNotesOnly                               bool
 }
 
 func (m *Model) hasOverlay(name string) bool {
@@ -963,6 +938,7 @@ func (m *Model) setOverlay(name string) {
 	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, SearchMode: m.SearchMode, Flavor: m.Flavor, DialogMessage: m.DialogMessage}
 	if m.Overlay == "command" {
 		frame.CommandPrompt, frame.CommandSelection = m.CommandPrompt, m.CommandSelection
+		frame.CommandNotesOnly = m.commandNotesOnly
 	}
 	if m.Editor != nil {
 		frame.EditorMode = m.Editor.Mode
@@ -1004,6 +980,7 @@ func (m *Model) closeOverlay() {
 	m.DialogMessage = f.DialogMessage
 	if f.Overlay == "command" {
 		m.CommandPrompt, m.CommandSelection = f.CommandPrompt, f.CommandSelection
+		m.commandNotesOnly = f.CommandNotesOnly
 	}
 	m.focus(f.Focus)
 	if wasCommand {
@@ -1147,11 +1124,18 @@ func (m *Model) action(a string) tea.Cmd {
 		m.focus("editor")
 	case "markdown":
 		if m.Editor != nil {
-			m.invertMarkdownFormatting = !m.invertMarkdownFormatting
-			m.Message = "Markdown formatting enabled"
-			if !m.markdownFormatting() {
-				m.Message = "Showing Markdown source"
+			switch m.markdownViewMode() {
+			case "rendered":
+				m.setMarkdownView("highlighted")
+			case "highlighted":
+				m.setMarkdownView("source")
+			default:
+				m.setMarkdownView("rendered")
 			}
+		}
+	case "markdown-rendered", "markdown-highlighted", "markdown-source":
+		if m.Editor != nil {
+			m.setMarkdownView(strings.TrimPrefix(a, "markdown-"))
 		}
 	case "save":
 		return m.afterSave("save", nil)
@@ -1168,6 +1152,8 @@ func (m *Model) action(a string) tea.Cmd {
 		return m.quitAfterSave()
 	case "command":
 		m.openCommandPalette("")
+	case "open-note":
+		m.openNotePalette()
 	}
 	return nil
 }

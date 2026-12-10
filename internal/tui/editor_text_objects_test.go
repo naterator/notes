@@ -83,6 +83,7 @@ func TestEditorVimMatchingBracketsAndWordMotions(t *testing.T) {
 		{"percent backward", "a (b) c", "%", "a (b) c", 4},
 		{"delete through percent", "a (b) c", "d %", "a  c", 2},
 		{"delete backward percent", "a (b) c", "d %", "a  c", 4},
+		{"delete percent CRLF", "a (b)\r\nx", "d %", "a \r\nx", 2},
 		{"ge", "one foo-bar baz", "g e", "one foo-bar baz", 12},
 		{"gE", "one foo-bar baz", "g E", "one foo-bar baz", 12},
 	} {

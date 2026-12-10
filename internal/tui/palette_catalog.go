@@ -3,7 +3,6 @@
 package tui
 
 import (
-	"slices"
 	"strings"
 )
 
@@ -52,6 +51,13 @@ func (m *Model) paletteCommands() []commandItem {
 	if origin := m.paletteOrigin(); origin != "" && origin != "command" {
 		return m.dialogPaletteCommands(origin)
 	}
+	if m.commandNotesOnly {
+		items := make([]commandItem, 0, len(m.Notes))
+		for _, note := range m.Notes {
+			items = append(items, commandItem{label: note.Title, noteID: note.ID, group: paletteNotes})
+		}
+		return items
+	}
 	insert := m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
 	searchInput := m.Focus == "search" && m.SearchMode == "INPUT"
 	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar() ||
@@ -92,17 +98,14 @@ func (m *Model) paletteCommands() []commandItem {
 
 func (m *Model) appPaletteCommands(literal bool) []commandItem {
 	var items []commandItem
-	for _, b := range bindings {
-		if len(b.Commands) == 0 {
+	for _, action := range actionRegistry {
+		if len(action.Commands) == 0 && action.ID != ActionOpenNoteID || !action.Available(m) {
 			continue
 		}
-		if m.Active == nil && (b.Action == "tags" || b.Action == "find" || b.Action == "save" || b.Action == "markdown") {
-			continue
-		}
-		item := commandItem{action: b.Action, label: b.Description, aliases: b.Commands, group: commandGroup(b.Action)}
+		item := commandItem{action: action.LegacyID, label: action.Label, aliases: action.Commands, group: commandGroup(action.LegacyID)}
 		var keys []string
-		for _, shortcut := range bindings {
-			if shortcut.Action != b.Action || slices.Contains(b.Commands, shortcut.Sequence) {
+		for _, shortcut := range action.Keys {
+			if shortcut.Scope == "command" || shortcut.Flavor != "" && shortcut.Flavor != m.Flavor {
 				continue
 			}
 			switch shortcut.Scope {
@@ -119,7 +122,7 @@ func (m *Model) appPaletteCommands(literal bool) []commandItem {
 					continue
 				}
 			}
-			keys = append(keys, strings.ToUpper(shortcut.Sequence))
+			keys = append(keys, keyLabel(shortcut.Keys))
 		}
 		item.keyHint = strings.Join(keys, " / ")
 		items = append(items, item)
@@ -127,7 +130,10 @@ func (m *Model) appPaletteCommands(literal bool) []commandItem {
 	if m.Editor != nil && m.Active != nil {
 		items = append(items,
 			commandItem{action: "goto-line", label: "Go to last line", aliases: []string{"$"}, group: paletteNotes},
-			commandItem{action: "line-number", label: "Go to line number", commandHint: ":LINE", group: paletteNotes})
+			commandItem{action: "line-number", label: "Go to line number", commandHint: ":LINE", group: paletteNotes},
+			commandItem{action: "markdown-rendered", label: "Show rendered Markdown", group: paletteNotes},
+			commandItem{action: "markdown-highlighted", label: "Show highlighted Markdown source", group: paletteNotes},
+			commandItem{action: "markdown-source", label: "Show plain Markdown source", group: paletteNotes})
 	}
 	return items
 }

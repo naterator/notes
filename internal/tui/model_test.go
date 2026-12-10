@@ -191,22 +191,8 @@ func TestFirstRunChoicePersists(t *testing.T) {
 	}
 }
 func TestBindingRegistryHasNoCollisions(t *testing.T) {
-	sequences := map[string]bool{}
-	commands := map[string]bool{}
-	for _, b := range bindings {
-		if sequences[b.Sequence] {
-			t.Fatalf("duplicate key sequence %q", b.Sequence)
-		}
-		sequences[b.Sequence] = true
-		if got := actionForSequence(b.Sequence); got != b.Action {
-			t.Fatalf("%s resolves to %s, want %s", b.Sequence, got, b.Action)
-		}
-		for _, alias := range b.Commands {
-			if commands[alias] {
-				t.Fatalf("duplicate command alias %q", alias)
-			}
-			commands[alias] = true
-		}
+	if err := ValidateActionRegistry(); err != nil {
+		t.Fatal(err)
 	}
 	first, second := leaderHints(76)
 	if len([]rune(first)) > 76 || len([]rune(second)) > 76 || !strings.Contains(first+second, "q quit") {
@@ -579,7 +565,7 @@ func TestPasteAndUnfocusedVisualSelection(t *testing.T) {
 	m.Editor.handleNormal("v")
 	m.Editor.handleNormal("l")
 	m.focus("tree")
-	if got := m.View().Content; !strings.Contains(got, "\x1b[7m?") || !strings.Contains(got, "Tree NAVIGATION") {
+	if got := m.View().Content; !strings.Contains(got, "\x1b[7m?") || !strings.Contains(got, " TREE ") {
 		t.Fatalf("unfocused selection or focus missing: %q", got)
 	}
 	if e := m.save(); e != nil {

@@ -13,23 +13,22 @@ import (
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/termtext"
 	"github.com/naterator/notes/internal/theme"
-	"github.com/pelletier/go-toml/v2"
 )
 
-var settingsBindings = []Binding{
-	{"?", "help", "settings navigation", "Show help; literal in text entry", nil, 0},
-	{"tab, shift+tab", "focus", "settings choices", "Switch filter/list focus", nil, 1},
-	{"up, ctrl+p", "previous", "settings choices", "Select previous row", nil, 3},
-	{"down, ctrl+n", "next", "settings choices", "Select next row", nil, 3},
-	{"k", "previous", "settings list", "Select previous row", nil, 4},
-	{"j", "next", "settings list", "Select next row", nil, 4},
-	{"g", "first-prefix", "settings list", "gg selects the first row", nil, 4},
-	{"home", "first", "settings list", "Select first row", nil, 4},
-	{"G, end", "last", "settings list", "Select last row", nil, 4},
-	{"enter", "confirm", "settings", "Edit row or confirm value", nil, 3},
-	{"ctrl+s", "confirm", "settings", "Save this setting (not the note)", nil, 3},
-	{"ctrl+r", "reset", "settings home", "Reset the selected saved preference", nil, 3},
-	{"esc, ctrl+c", "cancel", "settings", "Cancel draft or close settings", nil, 3},
+var settingsBindings = []struct{ Sequence, Action, Scope, Description string }{
+	{"?", "help", "settings navigation", "Show help; literal in text entry"},
+	{"tab, shift+tab", "focus", "settings choices", "Switch filter/list focus"},
+	{"up, ctrl+p", "previous", "settings choices", "Select previous row"},
+	{"down, ctrl+n", "next", "settings choices", "Select next row"},
+	{"k", "previous", "settings list", "Select previous row"},
+	{"j", "next", "settings list", "Select next row"},
+	{"g", "first-prefix", "settings list", "gg selects the first row"},
+	{"home", "first", "settings list", "Select first row"},
+	{"G, end", "last", "settings list", "Select last row"},
+	{"enter", "confirm", "settings", "Edit row or confirm value"},
+	{"ctrl+s", "confirm", "settings", "Save this setting (not the note)"},
+	{"ctrl+r", "reset", "settings home", "Reset the selected saved preference"},
+	{"esc, ctrl+c", "cancel", "settings", "Cancel draft or close settings"},
 }
 
 func settingsAction(s *settingsState, key string) string {
@@ -156,6 +155,9 @@ func (s *settingsState) rows() []settingRow {
 		}
 	} else {
 		for _, d := range config.Settings() {
+			if d.Key == "tui.markdown_formatting" {
+				continue
+			}
 			v, _ := config.Get(s.Snapshot.Effective, d.Key)
 			row := settingRow{d.Key, d.Label, d.Group, config.ValueText(v), d.Help}
 			if matchSetting(row, s.Filter.Value()) {
@@ -325,8 +327,10 @@ func (m *Model) applySetting(resolved config.Config, key string) {
 	if key == "theme" {
 		m.sessionTheme = ""
 	}
-	if key == "tui.markdown_formatting" {
-		m.invertMarkdownFormatting = false
+	if key == "tui.markdown_formatting" || key == "tui.markdown_view" {
+		m.Config.TUI.MarkdownView = resolved.TUI.EffectiveMarkdownView()
+		m.Config.TUI.MarkdownFormatting = resolved.TUI.MarkdownFormatting
+		m.markdownViewOverride = ""
 	}
 	if key == "tui.editor_mode" && resolved.TUI.EditorMode != "ask" {
 		m.Flavor = resolved.TUI.EditorMode
@@ -537,7 +541,7 @@ func (m *Model) settingDetail(key string) []string {
 	return []string{termtext.Line(first), termtext.Line(second)}
 }
 func (m *Model) effectiveLines() []string {
-	b, err := toml.Marshal(m.Settings.Snapshot.Effective)
+	b, err := config.RenderTOML(m.Settings.Snapshot.Effective)
 	if err != nil {
 		return []string{err.Error()}
 	}

@@ -20,11 +20,22 @@ import (
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	model, cmd := m.update(msg)
-	return model, tea.Batch(cmd, m.updatePaneTransition(msg))
+	return model, tea.Batch(cmd, m.updatePaneTransition(msg), m.queueMarkdownCompile())
 }
 
 func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case leaderPopupDue:
+		if m.Leader && uint64(v) == m.leaderGeneration {
+			m.leaderPopup = true
+		}
+		return m, nil
+	case markdownCompiled:
+		m.markdownCompiling = false
+		if m.Editor == v.editor && m.Editor.Revision() == v.preview.revision {
+			m.Editor.markdown = v.preview
+		}
+		return m, nil
 	case tea.ColorProfileMsg:
 		if v.Profile >= colorprofile.ANSI256 {
 			return m, m.probeLogo()
@@ -155,7 +166,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY") {
+		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
 			if m.Editor.Paste(v.Content) {
 				m.Dirty = true
 				m.LastEdit = time.Now()
@@ -235,6 +246,7 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 	} else {
 		m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
 		m.NextDue = time.Time{}
+		m.lastSyncSuccess = time.Now()
 		m.Message = "Synced with origin"
 		if m.SyncPending {
 			m.Message += "; local edits pending"
@@ -259,7 +271,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	key := keyName(k)
-	if key == "ctrl+c" && m.cancelNotebookWrite() {
+	if key == "ctrl+c" && !m.Quoted && m.cancelNotebookWrite() {
 		return m, nil
 	}
 	if m.notebookWriteOwnsDialog() {
@@ -270,8 +282,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	// A pending literal quote bypasses all ordinary key bindings.
 	if m.Quoted {
-		m.Quoted = false
-		if key == "esc" || key == "ctrl+c" {
+		vimLiteral := m.quotedVim
+		m.Quoted, m.quotedVim = false, false
+		if !vimLiteral && (key == "esc" || key == "ctrl+c") {
 			return m, nil
 		}
 		if m.Focus == "search" && m.Overlay == "" {
@@ -280,56 +293,43 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.normalizeQueryInput()
 			return m, m.scheduleSearch()
 		} else if m.Focus == "editor" && m.Editor != nil && m.Overlay == "" {
-			if m.Editor.Paste(k.Text) {
+			text := k.Text
+			if vimLiteral {
+				text = vimLiteralText(k)
+			}
+			if m.Editor.Paste(text) {
 				m.Dirty = true
 				m.LastEdit = time.Now()
 			}
 		}
 		return m, nil
 	}
-	if key == "ctrl+p" && m.Overlay != "command" {
-		// Keep Ctrl+P as Previous row in Settings choices.
+	if key == "ctrl+g" || !m.Leader && m.leaderForKey(key) {
+		return m, m.startLeader(key)
+	}
+	if m.Leader {
+		return m, m.resolveLeaderKey(key)
+	}
+	if key == "ctrl+z" {
+		return m, tea.Suspend
+	}
+	if key == "ctrl+p" && m.Flavor == "traditional" && m.Overlay != "command" {
 		if m.Overlay != "settings" || m.Settings == nil || settingsAction(m.Settings, key) != "previous" {
 			return m, m.action("command")
 		}
 	}
-	if key == "ctrl+g" {
-		m.Leader = true
-		return m, nil
-	}
-	if m.Leader {
-		m.Leader = false
-		if key == "esc" || key == "ctrl+c" {
-			return m, nil
-		}
-		sequence := "ctrl+g " + key
-		action := actionForSequence(sequence)
-		switch action {
-		case "help":
-			return m, m.action(action)
-		case "command":
-			if m.Overlay == "command" {
-				m.closeOverlay()
-				return m, nil
-			}
-			return m, m.action(action)
-		}
-		if m.Overlay != "" {
-			m.Message = "Close the dialog first"
-			m.DialogMessage = termtext.Line(m.Message)
-			if m.Settings != nil && m.hasOverlay("settings") {
-				m.Settings.Error = m.Message
-			}
-			return m, nil
-		}
-		if action != "" {
-			return m, m.action(action)
-		}
-		m.Message = "Unknown Ctrl+G shortcut"
-		return m, nil
-	}
 	if m.Overlay != "" {
 		return m.handleOverlay(k)
+	}
+	if m.windowPending {
+		return m, m.resolveWindowKey(key)
+	}
+	if key == "ctrl+w" && m.canStartWindowCommand() {
+		if m.Focus == "editor" && m.Editor != nil && m.Editor.inVisual() {
+			m.Editor.Escape()
+		}
+		m.windowPending = true
+		return m, nil
 	}
 	if key == "ctrl+c" {
 		m.Quoted = false
@@ -342,7 +342,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
+	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE")
 	// After r, f, F, t or T the next key is a literal character, even / or :.
 	replacing := m.Focus == "editor" && m.Editor != nil && (m.Editor.AwaitingChar() || m.Editor.registers.selecting)
 	if m.Focus == "search" && !entry && m.QueryVim != nil {
@@ -380,8 +380,9 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.action(actionForSequence("?"))
 	}
-	if key == "ctrl+v" && entry {
+	if entry && (key == "ctrl+v" || key == "ctrl+q" && m.Focus == "editor" && m.Flavor == "vim") {
 		m.Quoted = true
+		m.quotedVim = m.Focus == "editor" && m.Flavor == "vim"
 		return m, nil
 	}
 	if key == "esc" {
@@ -399,11 +400,12 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if key == "tab" || key == "shift+tab" {
-		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY") {
+		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
 			if key == "tab" {
-				m.Editor.insert("\t")
-				m.Dirty = true
-				m.LastEdit = time.Now()
+				if m.Editor.Paste("\t") {
+					m.Dirty = true
+					m.LastEdit = time.Now()
+				}
 			} else {
 				m.Message = "Esc, then Shift+Tab to move focus"
 			}
@@ -417,7 +419,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if key == "ctrl+o" && m.Focus == "editor" && m.Editor != nil && m.Flavor == "traditional" {
 		return m, m.action(actionForSequence(key))
 	}
-	if key == "ctrl+q" {
+	if key == "ctrl+q" && m.Flavor == "traditional" {
 		return m, m.action(actionForSequence(key))
 	}
 	if key == "/" && m.Focus == "search" {

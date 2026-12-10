@@ -180,11 +180,8 @@ func exPaletteItem(ex ExParseResult) commandItem {
 		case "find":
 			label = "Find note"
 		default:
-			for _, b := range bindings {
-				if b.Action == ex.Command {
-					label = b.Description
-					break
-				}
+			if action, ok := ActionByLegacyID(ex.Command); ok {
+				label = action.Label
 			}
 		}
 	}

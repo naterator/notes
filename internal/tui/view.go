@@ -159,46 +159,46 @@ func (m *Model) treeView(height, width int, level float64) string {
 	}
 	return strings.Join(lines, "\n")
 }
-func (m *Model) modeLabel() string {
-	switch m.Focus {
-	case "search":
-		return "Search " + m.SearchMode
-	case "tree":
-		return "Tree NAVIGATION"
-	case "editor":
-		if m.Editor != nil {
-			return "Editor " + strings.ToUpper(m.Flavor) + " " + m.Editor.Mode
-		}
-		return "Editor EMPTY"
-	}
-	return m.Focus
-}
 func helpLines(m *Model) []string {
 	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
 	lines := []string{"General actions"}
-	for _, b := range bindings {
-		if b.Scope == "all" || b.Scope == "navigation" || b.Scope == "command" {
-			mark := "  "
-			if b.Scope == "all" || b.Scope == "navigation" && !entry {
-				mark = "› "
+	for _, action := range actionRegistry {
+		for _, key := range action.Keys {
+			if key.Flavor != "" && key.Flavor != m.Flavor {
+				continue
 			}
-			lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, b.Sequence, b.Description))
+			switch key.Scope {
+			case "all", "navigation", "command":
+				mark := "  "
+				if key.Scope == "all" || key.Scope == "navigation" && !entry {
+					mark = "› "
+				}
+				label := keyLabel(key.Keys)
+				if key.Scope == "command" {
+					label = ":" + label
+				}
+				lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, label, action.Label))
+			}
 		}
 	}
 	lines = append(lines, "", "Search and tree")
-	for _, b := range bindings {
-		if b.Scope == "search/command" {
-			lines = append(lines, fmt.Sprintf("› %-18s %s", b.Sequence, b.Description))
+	for _, action := range actionRegistry {
+		for _, key := range action.Keys {
+			if key.Scope == "search/command" {
+				lines = append(lines, fmt.Sprintf("› %-18s %s", keyLabel(key.Keys), action.Label))
+			}
 		}
 	}
 	lines = append(lines, "  j/k or arrows       Previous/next result", "  h/l                 Collapse/open a tree row", "  gg/G                First/last result", "  Ctrl+F/B/D/U        Page or half-page", "  Enter               Open selected note", "", "Editor modes")
-	for _, b := range bindings {
-		if b.Scope == "traditional entry" {
-			mark := "  "
-			if m.Flavor == "traditional" && entry && m.Focus == "editor" {
-				mark = "› "
+	for _, action := range actionRegistry {
+		for _, key := range action.Keys {
+			if key.Scope == "traditional entry" {
+				mark := "  "
+				if m.Flavor == "traditional" && entry && m.Focus == "editor" {
+					mark = "› "
+				}
+				lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, keyLabel(key.Keys), action.Label))
 			}
-			lines = append(lines, fmt.Sprintf("%s%-18s %s", mark, b.Sequence, b.Description))
 		}
 	}
 	lines = append(lines, "  Vim NORMAL          h/j/k/l w/b/e W/B/E 0/^/$ | gg/G Ctrl+F/B/D/U; counts", "  Vim lines           { } paragraphs; + - _ and Enter to a line's first character", "  Vim find            f/F/t/T then a character; ; and , repeat it; gf/gx follow links", "  Vim INSERT          i/a/I/A/o/O; Ctrl+W/U delete word/to indent; Esc to NORMAL", "  Vim edits           x X s S r ~ J D C Y dd/dw/d$ cc/cw/c$ yy/yw p/P u Ctrl+R .", "  Vim indent          >> and << (2 spaces); >} >j >gg and other motions", "  Vim selection       v/V, motion, then y/d/c > < J u/U/~ p r; gv reselects", "  Search              / forward, ? backward, n/N repeat; * and # search the word", "  Ex commands         :42, :$, :e, :s, :noh and :wq; :q! discards edits", "  Traditional ENTRY   Ctrl+A/E line edges; Ctrl+K/U cut/uncut", "  Traditional COMMAND Esc from ENTRY; i/Enter resumes", "  Text entry          ? types ?; Ctrl+V quotes next key; Tab inserts tab", "  Ctrl+C              Cancel prompt/operator or leave entry", "", "Esc closes help · j/k scroll · Ctrl+F/B page")
@@ -316,14 +316,30 @@ func (m *Model) searchBar(width int, field string, level float64) string {
 
 func (m *Model) View() tea.View {
 	m.refreshStyles()
+	m.editorFrame = editorProjection{}
 	if m.Width < 80 || m.Height < 16 {
 		v := tea.NewView("Resize terminal to at least 80×16. Your notes remain open.")
 		v.AltScreen = true
 		return v
 	}
+	m.Query.SetVirtualCursor(!m.realCursor)
+	m.CommandPrompt.SetVirtualCursor(!m.realCursor)
+	m.Prompt.SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
+	if m.Overlay == "new" && m.Field >= 0 && m.Field < len(m.Fields) {
+		m.Fields[m.Field].SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
+	}
+	if m.Editor != nil {
+		m.Editor.Area.SetVirtualCursor(!m.realCursor)
+	}
+	if m.noteSearchInput != nil {
+		m.noteSearchInput.field.SetVirtualCursor(!m.realCursor)
+	}
 	if m.Overlay != "" && m.Overlay != "find" && m.Overlay != "substitute" {
-		v := tea.NewView(m.finishView(lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, m.overlayView())))
+		v := tea.NewView(m.finishView(m.leaderFrame(lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, m.overlayView()))))
 		v.AltScreen = true
+		if m.realCursor && !m.leaderPopup {
+			v.Cursor = m.frameCursor(m.layout(), nil)
+		}
 		return v
 	}
 	if m.searchHeight != m.searchBarHeight() {
@@ -349,58 +365,59 @@ func (m *Model) View() tea.View {
 		if m.SyncRunning {
 			title += " [SYNCING]"
 		}
+		styles := m.markdownStyles()
+		var projectionStyles *markdownStyles
 		if m.markdownFormatting() {
-			content = m.Editor.markdownView(m.markdownStyles())
+			content = m.Editor.renderMarkdown(styles, !m.deferMarkdown)
+			projectionStyles = &styles
 		} else {
-			content = m.sourceSearchView(m.Editor.view())
+			content = m.Editor.view()
 		}
+		m.editorFrame = m.Editor.projectVisibleRows(content, projectionStyles)
+		content = m.searchView(content, m.editorFrame, styles.roles)
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)
-	status := m.modeLabel()
-	if len(m.ScanIssues) > 0 {
-		status += " · " + scanSummary(len(m.ScanIssues))
-	}
-	if progress := m.notebookWriteStatus(); progress != "" {
-		status += " · " + termtext.Line(progress)
-	}
-	if m.Message != "" && m.Message != scanSummary(len(m.ScanIssues)) {
-		status += " · " + termtext.Line(m.Message)
-	}
-	if m.SyncRunning {
-		status += " · Syncing · local edits enabled"
-	}
-	marker := m.palette().Success
-	if m.SyncFailed || m.SyncBlocked {
-		marker = m.palette().Error
-	} else if m.SyncPending || m.Dirty {
-		marker = m.palette().Warning
-	}
-	status = m.textStyle(marker, canvas).Render("●") + " " + status
-	footerHint := "Ctrl+P Commands · Ctrl+G n New · Ctrl+G c Settings · Ctrl+G h Help · Tab Focus"
+	status := m.footerStatus()
+	hintsText := m.drawFooterHints(m.footerHints(), l.width)
 	if input := m.noteSearchInput; m.Overlay == "find" && input != nil {
 		m.styleInput(&input.field, canvas)
 		status = inputView(&input.field, l.width)
-		footerHint = "Enter Search · ↑ / ↓ History · Esc Cancel"
+		hintsText = m.drawFooterHints([]footerHint{{"enter", "search"}, {"esc", "cancel"}, {"↑↓", "history"}}, l.width)
 		if input.status != "" {
-			footerHint = termtext.Line(input.status)
+			hintsText = termtext.Line(input.status)
 		}
 	}
 	if m.Overlay == "substitute" {
 		status = m.substitutionPrompt()
-		footerHint = "y Replace · n Skip · a Replace rest · q Stop · l Replace and stop"
+		hintsText = "y Replace · n Skip · a Replace rest · q Stop · l Replace and stop"
 	}
 	if m.Leader {
-		status, footerHint = leaderHints(l.width)
+		key := keyLabel(m.leaderKey)
+		if m.Height < 20 || m.leaderKey == "" {
+			status, hintsText = leaderHints(l.width)
+			if key != "" {
+				status = strings.Replace(status, "Ctrl+G", key, 1)
+			}
+		} else {
+			status, hintsText = key, "Esc cancel"
+			if m.leaderKey == "ctrl+g" {
+				if position := m.leaderFilePosition(); position != "" {
+					status += " · " + position
+				}
+			}
+		}
 	}
-	hint := m.textStyle(p.Key, canvas).Inherit(m.textStyle(p.Muted, canvas)).Render(clipText(footerHint, l.width))
-	footer := m.block(status+"\n"+hint, l.width, 2, canvas)
+	footer := m.block(status+"\n"+hintsText, l.width, 2, canvas)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, editor, m.block("", 2, l.bodyHeight, canvas), sidebar)
 	spacer := m.block("", l.width, 1, canvas)
 	content = lipgloss.JoinVertical(lipgloss.Left, search, spacer, body, spacer, footer)
-	frame := m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas)
+	frame := m.leaderFrame(m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas))
 	v := tea.NewView(m.protectTrailingBackground(frame))
 	v.AltScreen = true
+	if m.realCursor && !m.leaderPopup && !m.Leader {
+		v.Cursor = m.frameCursor(l, &m.editorFrame)
+	}
 	return v
 }
 
@@ -463,6 +480,8 @@ func Run(ctx context.Context, c config.Config, s *notebook.Store, start string, 
 		return e
 	}
 	m.animatePanes = !strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb")
+	m.realCursor = m.animatePanes
+	m.deferMarkdown = true
 	m.sizeEditor()
 	p := tea.NewProgram(m, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(out))
 	_, e = p.Run()

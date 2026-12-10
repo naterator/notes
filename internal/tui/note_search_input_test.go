@@ -132,13 +132,36 @@ func TestNoteSearchSourceHighlightsAcrossWrappedRows(t *testing.T) {
 	m.updateNoteSearchInput(tea.PasteMsg{Content: "match"})
 	press(m, tea.KeyEnter, "", 0)
 	frame := m.View().Content
-	if want := m.selectedStyle().Render("match"); !strings.Contains(frame, want) {
+	styles := m.markdownStyles().roles.colors
+	if want := styles[roleSearch].Render("match"); !strings.Contains(frame, want) {
 		t.Fatalf("missing second source match with search colors: %q", frame)
 	}
-	if want := m.selectedStyle().Bold(true).Render("match"); !strings.Contains(frame, want) {
+	if want := styles[roleCurSearch].Bold(true).Render("match"); !strings.Contains(frame, want) {
 		t.Fatalf("missing current source match with bold current-search colors: %q", frame)
 	}
 	if m.Editor.Value() != strings.Repeat("界", 34)+"\tmatch tail\r\n\r\nnext match" {
 		t.Fatal("painting a match changed the note")
+	}
+}
+
+func TestRenderedNoteSearchMatchesOnlyVisibleSourceCells(t *testing.T) {
+	m := markdownViewModel(t, "intro\n\n**needle** tail\n\n[click](https://needle.example)\n\n"+strings.Repeat("padding\n", 70)+"\n**needle** near the end\n")
+	m.Config.Color = "always"
+	m.Editor.Pos = 0
+	m.Editor.render()
+	m.NoteSearch = "needle"
+	m.match(searchForward)
+	styles := m.markdownStyles().roles.colors
+	frame := m.View().Content
+	if !strings.Contains(frame, styles[roleCurSearch].Bold(true).Render("needle")) {
+		t.Fatal("incremental and accepted search could not paint the editable row")
+	}
+	if strings.Contains(frame, styles[roleSearch].Render("needle")) {
+		t.Fatal("search highlighted a hidden destination as if it were visible source")
+	}
+	markdownViewAtEnd(m)
+	frame = m.View().Content
+	if !strings.Contains(frame, styles[roleSearch].Render("needle")) {
+		t.Fatal("scrolled-in rendered text was not highlighted from its source range")
 	}
 }

@@ -388,7 +388,7 @@ def check_tree_memory(binary: str, base: Path, env: dict) -> None:
 
     # Select the parent, then the child, and leave both expanded.
     drive_tui(binary, config, repo, env, (
-        b"\x07", (b"b", b"Tree NAVIGATION"), b"G", b"k", b"\r",
+        b"\x07", (b"b", b"[TREE]"), b"G", b"k", b"\r",
         b"G", b"\r", b"\x07", b"q",
     ), start_note=None)
     selected = subprocess.check_output([*argv, "config", "get", "tui.tree_selected"], env=env, text=True)

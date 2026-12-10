@@ -53,6 +53,8 @@ type Editor struct {
 	redoBytes           int
 	insertBase          editorSnapshot
 	insertStart         editorSnapshot
+	replaceHistory      []replaceStep
+	replaceMoved        bool
 	pendingChangeMotion string
 	pendingChangeCount  int
 	pendingChangeLine   bool
@@ -228,6 +230,9 @@ func (e *Editor) insertPos() int {
 func (e *Editor) Paste(s string) bool {
 	if strings.ContainsAny(s, "\r\n") {
 		s = normalizeNewlines(s, e.newlineFor(e.insertPos()))
+	}
+	if e.Mode == "REPLACE" {
+		return e.replaceInput(s)
 	}
 	changed := s != ""
 	if e.Flavor == "traditional" && e.Selecting {
@@ -594,6 +599,9 @@ func (e *Editor) beginInsertFrom(base editorSnapshot) {
 }
 func (e *Editor) Escape() {
 	e.Selecting = false
+	if e.Mode == "REPLACE" {
+		e.finishReplace()
+	}
 	if e.Mode == "INSERT" || e.Mode == "ENTRY" {
 		before := []rune(e.insertStart.Text)
 		after := e.Text
@@ -1283,7 +1291,7 @@ func (e *Editor) paragraphForward(pos int, operator bool) int {
 	}
 	last := e.lastLine()
 	end := e.lineEnd(last)
-	if e.Flavor == "vim" && e.Mode != "INSERT" && !operator && end > last {
+	if e.Flavor == "vim" && e.Mode != "INSERT" && e.Mode != "REPLACE" && !operator && end > last {
 		end--
 	}
 	return end
@@ -1395,7 +1403,7 @@ func (e *Editor) jumpLine(line int) {
 func (e *Editor) motion(key string, count int, operator bool) int {
 	pos := e.Pos
 	last := e.lastLine()
-	vim := e.Flavor == "vim" && e.Mode != "INSERT"
+	vim := e.Flavor == "vim" && e.Mode != "INSERT" && e.Mode != "REPLACE"
 	if key == "ge" || key == "gE" {
 		for i := 0; i < count; i++ {
 			pos = e.prevEndWord(pos, wordMotionClass(key[1:]))
@@ -1450,6 +1458,20 @@ func (e *Editor) motion(key string, count int, operator bool) int {
 	for i := 0; i < count; i++ {
 		before := pos
 		switch key {
+		case "space":
+			end := e.lineEnd(pos)
+			if pos < end && (operator || pos < end-1) {
+				pos = e.stepForward(pos)
+			} else if e.lineStart(pos) < last {
+				pos = e.nextLine(pos)
+			}
+		case "backspace", "ctrl+h":
+			if start := e.lineStart(pos); pos > start {
+				pos = e.stepBackward(pos)
+			} else if start > 0 {
+				previous := e.prevLine(start)
+				pos = max(previous, e.lineEnd(previous)-1)
+			}
 		case "h", "left":
 			if pos > 0 && (!vim || pos > e.lineStart(pos)) {
 				pos = e.stepBackward(pos)
@@ -1462,7 +1484,7 @@ func (e *Editor) motion(key string, count int, operator bool) int {
 			} else if pos < len(e.Text) {
 				pos = e.stepForward(pos)
 			}
-		case "j", "down", "k", "up":
+		case "j", "down", "k", "up", "ctrl+p":
 			start := e.lineStart(pos)
 			to := e.prevLine(pos)
 			if key == "j" || key == "down" {
@@ -1569,11 +1591,17 @@ func (e *Editor) operatorRange(op, motion string, count int) (a, b int, linewise
 		motion = "j"
 	case "-":
 		motion = "k"
+	case "ctrl+p":
+		motion = "k"
 	case "_":
 		motion = op
 	}
 	a, b = e.Pos, e.Pos
 	switch motion {
+	case "H", "M", "L":
+		target := e.lineStart(e.screenMotionPosition(motion, count))
+		start := e.lineStart(a)
+		return min(start, target), e.nextLine(max(start, target)), true, true
 	case op, "j", "k", "G", "gg":
 		a = e.lineStart(e.Pos)
 		switch motion {
@@ -1598,7 +1626,7 @@ func (e *Editor) operatorRange(op, motion string, count int) (a, b int, linewise
 			}
 		}
 		return a, b, true, true
-	case "h", "l", "w", "W", "b", "B", "e", "E", "ge", "gE", "0", "^", "$", "{", "}", "|", "%":
+	case "h", "l", "space", "backspace", "ctrl+h", "w", "W", "b", "B", "e", "E", "ge", "gE", "0", "^", "$", "{", "}", "|", "%":
 		b = e.motion(motion, count, true)
 		if (motion == "e" || motion == "E") && b < len(e.Text) {
 			b++
@@ -2018,7 +2046,7 @@ func (e *Editor) handleNormal(k string) bool {
 	case "g", "d", "c", "y", ">", "<", "f", "F", "t", "T":
 		e.Prefix = k
 		e.PendingCount = count
-	case "h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "W", "B", "E", "0", "^", "$", "{", "}", "+", "-", "_", "|", "%", "enter", ";", ",", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
+	case "h", "j", "k", "l", "left", "right", "up", "down", "space", "backspace", "ctrl+h", "ctrl+p", "w", "b", "e", "W", "B", "E", "0", "^", "$", "{", "}", "+", "-", "_", "|", "%", "enter", ";", ",", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
 		e.move(k, count)
 	case "X":
 		e.operation("d", "h", count)
@@ -2054,6 +2082,8 @@ func (e *Editor) handleNormal(k string) bool {
 		e.jumpLine(line)
 	case "r":
 		e.Prefix, e.PendingCount = k, count
+	case "R":
+		e.beginReplace()
 	case "D":
 		e.operation("d", "$", count)
 	case "C":
@@ -2220,6 +2250,10 @@ func (e *Editor) handleNormal(k string) bool {
 				}
 			} else if strings.HasPrefix(last, "insert:") {
 				e.insertWithUndo(normalizeNewlines(strings.TrimPrefix(last, "insert:"), e.newlineFor(e.Pos)))
+			} else if input, ok := strings.CutPrefix(last, "replace:"); ok {
+				e.beginReplace()
+				e.Paste(input)
+				e.Escape()
 			} else {
 				if !hadCount {
 					count = max(1, e.lastCount)
@@ -2407,7 +2441,7 @@ func (e *Editor) handleVisual(k string, count int) (handled, changed bool) {
 		}
 		e.render()
 		return true, false
-	case "g", "G", "h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "W", "B", "E", "0", "^", "$", "%",
+	case "g", "G", "h", "j", "k", "l", "left", "right", "up", "down", "space", "backspace", "ctrl+h", "ctrl+p", "w", "b", "e", "W", "B", "E", "0", "^", "$", "%",
 		"{", "}", "+", "-", "_", "|", "enter", "f", "F", "t", "T", ";", ",", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u":
 		return false, false
 	}
@@ -2640,6 +2674,9 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 		e.Escape()
 		return false
 	}
+	if e.Mode == "REPLACE" {
+		return e.handleReplace(key, k.Text)
+	}
 	if e.Mode == "INSERT" || e.Mode == "ENTRY" {
 		if e.Flavor == "traditional" {
 			motion := ""
@@ -2689,7 +2726,7 @@ func (e *Editor) Handle(k tea.KeyPressMsg) bool {
 			e.move("$", 1)
 			return false
 		}
-		if e.Flavor == "vim" && (key == "ctrl+w" || key == "ctrl+u") {
+		if key == "ctrl+w" || e.Flavor == "vim" && key == "ctrl+u" {
 			if a := e.insertDeleteStart(key); a < e.Pos {
 				e.deleteRange(a, e.Pos)
 				return true

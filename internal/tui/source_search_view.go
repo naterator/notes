@@ -24,7 +24,7 @@ func (m *Model) searchHighlightRanges() []searchMatch {
 	return nil
 }
 
-func (m *Model) sourceSearchView(view string) string {
+func (m *Model) searchView(view string, frame editorProjection, roleStyles *markdownRoleStyles) string {
 	if !m.colored() {
 		return view
 	}
@@ -35,9 +35,7 @@ func (m *Model) sourceSearchView(view string) string {
 	if len(matches) == 0 {
 		return view
 	}
-	frame := m.Editor.projectVisibleRows(view, false)
-	style := m.selectedStyle()
-	return paintSearchRows(view, frame, matches, m.Editor.Pos, style, style.Bold(true))
+	return paintSearchRows(view, frame, matches, m.Editor.Pos, roleStyles.colors[roleSearch], roleStyles.colors[roleCurSearch].Bold(true))
 }
 
 type searchCellSpan struct {

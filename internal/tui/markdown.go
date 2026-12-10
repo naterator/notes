@@ -3,14 +3,14 @@
 package tui
 
 import (
-	"math"
+	"net/url"
 	"sort"
 	"strings"
 
+	"charm.land/bubbles/v2/textarea"
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/lucasb-eyer/go-colorful"
+	"github.com/naterator/notes/pkg/notebook"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -28,7 +28,7 @@ const (
 
 var markdownParser = goldmark.New(goldmark.WithExtensions(extension.GFM)).Parser()
 
-type markdownFormat uint16
+type markdownFormat uint32
 
 const (
 	mdHeading markdownFormat = 1 << iota
@@ -39,11 +39,28 @@ const (
 	mdStrike
 	mdMarker
 	mdDecoded
+	mdURL
+	mdImage
+	mdTag
+	mdListMarker
+	mdTaskOpen
+	mdTaskDone
+	mdTaskDoneText
+	mdQuoteBar
+	mdQuoteText
+	mdRule
+	mdCodeBlock
+	mdCodeFence
+	mdCodeLanguage
+	mdFrontMatterKey
+	mdFrontMatterValue
+	mdHeadingMarker
 )
 
 type markdownSpan struct {
 	text               string
 	format             markdownFormat
+	level              uint8
 	byteStart, byteEnd int
 	generated          bool
 }
@@ -53,29 +70,34 @@ type markdownLine []markdownSpan
 type markdownRows struct {
 	lines       map[int]markdownLine
 	tableWidths map[int]int
+	starts      []int
 }
 
 type markdownPreview struct {
 	revision uint64
+	source   string
 	markdownRows
 }
 
 type markdownSource struct {
-	data   []byte
-	starts []int
+	data []byte
 	markdownRows
 }
 
 func compileMarkdown(data []byte) markdownRows {
-	source := markdownSource{data: data, starts: []int{0}, markdownRows: markdownRows{
-		lines: make(map[int]markdownLine), tableWidths: make(map[int]int),
+	source := markdownSource{data: data, markdownRows: markdownRows{
+		lines: make(map[int]markdownLine), tableWidths: make(map[int]int), starts: []int{0},
 	}}
 	for i, b := range data {
 		if b == '\n' {
 			source.starts = append(source.starts, i+1)
 		}
 	}
-	doc := markdownParser.Parse(text.NewReader(data))
+	markdown, end := notebook.MaskFrontMatter(data)
+	if end > 0 {
+		source.frontMatter(end)
+	}
+	doc := markdownParser.Parse(text.NewReader(markdown))
 	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -88,7 +110,7 @@ func compileMarkdown(data []byte) markdownRows {
 			source.code(n)
 		case *ast.ThematicBreak:
 			if row := source.row(n.Pos()); row >= 0 {
-				source.lines[row] = markdownLine{source.rowSpan(row, "────", mdMarker)}
+				source.lines[row] = markdownLine{source.rowSpan(row, "────", mdRule)}
 			}
 		case *gfm.Table:
 			source.table(n)
@@ -97,6 +119,24 @@ func compileMarkdown(data []byte) markdownRows {
 		return ast.WalkContinue, nil
 	})
 	return source.markdownRows
+}
+
+func (s markdownSource) frontMatter(end int) {
+	for row, start := range s.starts {
+		if start >= end {
+			break
+		}
+		raw := s.rawLine(row)
+		if key, value, ok := strings.Cut(raw, ":"); ok && strings.TrimSpace(key) != "" {
+			cut := start + len(key) + 1
+			s.lines[row] = markdownLine{
+				s.span(start, cut, key+":", mdFrontMatterKey),
+				s.span(cut, start+len(raw), value, mdFrontMatterValue),
+			}
+		} else {
+			s.lines[row] = markdownLine{s.rowSpan(row, raw, mdMarker)}
+		}
+	}
 }
 
 func (s markdownSource) row(pos int) int {
@@ -130,10 +170,22 @@ func (s markdownSource) prose(block ast.Node) {
 		return
 	}
 	var format markdownFormat
-	if block.Kind() == ast.KindHeading {
-		format = mdHeading
+	var level uint8
+	if heading, ok := block.(*ast.Heading); ok {
+		format, level = mdHeading, uint8(heading.Level)
+	}
+	for parent := block.Parent(); parent != nil; parent = parent.Parent() {
+		if parent.Kind() == ast.KindBlockquote {
+			format |= mdQuoteText
+			break
+		}
+	}
+	task, isTask := block.FirstChild().(*gfm.TaskCheckBox)
+	if isTask && task.IsChecked {
+		format |= mdTaskDoneText
 	}
 	rows := make(map[int]markdownLine, segments.Len())
+	var atxRow = -1
 	for i := 0; i < segments.Len(); i++ {
 		segment := segments.At(i)
 		row := s.row(segment.Start)
@@ -141,25 +193,38 @@ func (s markdownSource) prose(block ast.Node) {
 		// The parsed block tells us when a prefix is actual Markdown.
 		prefix := string(s.data[s.starts[row]:segment.Start])
 		original := prefix
+		var prefixFormat markdownFormat
 		if strings.Contains(prefix, ">") {
-			prefix = strings.ReplaceAll(prefix, ">", "│")
+			prefix = strings.ReplaceAll(prefix, ">", "▌")
+			prefixFormat = mdQuoteBar
 		}
-		if format == mdHeading {
-			prefix = strings.TrimRight(strings.TrimRight(strings.TrimRight(prefix, " \t"), "#"), " \t")
-			if prefix != "" {
-				prefix += " "
+		if format&mdHeading != 0 {
+			if marker := strings.IndexByte(prefix, '#'); marker >= 0 {
+				atxRow = row
+				prefixFormat = mdHeadingMarker
+				if level == 1 {
+					// The leading space and trailing badge space together
+					// occupy the same columns as the opening syntax.
+					prefix = prefix[:marker] + prefix[marker+1:]
+					prefixFormat = mdHeading
+				}
 			}
 		}
 		if item, ok := block.Parent().(*ast.ListItem); ok && i == 0 && item.FirstChild() == block && s.row(item.Pos()) == row {
 			list := item.Parent().(*ast.List)
 			if !list.IsOrdered() {
 				prefix = strings.TrimRight(prefix, " \t")
-				prefix = strings.TrimSuffix(prefix, string(list.Marker)) + "• "
+				prefix = strings.TrimSuffix(prefix, string(list.Marker))
+				if !isTask {
+					prefix += "• "
+				}
+			}
+			if prefixFormat == 0 {
+				prefixFormat = mdListMarker
 			}
 		}
 		if prefix != "" || original != prefix {
-			var prefixFormat markdownFormat
-			if prefix != original || strings.TrimSpace(prefix) != "" {
+			if prefixFormat == 0 && (prefix != original || strings.TrimSpace(prefix) != "") {
 				prefixFormat = mdMarker
 			}
 			rows[row] = markdownLine{s.span(s.starts[row], segment.Start, prefix, prefixFormat)}
@@ -171,6 +236,12 @@ func (s markdownSource) prose(block ast.Node) {
 		return
 	}
 	for row, line := range rows {
+		if row == atxRow && len(line) > 0 {
+			line = s.finishATX(row, line, level)
+		}
+		for i := range line {
+			line[i].level = level
+		}
 		for _, span := range line {
 			if span.format != 0 {
 				s.lines[row] = line
@@ -179,17 +250,40 @@ func (s markdownSource) prose(block ast.Node) {
 		}
 	}
 	// Setext underlines occupy a source row of their own.
-	if format == mdHeading {
+	if format&mdHeading != 0 {
 		row := s.row(segments.At(segments.Len() - 1).Start)
 		first := segments.At(0).Start
 		prefix := string(s.data[s.starts[s.row(first)]:first])
 		if !strings.Contains(prefix, "#") && row+1 < len(s.starts) {
 			underline := strings.TrimSpace(s.rawLine(row + 1))
 			if underline != "" && (strings.Trim(underline, "=") == "" || strings.Trim(underline, "-") == "") {
-				s.lines[row+1] = markdownLine{s.rowSpan(row+1, "─", mdMarker)}
+				rule := "─"
+				if level == 1 {
+					rule = "═"
+				}
+				span := s.rowSpan(row+1, rule, mdHeading|mdRule)
+				span.level = level
+				s.lines[row+1] = markdownLine{span}
 			}
 		}
 	}
+}
+
+func (s markdownSource) finishATX(row int, line markdownLine, level uint8) markdownLine {
+	last := line[len(line)-1].byteEnd
+	if level == 1 {
+		line = append(line, s.span(last, last, " ", mdHeading))
+	}
+	end := s.starts[row] + len(s.rawLine(row))
+	if last >= end {
+		return line
+	}
+	tail := string(s.data[last:end])
+	markers := strings.TrimSpace(tail)
+	if strings.Trim(markers, "#") == "" {
+		line = append(line, s.span(last, end, tail, mdHeadingMarker))
+	}
+	return line
 }
 
 func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[int]markdownLine) bool {
@@ -202,6 +296,15 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 			return ast.WalkContinue, nil
 		}
 		if !entering {
+			format := formats[len(formats)-1]
+			switch n := node.(type) {
+			case *ast.Link:
+				s.inlineLinkHint(rows, n, format)
+			case *ast.CodeSpan:
+				if last, ok := n.LastChild().(*ast.Text); ok {
+					s.inlineCodeCloser(rows, n.Pos(), last.Segment.Stop, format)
+				}
+			}
 			formats = formats[:len(formats)-1]
 			return ast.WalkContinue, nil
 		}
@@ -217,16 +320,25 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 			}
 		case *gfm.Strikethrough:
 			format |= mdStrike
-		case *ast.Link, *ast.Image:
+		case *ast.Link:
 			format |= mdLink
 			if !n.HasChildren() {
 				ok = false // Keep the original destination for an empty label.
 			}
+		case *ast.Image:
+			format |= mdImage
+			if start >= 0 && start+2 <= len(s.data) && string(s.data[start:start+2]) == "![" {
+				value, end = "▣ ", start+2
+			}
 		case *ast.CodeSpan:
 			format |= mdCode
+			count := s.backticks(start)
+			if count > 0 {
+				value, end = strings.Repeat(" ", count), start+count
+			}
 		case *ast.AutoLink:
 			value = string(n.Label(s.data))
-			format |= mdLink
+			format |= mdURL
 			row := s.row(start)
 			if row >= 0 {
 				lineEnd := s.starts[row] + len(s.rawLine(row))
@@ -236,11 +348,10 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 				}
 			}
 		case *gfm.TaskCheckBox:
-			value = "☐ "
+			value, format = "☐ ", mdTaskOpen
 			if n.IsChecked {
-				value = "☑ "
+				value, format = "☑ ", mdTaskDone
 			}
-			format |= mdMarker
 			if row := s.row(start); row >= 0 {
 				lineEnd := s.starts[row] + len(s.rawLine(row))
 				end = min(start+3, lineEnd)
@@ -255,7 +366,7 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 				end--
 			}
 			if !n.IsRaw() {
-				decoded := string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations([]byte(value)))))
+				decoded := decodeMarkdownInline([]byte(value))
 				if value != decoded {
 					format |= mdDecoded
 					value = decoded
@@ -270,7 +381,13 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 		if value != "" {
 			row := s.row(node.Pos())
 			if line, exists := rows[row]; exists {
-				rows[row] = append(line, s.span(start, end, value, format))
+				span := s.span(start, end, value, format)
+				if format&mdCode == 0 && strings.ContainsRune(value, '#') {
+					line = s.tagSpans(line, span)
+				} else {
+					line = append(line, span)
+				}
+				rows[row] = line
 			}
 		}
 		formats = append(formats, format)
@@ -279,11 +396,114 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 	return ok
 }
 
+func (s markdownSource) backticks(start int) int {
+	end := start
+	for end >= 0 && end < len(s.data) && s.data[end] == '`' {
+		end++
+	}
+	return end - start
+}
+
+func (s markdownSource) inlineCodeCloser(rows map[int]markdownLine, open, start int, format markdownFormat) {
+	count := s.backticks(open)
+	if count == 0 {
+		return
+	}
+	end := start
+	for end < len(s.data) && (s.data[end] == ' ' || s.data[end] == '\t') {
+		end++
+	}
+	if s.backticks(end) != count {
+		return
+	}
+	row := s.row(end)
+	if line, exists := rows[row]; exists {
+		rows[row] = append(line, s.span(end, end+count, strings.Repeat(" ", count), format))
+	}
+}
+
+func (s markdownSource) inlineLinkHint(rows map[int]markdownLine, link *ast.Link, format markdownFormat) {
+	if len(link.Title) > 0 || len(link.Destination) == 0 {
+		return
+	}
+	row := s.row(link.Pos())
+	line, ok := rows[row]
+	if !ok || len(line) == 0 || link.Pos() < s.starts[row] {
+		return
+	}
+	start := line[len(line)-1].byteEnd
+	from := s.starts[row]
+	raw := s.rawLine(row)
+	if start <= link.Pos() || start >= from+len(raw) {
+		return
+	}
+	// Only actual closing markup can occur between the last rendered label
+	// span and the start of this destination; a later link is independent.
+	closingLabel := start - from
+	for closingLabel < len(raw) && strings.ContainsRune("*_~`", rune(raw[closingLabel])) {
+		closingLabel++
+	}
+	if !strings.HasPrefix(raw[closingLabel:], "](") {
+		return
+	}
+	_, closing := inlineDestination(raw, closingLabel+2)
+	if closing < 0 {
+		return
+	}
+	var hint string
+	destination := string(link.Destination)
+	u, err := url.Parse(destination)
+	if err != nil {
+		return
+	}
+	if host := u.Hostname(); host != "" && (u.Scheme == "http" || u.Scheme == "https") {
+		hint = " ↗ " + host
+	} else if u.Host == "" && u.Scheme == "" {
+		hint = " → " + destination
+	}
+	freed := ansi.StringWidth(raw[closingLabel:closing+1]) + 1
+	if hint != "" && ansi.StringWidth(hint) <= freed {
+		// The hint has its own readable, dim role; retain a finished task's
+		// strikethrough over all its content.
+		rows[row] = append(line, s.span(from+closingLabel, from+closing+1, hint, mdURL|format&mdTaskDoneText))
+	}
+}
+
+func decodeMarkdownInline(source []byte) string {
+	return string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(source))))
+}
+
+func (s markdownSource) tagSpans(line markdownLine, span markdownSpan) markdownLine {
+	start := span.byteStart
+	tags := notebook.TagSpansInText(s.data, start, span.byteEnd)
+	if len(tags) == 0 {
+		return append(line, span)
+	}
+	text := func(from, to int) markdownSpan {
+		value := string(s.data[from:to])
+		if span.format&mdDecoded != 0 {
+			value = decodeMarkdownInline(s.data[from:to])
+		}
+		return s.span(from, to, value, span.format)
+	}
+	for _, tag := range tags {
+		if start < tag.Start {
+			line = append(line, text(start, tag.Start))
+		}
+		line = append(line, s.span(tag.Start, tag.End, string(s.data[tag.Start:tag.End]), span.format|mdTag))
+		start = tag.End
+	}
+	if start < span.byteEnd {
+		line = append(line, text(start, span.byteEnd))
+	}
+	return line
+}
+
 func (s markdownSource) code(block ast.Node) {
 	lines := block.Lines()
 	for i := 0; i < lines.Len(); i++ {
 		row := s.row(lines.At(i).Start)
-		s.lines[row] = markdownLine{s.rowSpan(row, s.rawLine(row), mdCode)}
+		s.lines[row] = markdownLine{s.rowSpan(row, s.rawLine(row), mdCodeBlock)}
 	}
 	if block.Kind() != ast.KindFencedCodeBlock {
 		return
@@ -292,7 +512,18 @@ func (s markdownSource) code(block ast.Node) {
 	if open < 0 {
 		return
 	}
-	s.lines[open] = markdownLine{s.rowSpan(open, s.rawLine(open), mdMarker)}
+	s.lines[open] = markdownLine{s.rowSpan(open, s.rawLine(open), mdCodeFence)}
+	if fenced, ok := block.(*ast.FencedCodeBlock); ok && fenced.Info != nil {
+		start, end := fenced.Info.Segment.Start, fenced.Info.Segment.Stop
+		rowEnd := s.starts[open] + len(s.rawLine(open))
+		if start >= s.starts[open] && end <= rowEnd {
+			s.lines[open] = markdownLine{
+				s.span(s.starts[open], start, string(s.data[s.starts[open]:start]), mdCodeFence),
+				s.span(start, end, string(s.data[start:end]), mdCodeLanguage),
+				s.span(end, rowEnd, string(s.data[end:rowEnd]), mdCodeFence),
+			}
+		}
+	}
 	closing := open + 1
 	if lines.Len() > 0 {
 		closing = s.row(lines.At(lines.Len()-1).Start) + 1
@@ -305,7 +536,7 @@ func (s markdownSource) code(block ast.Node) {
 	openCount := len(fence) - len(strings.TrimLeft(fence, char))
 	last := strings.TrimSpace(s.rawLine(closing))
 	if len(last) >= openCount && strings.Trim(last, char) == "" {
-		s.lines[closing] = markdownLine{s.rowSpan(closing, s.rawLine(closing), mdMarker)}
+		s.lines[closing] = markdownLine{s.rowSpan(closing, s.rawLine(closing), mdCodeFence)}
 	}
 }
 
@@ -363,13 +594,13 @@ func (s markdownSource) table(table *gfm.Table) {
 		rule[i] = strings.Repeat("─", width)
 	}
 	headerRule := rows[0].row + 1
-	s.lines[headerRule] = markdownLine{s.rowSpan(headerRule, strings.Join(rule, "─┼─"), mdMarker)}
+	s.lines[headerRule] = markdownLine{s.rowSpan(headerRule, strings.Join(rule, "─┼─"), mdRule)}
 	s.tableWidths[headerRule] = total
 	for _, row := range rows {
 		var line markdownLine
 		for i, cell := range row.cells {
 			if i > 0 {
-				line = append(line, markdownSpan{text: " │ ", format: mdMarker, generated: true})
+				line = append(line, markdownSpan{text: " │ ", format: mdRule, generated: true})
 			}
 			gap := widths[i] - markdownWidth(cell)
 			left := 0
@@ -393,113 +624,32 @@ func markdownWidth(line markdownLine) int {
 }
 
 type markdownStyles struct {
-	text, accent, code, muted lipgloss.Style
+	text           lipgloss.Style
+	roles          *markdownRoleStyles
+	preserveSyntax bool
+	highlighted    bool
+	activeSyntax   bool
 }
 
 func (m *Model) markdownFormatting() bool {
-	return m.Config.TUI.MarkdownFormatting != m.invertMarkdownFormatting
+	return m.markdownViewMode() != "source"
+}
+
+func (m *Model) markdownViewMode() string {
+	if m.markdownViewOverride != "" {
+		return m.markdownViewOverride
+	}
+	return m.Config.TUI.EffectiveMarkdownView()
+}
+
+func (m *Model) setMarkdownView(mode string) {
+	m.markdownViewOverride = mode
+	m.Message = "Markdown view: " + mode
 }
 
 func (m *Model) markdownStyles() markdownStyles {
-	p, bg := m.palette(), m.canvasBackground()
-	return markdownStyles{
-		text: m.textStyle(p.Text, bg), accent: m.textStyle(p.Accent, bg),
-		code: m.textStyle(markdownCodeForeground(p.Key, p.Accent, bg), bg), muted: m.textStyle(p.Muted, bg),
-	}
-}
-
-// markdownCodeForeground keeps the code-color workaround local to the
-// Markdown renderer. Palette.Key is also used by the footer and key hints,
-// so filling it in or adjusting it globally would change unrelated parts of
-// the interface. An explicit key color is kept when it meets the contrast
-// gate; otherwise only the Markdown copy is adjusted for the active canvas.
-func markdownCodeForeground(key, accent, canvas string) string {
-	foreground := key
-	if foreground == "" {
-		foreground = accent
-	}
-	return markdownEnsureContrast(foreground, canvas, 4.5)
-}
-
-func markdownParseColor(value string) (colorful.Color, bool) {
-	parsed, err := colorful.Hex(value)
-	return parsed, err == nil
-}
-
-func markdownLuminance(value colorful.Color) float64 {
-	channel := func(c float64) float64 {
-		if c <= 0.04045 {
-			return c / 12.92
-		}
-		return math.Pow((c+0.055)/1.055, 2.4)
-	}
-	return 0.2126*channel(value.R) + 0.7152*channel(value.G) + 0.0722*channel(value.B)
-}
-
-func markdownContrast(a, b colorful.Color) float64 {
-	x, y := markdownLuminance(a), markdownLuminance(b)
-	if x < y {
-		x, y = y, x
-	}
-	return (x + 0.05) / (y + 0.05)
-}
-
-func markdownProfileColor(value colorful.Color, profile colorprofile.Profile) colorful.Color {
-	if profile == colorprofile.TrueColor {
-		return value
-	}
-	converted, ok := colorful.MakeColor(profile.Convert(value))
-	if !ok {
-		return value
-	}
-	return converted
-}
-
-// markdownMinimumContrast includes the two fixed-color profiles that can
-// represent the Notes palettes. A color that is readable in truecolor but
-// collapses below the threshold after xterm-256 quantization is not a useful
-// fallback on a real terminal.
-func markdownMinimumContrast(foreground, canvas colorful.Color) float64 {
-	minimum := markdownContrast(foreground, canvas)
-	minimum = min(minimum, markdownContrast(
-		markdownProfileColor(foreground, colorprofile.ANSI256),
-		markdownProfileColor(canvas, colorprofile.ANSI256),
-	))
-	return minimum
-}
-
-func markdownMix(a, b colorful.Color, amount float64) colorful.Color {
-	return a.BlendRgb(b, amount).Clamped()
-}
-
-// markdownEnsureContrast is deliberately renderer-local. Phase 1 moves this
-// logic into the theme package with the complete Markdown role derivation;
-// phase 0 only needs a readable inline-code fallback for schemes without Key.
-func markdownEnsureContrast(foreground, canvas string, minimum float64) string {
-	fg, fgOK := markdownParseColor(foreground)
-	bg, bgOK := markdownParseColor(canvas)
-	if !fgOK || !bgOK || markdownMinimumContrast(fg, bg) >= minimum {
-		return foreground
-	}
-
-	black, white := colorful.Color{}, colorful.Color{R: 1, G: 1, B: 1}
-	order := [2]colorful.Color{black, white}
-	if markdownLuminance(bg) < 0.5 {
-		order = [2]colorful.Color{white, black}
-	}
-	for _, target := range order {
-		for step := 1; step <= 24; step++ {
-			candidate := markdownMix(fg, target, float64(step)/24)
-			if markdownMinimumContrast(candidate, bg) >= minimum {
-				return candidate.Hex()
-			}
-		}
-	}
-
-	if markdownMinimumContrast(white, bg) >= markdownMinimumContrast(black, bg) {
-		return white.Hex()
-	}
-	return black.Hex()
+	roles := m.markdownRoleCache.roles(m.palette(), m.schemeName(), m.canvasBackground(), m.colored())
+	return markdownStyles{text: roles.colors[roleText], roles: roles, preserveSyntax: !m.colored(), highlighted: m.markdownViewMode() == "highlighted", activeSyntax: m.realCursor}
 }
 
 func (s markdownStyles) render(line markdownLine) string {
@@ -508,17 +658,12 @@ func (s markdownStyles) render(line markdownLine) string {
 	for _, span := range line {
 		style := s.text
 		format := span.format
-		switch {
-		case format&mdCode != 0:
-			style = s.code
-		case format&(mdHeading|mdLink) != 0:
-			style = s.accent
-		case format&mdMarker != 0:
-			style = s.muted
+		if s.roles != nil {
+			style = s.roles.colors[markdownRoleFor(span)]
 		}
-		style = style.Bold(format&(mdHeading|mdStrong) != 0).
-			Italic(format&mdEmphasis != 0).Underline(format&mdLink != 0).
-			Strikethrough(format&mdStrike != 0)
+		style = style.Bold(format&(mdHeading|mdStrong|mdLink|mdTaskOpen|mdTaskDone) != 0).
+			Italic(format&(mdEmphasis|mdQuoteText) != 0).Underline(format&(mdLink|mdURL) != 0).
+			Strikethrough(format&(mdStrike|mdTaskDoneText) != 0)
 		safe := strings.Map(func(r rune) rune {
 			if r == '\t' {
 				return r
@@ -567,16 +712,19 @@ func wrapMarkdown(styled string, width int) []string {
 }
 
 func (e *Editor) markdownView(styles markdownStyles) string {
+	return e.renderMarkdown(styles, true)
+}
+
+func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) string {
 	view := e.view()
 	if _, _, selected := e.selectionRange(); selected || len(e.Text) > markdownPreviewLimit {
 		return view
 	}
 	if e.markdown == nil || e.markdown.revision != e.rev {
-		raw := e.Value()
-		e.markdown = &markdownPreview{revision: e.rev}
-		if len(raw) <= markdownPreviewLimit && strings.ContainsAny(raw, "#*_~`[<>|-+.&\\") {
-			e.markdown.markdownRows = compileMarkdown([]byte(raw))
+		if !compileInline {
+			return view
 		}
+		e.markdown = buildMarkdownPreview(e.Value(), e.rev)
 	}
 	if len(e.markdown.lines) == 0 {
 		return view
@@ -591,7 +739,14 @@ func (e *Editor) markdownView(styles markdownStyles) string {
 			end++
 		}
 		sourceRow := e.displayFirst + position.Row
-		line, ok := e.markdown.lines[sourceRow]
+		if (styles.highlighted && position.Row != area.Line()) || (position.Row == area.Line() && styles.activeSyntax) {
+			if line, ok := e.markdown.highlightedLine(sourceRow); ok {
+				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line))
+			}
+			y = end
+			continue
+		}
+		line, ok := e.markdown.lineForView(sourceRow, width, styles.preserveSyntax)
 		// Keep the active row and retain source for a clipped leading wrap,
 		// where the beginning of the formatted line is outside the viewport.
 		if ok && position.Row != area.Line() && position.Col == 0 && e.markdown.tableWidths[sourceRow] <= width {
@@ -601,9 +756,123 @@ func (e *Editor) markdownView(styles markdownStyles) string {
 					rows[i] = blank
 				}
 				copy(rows[y:end], formatted)
+				if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
+					fill := styles.roles.colors[roleCodeBlock]
+					for i := y; i < y+len(formatted); i++ {
+						rows[i] += fill.Render(strings.Repeat(" ", max(0, width-ansi.StringWidth(rows[i]))))
+					}
+				}
 			}
 		}
 		y = end
 	}
 	return strings.Join(rows, "\n")
+}
+
+func (p *markdownPreview) lineForView(row, width int, preserveSyntax bool) (markdownLine, bool) {
+	line, ok := p.lines[row]
+	if !ok {
+		return nil, false
+	}
+	if len(line) == 1 && line[0].format&mdRule != 0 && p.tableWidths[row] == 0 && (!preserveSyntax || line[0].format&mdHeading == 0) {
+		rule := line[0]
+		if rule.text == "═" {
+			rule.text = strings.Repeat("═", width)
+		} else {
+			rule.text = strings.Repeat("─", width)
+		}
+		return markdownLine{rule}, true
+	}
+	if !preserveSyntax || p.tableWidths[row] > 0 {
+		return line, true
+	}
+	start, end := p.sourceLine(row)
+	return preserveMarkdownSyntax(line, p.source, start, end), true
+}
+
+func (p *markdownPreview) sourceLine(row int) (start, end int) {
+	start, end = p.starts[row], len(p.source)
+	if row+1 < len(p.starts) {
+		end = p.starts[row+1]
+	}
+	if end > start && p.source[end-1] == '\n' {
+		end--
+		if end > start && p.source[end-1] == '\r' {
+			end--
+		}
+	}
+	return start, end
+}
+
+func (p *markdownPreview) highlightedLine(row int) (markdownLine, bool) {
+	line, ok := p.lines[row]
+	if !ok {
+		return nil, false
+	}
+	start, end := p.sourceLine(row)
+	var out markdownLine
+	appendMarker := func(from, to int) {
+		if from < to {
+			out = append(out, markdownSpan{text: p.source[from:to], format: mdMarker, byteStart: from, byteEnd: to})
+		}
+	}
+	for _, span := range line {
+		if span.byteStart < start || span.byteEnd > end || span.byteStart >= span.byteEnd {
+			continue
+		}
+		appendMarker(start, span.byteStart)
+		if span.generated && span.level == 1 && span.format == mdHeading {
+			span.format = mdHeadingMarker
+		}
+		span.text, span.generated = p.source[span.byteStart:span.byteEnd], false
+		out = append(out, span)
+		start = span.byteEnd
+	}
+	appendMarker(start, end)
+	return out, true
+}
+
+func paintMarkdownSourceRows(rows []string, area textarea.Model, firstY int, styled string) {
+	plain := []rune(ansi.Strip(styled))
+	for i := range rows {
+		start := area.PositionAt(0, firstY+i)
+		next := area.PositionAt(0, firstY+i+1)
+		from, to := min(start.Col, len(plain)), len(plain)
+		if next.Row == start.Row {
+			to = min(next.Col, len(plain))
+		}
+		if from >= to {
+			continue
+		}
+		column := ansi.StringWidth(string(plain[:from]))
+		width := ansi.StringWidth(string(plain[from:to]))
+		rows[i] = ansi.Cut(styled, column, column+width) + ansi.Cut(rows[i], width, ansi.StringWidth(rows[i]))
+	}
+}
+
+// Colorless previews only substitute characters that carry their own
+// structure. Other formatting needs its source delimiters to stay legible.
+func preserveMarkdownSyntax(line markdownLine, source string, start, end int) markdownLine {
+	var out markdownLine
+	appendSource := func(from, to int) {
+		if from < to {
+			out = append(out, markdownSpan{text: source[from:to], byteStart: from, byteEnd: to})
+		}
+	}
+	for _, span := range line {
+		if !span.generated || span.format&(mdListMarker|mdTaskOpen|mdTaskDone|mdQuoteBar) == 0 {
+			continue
+		}
+		if span.byteStart < start || span.byteEnd > end {
+			continue
+		}
+		appendSource(start, span.byteStart)
+		if span.format&mdQuoteBar != 0 {
+			span.text = strings.ReplaceAll(span.text, "▌", "│")
+		}
+		out = append(out, span)
+		start = span.byteEnd
+	}
+	appendSource(start, end)
+	return out
 }

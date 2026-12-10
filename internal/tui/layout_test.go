@@ -67,8 +67,9 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 						}
 						shortcuts, status := lines[size[1]-2], lines[size[1]-3]
 						statusText := strings.TrimRightFunc(status, unicode.IsSpace)
-						if !strings.HasPrefix(shortcuts, "  Ctrl+P Commands") || !strings.Contains(shortcuts, "Ctrl+G n New") ||
-							!strings.HasPrefix(statusText, "  ● "+m.modeLabel()) || !strings.HasSuffix(statusText, "…") ||
+						hints := m.footerHints()
+						if len(hints) == 0 || !strings.HasPrefix(shortcuts, "  "+keyLabel(hints[0].key)+" "+hints[0].label) ||
+							!strings.HasPrefix(statusText, "  "+ansi.Strip(m.modePill())+" · question.md") || !strings.HasSuffix(statusText, "…") ||
 							lipgloss.Width(statusText) != size[0]-2 {
 							t.Fatalf("footer does not use the full width inside the outer margins: %q / %q", status, shortcuts)
 						}
