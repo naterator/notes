@@ -37,7 +37,7 @@ The Linux binaries are static. The release workflow tests amd64 and arm64 on Ubu
 
 ## Build from source
 
-You’ll need Git and Go 1.27.4 or newer.
+You’ll need Git and Go 1.27.5 or newer.
 
 ```sh
 git clone https://github.com/naterator/notes.git
