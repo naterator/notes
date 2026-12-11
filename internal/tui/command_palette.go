@@ -316,6 +316,31 @@ func (m *Model) updateCommandFilter(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
+// paletteSelectionKey identifies the selected palette row so a background
+// refresh that adds or removes notes does not move the selection.
+func (m *Model) paletteSelectionKey() string {
+	if m.Overlay != "command" {
+		return ""
+	}
+	items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value())
+	if len(items) == 0 {
+		return ""
+	}
+	return paletteItemKey(items[min(m.CommandSelection, len(items)-1)])
+}
+
+func (m *Model) restorePaletteSelection(key string) {
+	if key == "" {
+		return
+	}
+	for i, item := range m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value()) {
+		if paletteItemKey(item) == key {
+			m.CommandSelection = i
+			return
+		}
+	}
+}
+
 func (m *Model) commandPaletteHeight() int {
 	return max(8, m.Height-2)
 }

@@ -1010,16 +1010,10 @@ func TestSyncRefreshDoesNotClobberTagDialogSnapshot(t *testing.T) {
 	}
 }
 
-func TestAutosyncDelaysCleanStartupAndProtectsConcurrentExitEdit(t *testing.T) {
+func TestAutosyncProtectsConcurrentExitEdit(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Git.AutoSync = true
 	m.Config.Git.MaxInterval = "5m"
-	m.NextDue = time.Now().Add(time.Minute)
-	m.Update(tickMsg(time.Now()))
-	if m.SyncRunning {
-		t.Fatal("clean startup forced a sync before its due time")
-	}
-
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}

@@ -136,15 +136,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			cmd = tea.Batch(cmd, tea.Batch(commands...))
 		}
-		if m.Config.Git.AutoSync && m.Overlay == "" && m.notebookWrite == nil && !m.SyncRunning && !m.SyncBlocked && !now.Before(m.NextDue) {
+		if m.Config.Git.AutoSync && !m.dialogPausesSync() && m.notebookWrite == nil && !m.SyncRunning && !m.SyncBlocked && !now.Before(m.NextDue) {
 			interval, _ := time.ParseDuration(m.Config.Git.MaxInterval)
 			if m.SyncFailed {
 				interval = time.Minute
 			}
 			if m.LastSyncAttempt.IsZero() || now.Sub(m.LastSyncAttempt) >= interval || m.SyncPending && !m.SyncFailed {
-				// Automatic checks always consult Git's receipt. Manual sync is
-				// the only force-immediate path; a clean launch must not fetch
-				// merely because the first tick arrived.
+				// The first check after launch always contacts the remote.
+				// Later automatic checks consult Git's receipt first.
 				cmd = tea.Batch(cmd, m.startSync(false))
 			}
 		}
@@ -247,6 +246,7 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 		}
 	}
 	m.SyncRunning = false
+	m.launchSyncRunning = false
 	m.SyncCancel = nil
 	if exitAfterSync && changedDuringSync {
 		// The user can still type while the network worker runs. Do not
@@ -297,9 +297,11 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 		if m.SyncPending {
 			m.Message += "; local edits pending"
 		}
+		selected := m.paletteSelectionKey()
 		if e := m.refresh(); e != nil {
 			m.Message = e.Error()
 		}
+		m.restorePaletteSelection(selected)
 		if exitAfterSync {
 			if m.SyncPending {
 				m.ExitMessage = "Saved locally; newer edits remain pending sync"

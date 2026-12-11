@@ -141,6 +141,8 @@ type Model struct {
 	IgnoredChecks              []ignoredCheck
 	PendingWrites              map[string]uint64
 	NextDue                    time.Time
+	launchSyncDue              bool // the once-per-launch sync has not started
+	launchSyncRunning          bool
 	ExitAfterSync              bool
 	Leader, Quoted             bool
 	leaderKey                  string
@@ -292,14 +294,9 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 		selectedKey = allGroupKey
 	}
 	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded), realCursor: true}
-	if c.Git.AutoSync {
-		// A clean launch should not turn the first one-second tick into an
-		// unconditional fetch.  The first due check happens after the configured
-		// interval, while a later local save clears NextDue in markChanged.
-		if interval, err := time.ParseDuration(c.Git.MaxInterval); err == nil && interval > 0 {
-			m.NextDue = time.Now().Add(interval)
-		}
-	}
+	// The sync receipt only records this machine's last sync. Check the remote
+	// once per launch so changes pushed from elsewhere arrive before editing.
+	m.launchSyncDue = c.Git.AutoSync
 	m.setScanIssues(scanErr)
 	if c.TUI.EditorMode == "ask" {
 		m.Overlay = "choose"
@@ -899,7 +896,7 @@ func (m *Model) markChanged(id string) {
 	if m.Config.Git.AutoSync && !m.SyncFailed && !m.SyncBlocked {
 		// A local write is an explicit due event. The worker still consults
 		// Git's receipt, but the next idle tick should perform that check
-		// instead of waiting for a clean-launch interval.
+		// instead of waiting for the previous due time.
 		m.NextDue = time.Time{}
 	}
 	m.WriteGeneration++
@@ -953,6 +950,29 @@ func (m *Model) maybeAutosave(now time.Time) tea.Cmd {
 	return m.queueNotebookWrite(notebookAction{})
 }
 
+// dialogPausesSync reports whether an open dialog must finish before an
+// automatic sync starts. Settings, help and the command palette leave the note
+// alone, so sync runs behind them once the editor has no unsaved changes: a
+// save owned by sync would otherwise hold that dialog's input.
+func (m *Model) dialogPausesSync() bool {
+	if m.Overlay == "" {
+		return false
+	}
+	if m.Dirty || !syncsBehind(m.Overlay) {
+		return true
+	}
+	for _, frame := range m.OverlayStack {
+		if frame.Overlay != "" && !syncsBehind(frame.Overlay) {
+			return true
+		}
+	}
+	return false
+}
+
+func syncsBehind(overlay string) bool {
+	return overlay == "settings" || overlay == "help" || overlay == "command"
+}
+
 func (m *Model) startSync(force bool) tea.Cmd {
 	if m.SyncRunning {
 		return nil
@@ -964,6 +984,11 @@ func (m *Model) beginSync(force bool) tea.Cmd {
 	if m.SyncRunning {
 		return nil
 	}
+	// Any sync checks the remote, but an exit sync keeps its usual due check
+	// when Notes closes before the launch sync starts.
+	launch := m.launchSyncDue && !m.ExitAfterSync
+	m.launchSyncDue = false
+	m.launchSyncRunning = launch
 	m.SyncRunning = true
 	m.LastSyncAttempt = time.Now()
 	m.SyncGeneration = m.WriteGeneration
@@ -979,7 +1004,7 @@ func (m *Model) beginSync(force bool) tea.Cmd {
 			result.err = err
 			return result
 		}
-		if !force {
+		if !force && !launch {
 			wait, err := client.DueIn(workerCtx, interval)
 			if err != nil {
 				result.err = err
@@ -1265,14 +1290,19 @@ func (m *Model) gotoLine(line int) {
 
 // A user quit during sync waits for that worker to release the notebook
 // before saving the final buffer. A quit from an idle session gets one due
-// autosync attempt after the editor has saved.
+// autosync attempt after the editor has saved. Interrupting the launch sync
+// keeps that attempt for edits made while it ran.
 func (m *Model) quitAfterSave() tea.Cmd {
-	stopSync := m.SyncRunning
+	stopSync, launch := m.SyncRunning, m.launchSyncRunning
 	return m.queueNotebookWrite(notebookAction{
 		label:    "save and quit",
 		stopSync: stopSync,
 		after: func() tea.Cmd {
-			if !stopSync && m.Config.Git.AutoSync && m.SyncPending && !m.SyncBlocked {
+			pending := m.SyncPending
+			if stopSync {
+				pending = launch && len(m.PendingWrites) > 0
+			}
+			if pending && m.Config.Git.AutoSync && !m.SyncBlocked {
 				m.ExitAfterSync = true
 				m.ExitFailure = nil
 				m.Message = "Syncing saved edits before exit"
