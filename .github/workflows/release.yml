@@ -184,9 +184,10 @@ jobs:
             raw: notes-linux-arm
             formats: gz xz
             qemu: true
-          - runner: macos-26
-            raw: notes-darwin-arm64
-            formats: gz
+          # Temporarily omit macos-26 due to GitHub-hosted macOS arm64 runner capacity timeouts; re-enable once capacity stabilizes.
+          # - runner: macos-26
+          #   raw: notes-darwin-arm64
+          #   formats: gz
           - runner: macos-26-intel
             raw: notes-darwin-amd64
             formats: gz
