@@ -93,7 +93,7 @@ func TestSyncCancelsSlowCommitSignerAndLeavesNotePending(t *testing.T) {
 	git(t, "-C", c.Store.Repo, "config", "commit.gpgsign", "true")
 	git(t, "-C", c.Store.Repo, "config", "user.signingkey", "test-key")
 	git(t, "-C", c.Store.Repo, "config", "gpg.program", gpg)
-	c.Timeout = 100 * time.Millisecond
+	c.Timeout = 500 * time.Millisecond
 	if err := c.Sync(t.Context(), "", false); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("slow signer cancellation was not reported as a deadline: %v", err)
 	}
@@ -102,6 +102,41 @@ func TestSyncCancelsSlowCommitSignerAndLeavesNotePending(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(c.Store.Repo, ".git", "index.lock")); !os.IsNotExist(err) {
 		t.Fatalf("slow signer cancellation left index.lock: %v", err)
+	}
+}
+
+func TestSyncPreservesDeadlineDuringIdentityLookup(t *testing.T) {
+	skipPOSIXShell(t)
+	gitIsolation(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	remote := filepath.Join(base, "remote.git")
+	git(t, "init", "--bare", "-b", "main", remote)
+	c := clone(t, base, remote, "slow-identity")
+	if _, err := c.Store.Create(t.Context(), notebook.NewOptions{Title: "identity", Path: "identity.md"}); err != nil {
+		t.Fatal(err)
+	}
+	shimDir := t.TempDir()
+	shim := filepath.Join(shimDir, "git")
+	shimBody := `#!/bin/sh
+if [ "$1" = "-C" ]; then
+    shift 2
+fi
+if [ "$1" = "config" ] && [ "$2" = "--get" ] && [ "$3" = "user.name" ]; then
+    exec sleep 3
+fi
+exec "` + realGit + `" -C "` + c.Store.Repo + `" "$@"
+`
+	if err := os.WriteFile(shim, []byte(shimBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	c.Timeout = 200 * time.Millisecond
+	if err := c.Sync(t.Context(), "", false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("identity lookup timeout was not reported as a deadline: %v", err)
 	}
 }
 

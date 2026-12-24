@@ -15,7 +15,7 @@ import (
 	"github.com/naterator/notes/pkg/notebook"
 )
 
-const notebookLockAttempt = 100 * time.Millisecond
+const notebookLockAttempt = 500 * time.Millisecond
 
 type notebookAction struct {
 	label                  string

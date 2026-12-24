@@ -322,7 +322,13 @@ func (g Client) preflight(ctx context.Context) (string, error) {
 	}
 	for _, field := range []string{"user.name", "user.email"} {
 		v, e := g.run(ctx, false, "config", "--get", field)
-		if e != nil || strings.TrimSpace(v) == "" {
+		if e != nil {
+			if gitExitStatus(e, 1) {
+				return "", fmt.Errorf("Git %s is not configured", field)
+			}
+			return "", e
+		}
+		if strings.TrimSpace(v) == "" {
 			return "", fmt.Errorf("Git %s is not configured", field)
 		}
 	}

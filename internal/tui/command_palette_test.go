@@ -192,7 +192,7 @@ func TestVimCommandPaletteRunsExactAlias(t *testing.T) {
 			}
 			note, err := m.Store.Read(t.Context(), "question.md")
 			if err != nil || !strings.HasPrefix(string(note.Content), "X") || m.Dirty || m.Overlay != "" {
-				t.Fatalf("command failed to save: content=%q, overlay=%q, dirty=%t, err=%v", note.Content, m.Overlay, m.Dirty, err)
+				t.Fatalf("command failed to save: content=%q, overlay=%q, dialog=%q, dirty=%t, err=%v", note.Content, m.Overlay, m.DialogMessage, m.Dirty, err)
 			}
 		})
 	}
