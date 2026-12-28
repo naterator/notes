@@ -79,9 +79,25 @@ func excerptTestPlainFrame(t *testing.T, m *Model, colored string) string {
 	if len(coloredLines) != len(plainLines) {
 		t.Fatalf("line count changed with color: %d vs %d", len(coloredLines), len(plainLines))
 	}
+	// The text logo legitimately differs between its no-color ASCII badge and
+	// the colored badge (background fill vs box outline). Compare the picker
+	// content outside that top-right logo region for excerpt assertions.
+	logoStart, logoEnd, logoRows := 0, 0, [2]int{}
+	if _, logoWidth, ok := m.paletteLogoLayout(m.palettePanelWidth()-4, m.commandPaletteHeight()); ok {
+		panelLeft := (m.Width - m.palettePanelWidth()) / 2
+		logoStart = panelLeft + m.palettePanelWidth() - 2 - logoWidth
+		logoEnd = panelLeft + m.palettePanelWidth() - 2
+		logoRows = [2]int{m.pointerFrame.overlay.Min.Y, m.pointerFrame.overlay.Min.Y + 4}
+	}
+	withoutLogo := func(line string, i int) string {
+		if logoStart >= 0 && i >= logoRows[0] && i < logoRows[1] && logoEnd > logoStart {
+			line = ansi.Cut(line, 0, logoStart) + ansi.Cut(line, logoEnd, ansi.StringWidth(line))
+		}
+		return line
+	}
 	for i := range coloredLines {
-		got := strings.TrimRight(ansi.Strip(coloredLines[i]), " \u00a0")
-		want := strings.TrimRight(plainLines[i], " \u00a0")
+		got := strings.TrimRight(ansi.Strip(withoutLogo(coloredLines[i], i)), " \u00a0")
+		want := strings.TrimRight(withoutLogo(plainLines[i], i), " \u00a0")
 		if got != want {
 			t.Fatalf("line %d visible text changed with color:\n colored %q\n plain   %q", i, got, want)
 		}

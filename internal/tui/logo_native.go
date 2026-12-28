@@ -183,15 +183,12 @@ func (m *Model) logoClearRawCmd() tea.Cmd {
 }
 
 // pickerLogoWillShow reports whether the active layout will draw the palette
-// header logo (native placeholders or the text badge).
+// header logo (native placeholders or the text badge). Both the notebook
+// picker and the command/prefix/dialog palette draw through
+// paletteLogoLayout using the same panel width and height helpers, so render,
+// repaint and clear decisions stay aligned through resizes and mode changes.
 func (m *Model) pickerLogoWillShow() bool {
-	if m.Overlay != "command" || !m.picker.active || m.picker.dialog || m.picker.mode != 0 {
-		return false
-	}
-	if m.picker.kind != pickerNotebook && m.picker.kind != pickerGeneral {
-		return false
-	}
-	if m.Width < 100 || m.Height < 20 {
+	if m.Overlay != "command" || !m.picker.active || m.terminalTooSmall() {
 		return false
 	}
 	inner := m.palettePanelWidth() - 4

@@ -775,11 +775,12 @@ func TestGeneralPaletteCapsRecentNotesAndShowsCompactLogo(t *testing.T) {
 		t.Fatalf("general palette compact header/logo missing:\n%s", view)
 	}
 	press(m, tea.KeyEsc, "", 0)
-	// At the minimum useful width the logo hides before it crowds the palette.
+	// At the standard minimum terminal the general palette still has room for
+	// the text badge in its existing header rows.
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	pressLeaderKey(m, 'p')
-	if view := ansi.Strip(m.View().Content); strings.Contains(view, "NOTES") {
-		t.Fatalf("general palette kept its logo at 80x24:\n%s", view)
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "NOTES") {
+		t.Fatalf("general palette hid its logo at 80x24:\n%s", view)
 	}
 	press(m, tea.KeyEsc, "", 0)
 }

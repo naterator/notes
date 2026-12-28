@@ -294,6 +294,10 @@ func (m *Model) emptyEditorHint() string {
 	return "No note open\n\n" + "Press " + leader + " n to create a note, or / in the tree to search."
 }
 
+func (m *Model) terminalTooSmall() bool {
+	return m.Width < 80 || m.Height < 16
+}
+
 func (m *Model) View() tea.View {
 	m.editorFrame = editorProjection{}
 	m.pointerFrame = pointerFrame{}
@@ -305,7 +309,7 @@ func (m *Model) View() tea.View {
 		v.AltScreen = true
 		return v
 	}
-	if m.Width < 80 || m.Height < 16 {
+	if m.terminalTooSmall() {
 		v := tea.NewView("Resize terminal to at least 80×16. Your notes remain open.")
 		v.AltScreen = true
 		return v

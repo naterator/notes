@@ -36,28 +36,39 @@ func pickerOrderLabel(order string) string {
 	}
 }
 
-// pickerLogo returns the palette header logo when the layout has room. The
-// native image includes its own margins; the text badge needs right padding.
-func (m *Model) pickerLogo(level float64) (lines []string, totalWidth int, ok bool) {
-	if m.Width < 100 || m.Height < 20 {
-		return nil, 0, false
-	}
+// pickerLogo builds the palette header logo. The native image includes its
+// own margins; the text badge needs right padding. Fitting is decided later
+// against the panel's actual header cells, never a blanket terminal size.
+func (m *Model) pickerLogo(level float64) (lines []string, totalWidth int) {
 	logo, padding := m.nativeLogo(), 0
 	if logo == "" {
 		logo, padding = "\n"+m.textLogo(level), logoRightPadding
 	}
-	return strings.Split(logo, "\n"), lipgloss.Width(logo) + padding, true
+	return strings.Split(logo, "\n"), lipgloss.Width(logo) + padding
 }
 
-// paletteLogoLayout places the palette header logo only when at least 32
-// columns remain for the title, query and hints beside it.
+// paletteLogoLayout places the palette header logo in the existing top-right
+// header rows only when it fits beside at least 32 columns of title, query,
+// scope and status content. Standard command palettes need their full header
+// rows (height >= 12) and neither palette adds rows for the logo.
 func (m *Model) paletteLogoLayout(inner, height int) (lines []string, width int, ok bool) {
-	if height < 20 || inner < 44 {
+	if height < 12 || inner < 44 {
 		return nil, 0, false
 	}
-	lines, width, ok = m.pickerLogo(1)
-	if !ok || inner-width < 32 {
+	lines, width = m.pickerLogo(1)
+	if len(lines) == 0 || len(lines) > 4 || inner-width < 32 {
 		return nil, 0, false
+	}
+	if p := &m.picker; p.active && p.kind == pickerNotebook && !p.dialog && p.mode == 0 {
+		// The scoped header's title and removable chip must stay fully visible
+		// beside the logo, or its click target would hide under the mark.
+		need := lipgloss.Width("Notes")
+		if chip := m.pickerScopeChip(); chip != "" {
+			need += 2 + lipgloss.Width(chip)
+		}
+		if inner-width < need {
+			return nil, 0, false
+		}
 	}
 	return lines, width, true
 }
@@ -284,26 +295,36 @@ func (m *Model) notebookPickerView() string {
 	header := text.Render("Notes")
 	m.picker.scopeHit = pickerScopeHit{}
 	if chip := m.pickerScopeChip(); chip != "" {
-		header += "  " + accent.Render(chip)
-		chipStart := 2 + lipgloss.Width("Notes") + 2
-		chipWidth := lipgloss.Width(chip)
-		// The × and its closing bracket are the clickable remove target.
+		notesWidth := lipgloss.Width("Notes")
+		chipStart := 2 + notesWidth + 2
+		avail := topWidth - notesWidth - 2
+		display := chip
+		if lipgloss.Width(display) > avail {
+			const suffix = " ×]"
+			display = clipText(strings.TrimSuffix(chip, suffix), avail-lipgloss.Width(suffix)) + suffix
+		}
+		header += "  " + accent.Render(display)
+		chipWidth := lipgloss.Width(display)
+		// The × and its closing bracket are the clickable remove target,
+		// measured from the displayed chip rather than the untruncated tag.
 		m.picker.scopeHit = pickerScopeHit{valid: true, row: 1, start: chipStart + chipWidth - 2, end: chipStart + chipWidth}
 	}
 	header = clipText(header, topWidth)
 
-	// Status row: selected ordinal, scope, pending state and active order stay
-	// together on the left so the logo rows never clip them. The Modified
-	// column heading gets its own row directly above the date cells.
-	statusLeft := m.notebookPickerStatus(topWidth, len(items)) + " · " + pickerOrderLabel(p.order)
+	// Status row: selected ordinal, scope, pending state, active order and
+	// scan warnings stay together on the left so the logo rows never clip
+	// them. A long scope is shortened before the order/scan suffix.
+	statusBase := m.notebookPickerStatus(topWidth, len(items))
+	statusSuffix := " · " + pickerOrderLabel(p.order)
 	if len(m.ScanIssues) > 0 {
-		statusLeft += " · " + scanSummary(len(m.ScanIssues))
+		statusSuffix += " · " + scanSummary(len(m.ScanIssues))
 	}
 	statusMuted := muted
 	if p.err != nil {
 		statusMuted = m.textStyle(m.palette().Warning, background)
 	}
-	statusLine := statusMuted.Render(clipText(statusLeft, topWidth))
+	statusAvail := max(0, topWidth-lipgloss.Width(statusSuffix))
+	statusLine := statusMuted.Render(clipText(clipText(statusBase, statusAvail)+statusSuffix, topWidth))
 	listStart := 4
 	headingLine := ""
 	if showDateCol {
