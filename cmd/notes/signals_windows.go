@@ -8,10 +8,17 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 func configureSignals() (context.Context, func()) {
 	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
-func isBrokenPipe(err error) bool { return errors.Is(err, syscall.ERROR_BROKEN_PIPE) }
+// isBrokenPipe reports whether err is a closed downstream pipe. Windows
+// returns ERROR_NO_DATA for writes to a pipe whose reader has closed and
+// ERROR_BROKEN_PIPE for related pipe failures.
+func isBrokenPipe(err error) bool {
+	return errors.Is(err, windows.ERROR_BROKEN_PIPE) || errors.Is(err, windows.ERROR_NO_DATA)
+}

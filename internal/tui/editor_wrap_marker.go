@@ -24,6 +24,13 @@ const editorWrapMarker = "↳"
 // The editor pane has a two-cell right inset beyond the textarea width. Keep
 // the marker in that inset so a full source row never loses its final cell.
 func markSoftWrappedRows(content string, area textarea.Model, width int, marker string) string {
+	return markSoftWrappedRowsExtra(content, area, width, marker, nil)
+}
+
+// markSoftWrappedRowsExtra also decorates viewport rows flagged in extra.
+// Compact rendered rows are separate textarea logical rows, so their wrapped
+// continuation arrows come from the layout instead of widget soft wrapping.
+func markSoftWrappedRowsExtra(content string, area textarea.Model, width int, marker string, extra []bool) string {
 	if width < 1 || marker == "" {
 		return content
 	}
@@ -44,7 +51,7 @@ func markSoftWrappedRows(content string, area textarea.Model, width int, marker 
 			info := lastLine.LineInfo()
 			continues = info.RowOffset+1 < info.Height
 		}
-		if continues {
+		if continues || i < len(extra) && extra[i] {
 			lines[i] = appendWrapMarker(lines[i], width, marker)
 		}
 		current = next

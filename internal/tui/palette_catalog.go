@@ -31,7 +31,7 @@ func commandGroup(action string) int {
 	switch action {
 	case "search", "tree", "editor":
 		return paletteNavigate
-	case "new", "journal", "tags", "find", "save", "markdown", "goto-line", "line-number":
+	case "new", "duplicate", "journal", "tags", "find", "save", "markdown", "goto-line", "line-number":
 		return paletteNotes
 	case "sync", "refresh", "warnings":
 		return paletteNotebook

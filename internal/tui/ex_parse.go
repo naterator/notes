@@ -301,6 +301,7 @@ var exCommandDefs = []exCommandDef{
 	// :editor from being stolen by :edit's abbreviation while preserving the
 	// existing palette commands as real commands when typed after :.
 	{canonical: "new", exact: []string{"new"}, args: exArgsOptional},
+	{canonical: "duplicate", exact: []string{"duplicate"}},
 	{canonical: "journal", exact: []string{"journal"}, args: exArgsOptional},
 	{canonical: "tags", exact: []string{"tags"}, args: exArgsOptional},
 	{canonical: "search", exact: []string{"search"}, args: exArgsOptional},

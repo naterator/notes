@@ -72,6 +72,14 @@ func TestTreeStateSeparatesSyntheticAndRealCollisions(t *testing.T) {
 	if row := m.Rows[m.Selected]; !row.Root || row.Key != actualTagKey("all") {
 		t.Fatalf("real all row not highlighted: index=%d row=%+v", m.Selected, row)
 	}
+	wantChildren := map[string][]string{
+		allGroupKey:              {"question.md", "real-all.md", "real-untagged.md"},
+		untaggedGroupKey:         {"question.md"},
+		actualTagKey("all"):      {"real-all.md"},
+		actualTagKey("untagged"): {"real-untagged.md"},
+	}
+	assertTreeChildren(t, m.Rows, wantChildren)
+	assertExpandedSectionCounts(t, m.Rows)
 
 	c.TUI.TreeSelected = untaggedGroupKey
 	m, err = NewModel(context.Background(), c, base.Store, "")
@@ -84,11 +92,8 @@ func TestTreeStateSeparatesSyntheticAndRealCollisions(t *testing.T) {
 	if m.Selected+1 == len(m.Rows) || m.Rows[m.Selected+1].ID != "question.md" {
 		t.Fatal("restored untagged group does not show the untagged note")
 	}
-	for _, row := range m.Rows {
-		if !row.Root && row.ID != "question.md" {
-			t.Fatalf("restored untagged filter shows tagged note %q", row.ID)
-		}
-	}
+	assertTreeChildren(t, m.Rows, wantChildren)
+	assertExpandedSectionCounts(t, m.Rows)
 }
 
 func TestTreeStateIgnoresStalePathsAndHonorsEmptyExpansion(t *testing.T) {

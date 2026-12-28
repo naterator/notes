@@ -36,11 +36,27 @@ func TestUsageErrorsPrecedeIO(t *testing.T) {
 		{"unknown"}, {"show"}, {"list", "--limit", "oops"}, {"list", "-Z"},
 		{"list", "--limit"}, {"categories", "typo"}, {"journal", "--date", "2026-02-30"},
 		{"journal", "add", "--date", "bad", "--stdin"}, {"journal", "add", "--stdin", "--section", "wrong"},
-		{"new", " ", "--stdin"}, {"new", "title", "--tag", "bad tag", "--stdin"},
+		{"new", " ", "--stdin"}, {"new", "title", "--tag", "bad tag", "--stdin"}, {"new", "Title", "--tag=", "--stdin"},
 		{"new", "title", "--path", "../outside.md", "--stdin"}, {"new", "title", "--category", "../outside", "--stdin"},
 		{"find", "hello", "--category", "../outside"}, {"tags", "add", "note.md", "bad tag"},
 		{"config", "set", "git.timeout", "bad"}, {"config", "unset", "bad.key"},
 		{"update"}, {"update", "--check", "--version", "wrong"},
+		{"find", "intended", "--note="},
+		{"find", "intended", "--tag-prefix="},
+		{"find", "intended", "--category="},
+		{"tags", "--note="},
+		{"tags", "--category="},
+		{"list", "--tag-prefix="},
+		{"list", "--category="},
+		{"journal", "--date="},
+		{"journal", "--date=", "add", "event"},
+		{"journal", "add", "event", "--date="},
+		{"journal", "add", "event", "--section=", "--stdin"},
+		{"new", "Title", "--path=", "--stdin"},
+		{"new", "Title", "--category=", "--stdin"},
+		{"new", "Title", "--template=", "--stdin"},
+		{"list", "--repo="},
+		{"config", "path", "--config="},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -53,6 +69,48 @@ func TestUsageErrorsPrecedeIO(t *testing.T) {
 	}
 	if _, err := os.Stat(repo); !os.IsNotExist(err) {
 		t.Fatalf("invalid command touched the notebook: %v", err)
+	}
+}
+
+func TestOmittedSelectorFlagsKeepDefaults(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "state"))
+	configPath := filepath.Join(base, "config.toml")
+	repo := filepath.Join(base, "repo")
+	args := []string{"--config", configPath, "--repo", repo}
+	if _, err := run(t, "", "--config", configPath, "config", "set", "git.auto_sync", "false"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, "", "--config", configPath, "config", "set", "default_category", "work"); err != nil {
+		t.Fatal(err)
+	}
+	initTestRepo(t, args)
+	created, err := run(t, "", append(append([]string{}, args...), "new", "Default Note", "--tag", "work")...)
+	if err != nil {
+		t.Fatalf("new with omitted selectors: %v", err)
+	}
+	path := strings.TrimSpace(created)
+	if path == "" || !strings.Contains(filepath.ToSlash(path), "/work/") {
+		t.Fatalf("default category/path not applied: %q", created)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("created note missing: %v", err)
+	}
+	if out, err := run(t, "", append(append([]string{}, args...), "find", "Default", "--relative")...); err != nil || !strings.Contains(out, "work/") {
+		t.Fatalf("find with omitted --note = %q, %v", out, err)
+	}
+	if out, err := run(t, "", append(append([]string{}, args...), "tags")...); err != nil || out != "#work\n" {
+		t.Fatalf("tags with omitted --note = %q, %v", out, err)
+	}
+	if out, err := run(t, "", append(append([]string{}, args...), "list", "--relative")...); err != nil || !strings.Contains(out, "work/") {
+		t.Fatalf("list with omitted --tag-prefix/--category = %q, %v", out, err)
+	}
+	journal, err := run(t, "", append(append([]string{}, args...), "journal", "add", "entry")...)
+	if err != nil {
+		t.Fatalf("journal add with omitted --date: %v", err)
+	}
+	if _, err := os.Stat(strings.TrimSpace(journal)); err != nil {
+		t.Fatalf("default journal missing: %v", err)
 	}
 }
 

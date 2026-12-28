@@ -2,9 +2,14 @@ package notebook
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/naterator/notes/internal/newline"
 )
 
 func TestFrontMatterEnd(t *testing.T) {
@@ -42,6 +47,39 @@ func TestFrontMatterEnd(t *testing.T) {
 			source: "\n---\nkey: value\n---\nBody\n",
 			ok:     false,
 		},
+		{
+			name:   "indented dash scalar does not close",
+			source: "---\nsummary: |\n  ---\n  Tags: #example\ntitle: Draft\n---\n# A\n",
+			want:   len("---\nsummary: |\n  ---\n  Tags: #example\ntitle: Draft\n---\n"),
+			ok:     true,
+		},
+		{
+			name:   "indented ellipsis scalar with bom and crlf",
+			source: "\xef\xbb\xbf---\r\nsummary: |\r\n  ...\r\n  Tags: #example\r\ntitle: Draft\r\n...\r\n# A\r\n",
+			want:   len("\xef\xbb\xbf---\r\nsummary: |\r\n  ...\r\n  Tags: #example\r\ntitle: Draft\r\n...\r\n"),
+			ok:     true,
+		},
+		{
+			name:   "indented markers with real closer and mixed endings",
+			source: "---\nsummary: |\r\n  ---\n  ...\r\n---\r\n# A\n",
+			want:   len("---\nsummary: |\r\n  ---\n  ...\r\n---\r\n"),
+			ok:     true,
+		},
+		{
+			name:   "only indented markers is unterminated",
+			source: "---\nsummary: |\n  ---\n  ...\n",
+			ok:     false,
+		},
+		{
+			name:   "indented opener is not front matter",
+			source: "  ---\nkey: value\n---\nBody\n",
+			ok:     false,
+		},
+		{
+			name:   "tab indented opener and closer are not front matter",
+			source: "\t---\nkey: value\n\t---\nBody\n",
+			ok:     false,
+		},
 	}
 
 	for _, test := range tests {
@@ -52,6 +90,114 @@ func TestFrontMatterEnd(t *testing.T) {
 			}
 			if test.ok && got != test.want {
 				t.Fatalf("end = %d, want %d", got, test.want)
+			}
+		})
+	}
+}
+
+func TestIndentedFrontMatterScalarBoundarySharedByMetadataEdits(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	variants := []struct {
+		name, openEOL, eol, closer, prefix string
+	}{
+		{"lf dash", "\n", "\n", "---", ""},
+		{"lf ellipsis", "\n", "\n", "...", ""},
+		{"crlf dash bom", "\r\n", "\r\n", "---", bom},
+		{"crlf ellipsis bom", "\r\n", "\r\n", "...", bom},
+		{"mixed endings bom", "\n", "\r\n", "---", bom},
+	}
+	for _, v := range variants {
+		t.Run(v.name, func(t *testing.T) {
+			meta := v.prefix + "---" + v.openEOL +
+				"summary: |" + v.eol +
+				"  ---" + v.eol +
+				"  ..." + v.eol +
+				"  Tags: #example" + v.eol +
+				"title: Draft" + v.eol +
+				v.closer + v.eol
+			source := []byte(meta + "# A" + v.eol + v.eol + "Body #body" + v.eol)
+
+			end, ok := FrontMatterEnd(source)
+			if !ok || end != len(meta) {
+				t.Fatalf("FrontMatterEnd = (%d, %v), want (%d, true)", end, ok, len(meta))
+			}
+			if got := Tags(source); !reflect.DeepEqual(got, []string{"body"}) {
+				t.Fatalf("tags = %q, want [body]", got)
+			}
+			spans := TagSpans(source)
+			wantStart := bytes.Index(source, []byte("#body"))
+			if len(spans) != 1 || spans[0].Start != wantStart || spans[0].End != wantStart+len("#body") {
+				t.Fatalf("tag spans = %+v, want #body at %d", spans, wantStart)
+			}
+			if got := Title(source, "fallback.md"); got != "A" {
+				t.Fatalf("title = %q, want A", got)
+			}
+			if got, err := RemoveTags(source, []string{"example"}); err != nil || !bytes.Equal(got, source) {
+				t.Fatalf("removing scalar word changed note: %q, %v", got, err)
+			}
+
+			added, err := AddTags(source, []string{"urgent"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ending := newline.Detect(source)
+			headingEnd := len(meta) + len("# A") + len(v.eol)
+			wantAdded := append([]byte{}, source[:headingEnd]...)
+			wantAdded = append(wantAdded, []byte(ending+"Tags: #urgent"+ending)...)
+			wantAdded = append(wantAdded, source[headingEnd:]...)
+			if !bytes.Equal(added, wantAdded) {
+				t.Fatalf("AddTags = %q, want %q", added, wantAdded)
+			}
+			if !bytes.Equal(added[:end], []byte(meta)) {
+				t.Fatalf("metadata bytes changed after AddTags: %q", added[:end])
+			}
+			if got := Tags(added); !reflect.DeepEqual(got, []string{"body", "urgent"}) {
+				t.Fatalf("tags after add = %q, want [body urgent]", got)
+			}
+			removed, err := RemoveTags(added, []string{"urgent"})
+			if err != nil || !bytes.Equal(removed, source) {
+				t.Fatalf("RemoveTags = %q, %v, want original bytes", removed, err)
+			}
+
+			s := fixture(t)
+			if err := os.MkdirAll(s.Repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.Repo, "title.md")
+			if err := os.WriteFile(path, source, 0600); err != nil {
+				t.Fatal(err)
+			}
+			changed, err := s.TagsEdit(context.Background(), "title.md", []string{"urgent"}, false)
+			if err != nil || !changed {
+				t.Fatalf("TagsEdit add = %v, %v", changed, err)
+			}
+			disk, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(disk, wantAdded) {
+				t.Fatalf("saved bytes after add = %q, %v, want %q", disk, err, wantAdded)
+			}
+			note, err := s.Read(context.Background(), "title.md")
+			if err != nil || !reflect.DeepEqual(note.Tags, []string{"body", "urgent"}) {
+				t.Fatalf("note after add = %+v, %v", note, err)
+			}
+			changed, err = s.TagsEdit(context.Background(), "title.md", []string{"urgent"}, false)
+			if err != nil || changed {
+				t.Fatalf("repeated TagsEdit add = %v, %v", changed, err)
+			}
+			disk, err = os.ReadFile(path)
+			if err != nil || !bytes.Equal(disk, wantAdded) {
+				t.Fatalf("repeated add changed bytes = %q, %v", disk, err)
+			}
+			changed, err = s.TagsEdit(context.Background(), "title.md", []string{"urgent"}, true)
+			if err != nil || !changed {
+				t.Fatalf("TagsEdit remove = %v, %v", changed, err)
+			}
+			disk, err = os.ReadFile(path)
+			if err != nil || !bytes.Equal(disk, source) {
+				t.Fatalf("saved bytes after remove = %q, %v, want original", disk, err)
+			}
+			note, err = s.Read(context.Background(), "title.md")
+			if err != nil || !reflect.DeepEqual(note.Tags, []string{"body"}) {
+				t.Fatalf("note after remove = %+v, %v", note, err)
 			}
 		})
 	}

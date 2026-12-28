@@ -25,6 +25,8 @@ type editorSnapshot struct {
 // editor limit. Keep each history stack bounded by bytes as well as entries.
 const editorUndoBudget = 8 << 20
 
+const noteLimitMessage = "note exceeds 2 MiB editor limit"
+
 type Editor struct {
 	Area                textarea.Model
 	Text                []rune
@@ -36,6 +38,18 @@ type Editor struct {
 	displayCache        string
 	displayCacheRev     uint64
 	displayCacheSet     bool
+	layoutCompact       bool // compact inactive rendered Markdown rows in the textarea layout
+	layoutPreview       *markdownPreview
+	compactWindow       bool              // the current textarea window uses the compact layout
+	layoutRows          []editorLayoutRow // textarea logical rows in the compact window
+	layoutHeights       []int             // per layout row: wrapped height at layoutWidth
+	layoutWidth         int
+	layoutPlans         map[int]renderedRowPlan
+	layoutPlanPreview   *markdownPreview
+	layoutPlanWidth     int
+	resizeAnchor        bool
+	resizeTop           int
+	resizeWidth         int
 	markdown            *markdownPreview
 	markdownSyntaxCache *markdownSyntaxCache
 	searchPaintCache    searchPaintCacheEntry
@@ -59,6 +73,7 @@ type Editor struct {
 	replaceMoved        bool
 	completion          KeywordCompletion
 	blockInput          *visualBlockInput
+	notice              string
 	blockColumn         int
 	blockColumnSet      bool
 	pendingChangeMotion string
@@ -278,6 +293,14 @@ func runeBytes(text []rune) int {
 func (e *Editor) Revision() uint64         { return e.rev }
 func (e *Editor) snapshot() editorSnapshot { return editorSnapshot{e.Value(), e.Pos} }
 
+// takeNotice returns and clears a pending editor message. The Model surfaces
+// it on the next key, paste or Escape so rejected edits remain visible.
+func (e *Editor) takeNotice() string {
+	notice := e.notice
+	e.notice = ""
+	return notice
+}
+
 func snapshotBytes(s editorSnapshot) int { return len(s.Text) }
 
 func (e *Editor) appendUndo(s editorSnapshot) {
@@ -333,6 +356,18 @@ func (e *Editor) pushUndo(s editorSnapshot) {
 		e.recordChange(s)
 	}
 }
+
+// touchRevision advances revision for ordinary edits. A Visual Block Insert is
+// staged on the first row until Escape, so its provisional edits keep the
+// revision (and therefore dirty/autosave/sync state) unchanged while still
+// invalidating the rendered display cache.
+func (e *Editor) touchRevision() {
+	if e.blockInput != nil && e.Mode == "INSERT" {
+		e.displayCacheSet = false
+		return
+	}
+	e.rev++
+}
 func (e *Editor) replaceText(s string, pos int) {
 	e.completion.Cancel()
 	if e.SingleLine {
@@ -356,7 +391,57 @@ func (e *Editor) replaceText(s string, pos int) {
 	e.Pos = e.clampPos(pos)
 	e.render()
 }
-func (e *Editor) SetSize(w, h int) { e.Area.SetWidth(w); e.Area.SetHeight(h); e.render() }
+func (e *Editor) SetSize(w, h int) {
+	// Capture the old viewport origin and width before the widget reflows and
+	// clamps its scroll offset: the anchor below must be read at the old width.
+	e.resizeAnchor = true
+	e.resizeTop, e.resizeWidth = e.Area.ScrollYOffset(), e.Area.Width()
+	e.Area.SetWidth(w)
+	e.Area.SetHeight(h)
+	e.render()
+}
+
+func (e *Editor) displayRowAt(pos int) int {
+	row, _ := e.displayPosition(pos)
+	return row
+}
+
+// compactSelectionPosition maps a source row and display column to the
+// textarea logical row and column used by visual selection drawing.
+func (e *Editor) compactSelectionPosition(sourceRow, col int) (int, int, bool) {
+	if col == 0 {
+		for i, entry := range e.layoutRows {
+			if entry.sourceRow == sourceRow {
+				return i, 0, true
+			}
+		}
+		return 0, 0, false
+	}
+	for i, entry := range e.layoutRows {
+		if entry.kind == layoutSourceRow && entry.sourceRow == sourceRow {
+			return i, col, true
+		}
+	}
+	for i, entry := range e.layoutRows {
+		if entry.sourceRow == sourceRow {
+			return i, 0, true
+		}
+	}
+	return 0, 0, false
+}
+
+// selectionAnchor returns the fixed end of an active selection: the cursor or
+// mouse click position where the user began selecting.
+func (e *Editor) selectionAnchor() (int, bool) {
+	if e.Flavor == "traditional" && e.Selecting && e.Mode == "ENTRY" {
+		return e.clampPos(e.SelectionStart), true
+	}
+	if e.Mode == "VISUAL" || e.Mode == "VISUAL_LINE" {
+		return e.clampPos(e.VisualStart), true
+	}
+	return 0, false
+}
+
 func (e *Editor) selectionRange() (int, int, bool) {
 	if e.Flavor == "traditional" && e.Selecting && e.Mode == "ENTRY" {
 		a, b := e.clampPos(e.SelectionStart), e.clampPos(e.Pos)
@@ -390,7 +475,7 @@ func (e *Editor) render() {
 	selectA, selectB, selected := e.selectionRange()
 	bracketed := selected && !e.inVisual()
 	display := ""
-	if !bracketed && e.displayCacheSet && e.displayCacheRev == e.rev {
+	if !bracketed && e.blockInput == nil && e.displayCacheSet && e.displayCacheRev == e.rev {
 		display = e.displayCache
 		targetRow, targetCol = e.displayPosition(e.Pos)
 		displayRow = strings.Count(display, "\n")
@@ -442,32 +527,166 @@ func (e *Editor) render() {
 			targetRow, targetCol = displayRow, displayCol
 		}
 		display = b.String()
-		if !bracketed {
+		if !bracketed && e.blockInput == nil {
 			e.displayCache = display
 			e.displayCacheRev = e.rev
 			e.displayCacheSet = true
 		}
 	}
-	display, first := displayWindow(display, displayRow+1, targetRow, e.Area.Height())
-	targetRow -= first
-	top, height := e.Area.ScrollYOffset(), e.Area.Height()
-	windowShift := first - e.displayFirst
-	reload := windowShift != 0 || e.Area.Value() != display
-	e.displayFirst = first
-	if reload {
-		if windowShift > 0 {
-			top = max(0, top-e.wrappedPrefixHeight(windowShift))
+	cursorRow := targetRow
+	resizeAnchor := e.resizeAnchor
+	oldTop, height := e.Area.ScrollYOffset(), e.Area.Height()
+	oldWindowWidth := e.Area.Width()
+	if resizeAnchor {
+		oldTop, oldWindowWidth = e.resizeTop, e.resizeWidth
+		e.resizeAnchor = false
+	}
+	top := oldTop
+	width := e.Area.Width()
+	compact := e.layoutCompact && e.Mode != "VISUAL_BLOCK" && len(e.Text) <= markdownPreviewLimit
+	forceFirst, forceLast := 1, 0 // empty source-row range
+	if selected {
+		// Selected source rows show literal source, including the rows that
+		// carry traditional selection markers. Unselected rows stay compact so
+		// starting or extending a selection does not move unrelated text.
+		forceFirst = e.displayRowAt(selectA)
+		last := selectB
+		if selectB > selectA {
+			last = e.stepBackward(selectB)
 		}
-		e.Area.SetValue(display)
+		forceLast = e.displayRowAt(e.clampPos(last))
+		if bracketed && selectB < len(e.Text) && e.lineStart(selectB) == selectB {
+			if row := e.displayRowAt(selectB); row > forceLast {
+				forceLast = row
+			}
+		}
+	}
+	oldFirst, oldValue, oldCompact := e.displayFirst, e.Area.Value(), e.compactWindow
+	oldRows, oldHeights, oldWidth := e.layoutRows, e.layoutHeights, e.layoutWidth
+
+	// When a compact/source layout toggle moves the cursor's row (selection
+	// begins or ends, or the view mode changes), pin that source position to
+	// the screen row it occupied before the toggle so pointer and drag events
+	// keep addressing the same text.
+	pinPos, pinCandidate := 0, false
+	if !resizeAnchor && oldCompact != compact {
+		if anchor, ok := e.selectionAnchor(); ok && !compact {
+			pinPos, pinCandidate = anchor, true
+		} else {
+			pinPos, pinCandidate = e.clampPos(e.Pos), true
+		}
+	}
+	oldScreenRow := -1
+	if pinCandidate {
+		oldScreenRow = e.areaVisualCursorRow(oldCompact, oldRows, oldHeights, oldValue, oldWindowWidth) - oldTop
+		pinCandidate = oldScreenRow >= 0 && oldScreenRow < height
+	}
+
+	var (
+		rows          []editorLayoutRow
+		heights       []int
+		layoutDisplay string
+		first         int
+		windowShift   int
+		reload        bool
+		newTop        = top
+	)
+	if compact {
+		// Build a window of textarea logical rows: one editable source row for
+		// the cursor and source fallbacks, and one row per wrapped visible row
+		// for inactive rendered Markdown. The widget then wraps, scrolls and
+		// fills the viewport by visible rows instead of hidden source rows.
+		sourceLines := strings.Split(display, "\n")
+		frame := e.markdownForView()
+		var targetLayout int
+		rows, first, targetLayout = e.buildCompactWindow(sourceLines, frame, cursorRow, width, height, forceFirst, forceLast)
+		targetRow = targetLayout
+		windowShift = first - oldFirst
+		lines := make([]string, len(rows))
+		for i := range rows {
+			lines[i] = rows[i].text
+		}
+		layoutDisplay = strings.Join(lines, "\n")
+		heights = make([]int, len(rows))
+		for i, row := range rows {
+			if oldCompact && width == oldWidth {
+				if oldIndex := i + windowShift; oldIndex >= 0 && oldIndex < len(oldRows) && oldIndex < len(oldHeights) &&
+					oldRows[oldIndex].kind == row.kind && oldRows[oldIndex].sourceRow == row.sourceRow &&
+					oldRows[oldIndex].renderIndex == row.renderIndex && oldRows[oldIndex].text == row.text {
+					heights[i] = oldHeights[oldIndex]
+					continue
+				}
+			}
+			if row.kind == layoutRenderedRow && row.text == row.fullText {
+				heights[i] = 1 // rendered rows are shortened below width, so they never wrap
+			} else {
+				heights[i] = textareaLineHeight(row.text, width)
+			}
+		}
+		reload = !oldCompact || windowShift != 0 || oldValue != layoutDisplay
+		if reload {
+			anchorRow, anchorOffset := layoutAnchorAt(oldCompact, oldFirst, oldValue, oldRows, oldHeights, top, oldWindowWidth)
+			newTop = layoutOffsetForSource(anchorRow, anchorOffset, rows, heights)
+		}
+		if pinCandidate {
+			if row, ok := e.layoutVisualRow(pinPos, rows, heights, first, width, true, "", 0); ok {
+				newTop = clampLayoutTop(row-oldScreenRow, heights, height)
+			}
+		}
+	} else {
+		display, first = displayWindow(display, displayRow+1, targetRow, height)
+		targetRow -= first
+		layoutDisplay = display
+		windowShift = first - oldFirst
+		reload = windowShift != 0 || oldValue != layoutDisplay
+		var implicit []editorLayoutRow
+		var implicitHeights []int
+		if (reload && oldCompact) || pinCandidate {
+			implicit, implicitHeights = implicitLayout(strings.Split(display, "\n"), first, width)
+		}
+		if reload {
+			if oldCompact {
+				anchorRow, anchorOffset := layoutAnchorAt(true, oldFirst, oldValue, oldRows, oldHeights, top, oldWindowWidth)
+				newTop = layoutOffsetForSource(anchorRow, anchorOffset, implicit, implicitHeights)
+			} else if windowShift > 0 {
+				newTop = max(0, top-e.wrappedPrefixHeight(windowShift))
+			}
+		}
+		if pinCandidate {
+			shift := 0
+			if bracketed {
+				if selectA <= pinPos {
+					shift++
+				}
+				if selectB <= pinPos {
+					shift++
+				}
+			}
+			if row, ok := e.layoutVisualRow(pinPos, implicit, implicitHeights, first, width, false, display, shift); ok {
+				newTop = clampLayoutTop(row-oldScreenRow, implicitHeights, height)
+			}
+		}
+	}
+	e.displayFirst = first
+	e.compactWindow = compact
+	if compact {
+		e.layoutRows, e.layoutHeights, e.layoutWidth = rows, heights, width
+	} else {
+		e.layoutRows, e.layoutHeights = nil, nil
+	}
+	e.layoutPreview = e.markdown
+	if reload {
+		e.Area.SetValue(layoutDisplay)
 		e.Area.View()
-		if windowShift < 0 {
-			top += e.wrappedPrefixHeight(-windowShift)
+		if !compact && !oldCompact && windowShift < 0 {
+			newTop += e.wrappedPrefixHeight(-windowShift)
 		}
 		e.Area.MoveToBegin()
 		// Keep intermediate line-edge moves from scrolling past a soft wrap.
 		// Restore the real height after placing the cursor.
-		e.Area.SetHeight(height + len(display) + 1)
+		e.Area.SetHeight(height + len(layoutDisplay) + 1)
 	}
+	top = newTop
 	rowStart := 0
 	for e.Area.Line() > targetRow {
 		e.Area.CursorStart()
@@ -499,8 +718,19 @@ func (e *Editor) view() string {
 	lines := strings.Split(display, "\n")
 	startRow, startCol := e.displayPosition(start)
 	endRow, endCol := e.displayPosition(end)
-	x1, y1 := selectionCell(area, lines, len(display)+1, startRow-e.displayFirst, startCol)
-	x2, y2 := selectionCell(area, lines, len(display)+1, endRow-e.displayFirst, endCol)
+	if e.compactWindow {
+		var startOK, endOK bool
+		startRow, startCol, startOK = e.compactSelectionPosition(startRow, startCol)
+		endRow, endCol, endOK = e.compactSelectionPosition(endRow, endCol)
+		if !startOK || !endOK {
+			return area.View()
+		}
+	} else {
+		startRow -= e.displayFirst
+		endRow -= e.displayFirst
+	}
+	x1, y1 := selectionCell(area, lines, len(display)+1, startRow, startCol)
+	x2, y2 := selectionCell(area, lines, len(display)+1, endRow, endCol)
 	// The widget's selection API also moves its cursor. Apply it only to the
 	// render copy so the real cursor and viewport still follow the Vim head.
 	area.SetVirtualCursor(false)
@@ -680,6 +910,9 @@ func (e *Editor) insert(s string) bool {
 	if e.SingleLine {
 		s = singleLineSearch(s)
 	}
+	if e.blockInput != nil && e.Mode == "INSERT" && !e.visualBlockInsertFits(s) {
+		return false
+	}
 	pos := e.clampPos(e.Pos)
 	a, b := pos, pos
 	selected := false
@@ -716,7 +949,7 @@ func (e *Editor) insert(s string) bool {
 	e.Selecting = false
 	e.Pos = pos + len(r)
 	if changed {
-		e.rev++
+		e.touchRevision()
 	}
 	e.render()
 	return true
@@ -754,7 +987,7 @@ func (e *Editor) deleteRange(a, b int) {
 		a, b = b, a
 	}
 	e.Text = append(e.Text[:a], e.Text[b:]...)
-	e.rev++
+	e.touchRevision()
 	e.Pos = e.clampPos(a)
 	e.render()
 }
@@ -2929,8 +3162,13 @@ func (e *Editor) completeInsert(key string) bool {
 		e.completion.Cancel()
 		return false
 	}
+	if e.blockInput != nil && e.Mode == "INSERT" && !e.visualBlockCompletionAllowed(text) {
+		e.notice = noteLimitMessage
+		e.completion.Cancel()
+		return false
+	}
 	e.Text, e.Pos = text, pos
-	e.rev++
+	e.touchRevision()
 	e.render()
 	return true
 }

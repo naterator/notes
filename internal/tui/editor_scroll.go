@@ -144,8 +144,16 @@ func (e *Editor) screenMotionPosition(key string, count int) int {
 	pos := e.sourcePosition(position)
 	// H/M/L are linewise motions in Vim: a logical line's first nonblank is
 	// used when the selected screen row begins that line. A continuation row
-	// keeps its wrapped column instead.
-	if position.Col == 0 {
+	// keeps its wrapped column instead. In a compact window every rendered
+	// visual row is its own textarea row with Col 0, so only the first visual
+	// row of that rendered source row is linewise.
+	firstVisualRow := position.Col == 0
+	if e.compactWindow && position.Row >= 0 && position.Row < len(e.layoutRows) {
+		if entry := e.layoutRows[position.Row]; entry.kind == layoutRenderedRow {
+			firstVisualRow = entry.renderIndex == 0
+		}
+	}
+	if firstVisualRow {
 		pos = e.firstNonblank(e.lineStart(pos))
 	}
 	return e.clampPos(pos)
@@ -156,15 +164,62 @@ func (e *Editor) screenMotionPosition(key string, count int) int {
 // an original source-rune position. Tabs and control placeholders may add
 // display runes; CRLF's carriage return adds none.
 func (e *Editor) sourcePosition(position textarea.Position) int {
-	line := e.displayFirst + max(0, position.Row)
+	row := max(0, position.Row)
+	col := max(0, position.Col)
+	if e.compactWindow && row < len(e.layoutRows) {
+		entry := e.layoutRows[row]
+		if entry.kind == layoutRenderedRow {
+			if pos, ok := e.renderedSourcePosition(entry, col); ok {
+				return e.clampPos(pos)
+			}
+			return e.clampPos(e.lineStartAt(entry.sourceRow + 1))
+		}
+		return e.sourceLinePosition(entry.sourceRow, col)
+	}
+	return e.sourceLinePosition(e.displayFirst+row, col)
+}
+
+func (e *Editor) sourceLinePosition(line, col int) int {
 	start := e.lineStartAt(line + 1)
 	end := e.lineEnd(start)
 	mapping := e.displayRuneMap(start, end)
-	col := max(0, position.Col)
 	if col >= len(mapping) {
 		return end
 	}
 	return mapping[col]
+}
+
+// renderedSourcePosition maps a cell in a compact rendered visual row to its
+// source rune offset. entry.sourceRow is the current source row for e.Text;
+// entry.compiled is the (possibly stale preview) row index for preview starts
+// and line lookup. Motions such as H/M/L and pointer fallbacks use this before
+// the newly entered row expands back to full source.
+func (e *Editor) renderedSourcePosition(entry editorLayoutRow, col int) (int, bool) {
+	frame := e.markdownForView()
+	if frame.preview == nil || entry.compiled < 0 || entry.compiled >= len(frame.preview.starts) {
+		return 0, false
+	}
+	start := e.lineStartAt(entry.sourceRow + 1)
+	end := e.lineEnd(start)
+	line, ok := frame.preview.lineForView(entry.compiled, e.Area.Width(), false)
+	if !ok {
+		return start, true
+	}
+	raw := string(e.Text[start:end])
+	absolute := sourcePosition{byteOffset: len(string(e.Text[:start])), runeOffset: start}
+	boundary := sourcePosition{byteOffset: absolute.byteOffset + len(raw), runeOffset: end}
+	width := e.Area.Width()
+	base := projectCompiledLine(line, raw, absolute, frame.preview.starts[entry.compiled])
+	renderedTrailing := len(base.text) - len(strings.TrimRight(base.text, " "))
+	base = appendTrailingProjection(base, entry.trailing-renderedTrailing, boundary)
+	wrapped := wrapProjectedRendered(base, width)
+	if entry.renderIndex >= len(wrapped) {
+		return start, true
+	}
+	row := wrapped[entry.renderIndex]
+	plain := []rune(row.text)
+	col = min(max(0, col), len(plain))
+	return row.sourceAt(ansi.StringWidth(string(plain[:col]))).runeOffset, true
 }
 
 func (e *Editor) displayRuneMap(start, end int) []int {

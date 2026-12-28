@@ -48,7 +48,7 @@ func TestTreeFollowsOpenNoteAndActionsFollowFocus(t *testing.T) {
 	if cmd == nil || !strings.Contains(m.Message, note.ID) {
 		t.Fatal("tree copy did not target the selected note")
 	}
-	if got := noteMarkdownLink(note); got != `[Release \[checklist\]](work/release%20checklist%20%28a%29.md)` {
+	if got := noteMarkdownLink(note); got != `[Release \[checklist\]](/work/release%20checklist%20%28a%29.md)` {
 		t.Fatalf("Markdown link = %q", got)
 	}
 	press(m, 'o', "o", 0)

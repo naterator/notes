@@ -67,6 +67,9 @@ func (m *Model) afterSave(label string, run func() tea.Cmd) tea.Cmd {
 }
 
 func (m *Model) queueNotebookWrite(action notebookAction) tea.Cmd {
+	// Never write a provisional Visual Block first row: commit the complete
+	// block (or reject it atomically) before any save, quit, sync or open action.
+	m.commitVisualBlockInput()
 	if pending := m.notebookWrite; pending != nil && pending.action.label != "" {
 		m.showNotebookWriteNotice("Already working to "+pending.action.label, m.Overlay)
 		return nil
@@ -116,6 +119,12 @@ func (m *Model) advanceNotebookWrite(now time.Time) tea.Cmd {
 		return nil
 	}
 	p.waiting = false
+	if m.Editor != nil && m.Editor.blockInput != nil {
+		// A Visual Block insert owns the provisional first row until Escape or
+		// an explicit action commits it. Defer background write completion so
+		// an unrelated sync/tick cannot finish the block or save a partial row.
+		return nil
+	}
 	if m.Dirty && m.Editor != nil && m.Active != nil {
 		content := []byte(m.Editor.Value())
 		if len(content) > maxEditable {

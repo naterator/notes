@@ -5,16 +5,22 @@ package tui
 import (
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type visualBlockEdit struct {
 	start, end    int
 	before, after int
+	removed       int // original UTF-8 bytes replaced, for the aggregate size check
 }
 
 type visualBlockInput struct {
 	remaining []visualBlockEdit
 	caret     int
+	baseBytes int
+	sizeDelta int // padding added minus original bytes replaced across all rows
+	startLen  int // rune length of the post-padding snapshot where typing begins
+	editCount int
 }
 
 func (e *Editor) logicalLineProjection(start int) textProjection {
@@ -86,7 +92,7 @@ func (e *Editor) blockEditAt(start, column int, pad bool) (visualBlockEdit, bool
 		}
 		pos := cell.source.start.runeOffset
 		if column > cell.start && e.Text[pos] == '\t' {
-			return visualBlockEdit{pos, cell.source.end.runeOffset, column - cell.start, cell.end - column}, true
+			return visualBlockEdit{start: pos, end: cell.source.end.runeOffset, before: column - cell.start, after: cell.end - column}, true
 		}
 		return visualBlockEdit{start: pos, end: pos}, true
 	}
@@ -107,6 +113,7 @@ func (e *Editor) beginVisualBlockInput(appendAfter bool) {
 	var edits []visualBlockEdit
 	for row := top; row <= bottom; {
 		if edit, ok := e.blockEditAt(row, column, appendAfter); ok {
+			edit.removed = runeBytes(e.Text[edit.start:edit.end])
 			edits = append(edits, edit)
 		}
 		if row == bottom {
@@ -120,20 +127,139 @@ func (e *Editor) beginVisualBlockInput(appendAfter bool) {
 		e.render()
 		return
 	}
+	input := &visualBlockInput{remaining: edits[1:], baseBytes: len(before.Text), editCount: len(edits)}
+	for _, edit := range edits {
+		input.sizeDelta += edit.before + edit.after - edit.removed
+	}
 	first := edits[0]
 	if first.before+first.after > 0 {
+		// The first row is a provisional preview until Escape. touchRevision
+		// keeps it out of revision/dirty accounting so a rejected block leaves
+		// the note clean and no partial first row is autosaved mid-edit.
 		e.Text = first.apply(e.Text, "", 0)
-		e.rev++
+		e.displayCacheSet = false
 	}
 	e.Pos = first.start + first.before
 	firstLine := e.logicalLineProjection(e.lineStart(e.Pos))
-	e.blockInput = &visualBlockInput{remaining: edits[1:], caret: firstLine.sourceAt(left).runeOffset}
+	input.caret = firstLine.sourceAt(left).runeOffset
+	input.startLen = len(e.Text)
+	e.blockInput = input
 	e.beginInsertFrom(before)
 	e.render()
 }
 
+func stringRuneBytes(text string) int {
+	total := 0
+	for _, r := range text {
+		n := utf8.RuneLen(r)
+		if n < 0 {
+			n = 1
+		}
+		total += n
+	}
+	return total
+}
+
+func visualBlockFits(input *visualBlockInput, typedBytes int) bool {
+	if input == nil || input.editCount <= 0 {
+		return true
+	}
+	budget := maxEditable - input.baseBytes - input.sizeDelta
+	return budget >= 0 && typedBytes <= budget/input.editCount
+}
+
+// visualBlockInsertFits predicts the aggregate UTF-8 size of the block repeat
+// if the ordinary Insert operation appends text to the current staged region.
+// It runs before Insert mutates the buffer so an oversized key or paste is
+// rejected atomically without a partial first row. Line-breaking edits keep
+// their existing single-buffer Insert behavior because Block repeat declines
+// them when the block commits.
+func (e *Editor) visualBlockInsertFits(text string) bool {
+	input := e.blockInput
+	if input == nil || e.Mode != "INSERT" || text == "" {
+		return true
+	}
+	if strings.ContainsAny(text, "\r\n") {
+		return true
+	}
+	start := e.insertStart.Pos
+	added := len(e.Text) - input.startLen
+	if start < 0 || added < 0 || start+added > len(e.Text) {
+		return true
+	}
+	pos := e.clampPos(e.Pos)
+	if pos < start || pos > start+added {
+		return true
+	}
+	before, after := e.Text[start:pos], e.Text[pos:start+added]
+	for _, r := range before {
+		if r == '\r' || r == '\n' {
+			return true
+		}
+	}
+	for _, r := range after {
+		if r == '\r' || r == '\n' {
+			return true
+		}
+	}
+	typedBytes := runeBytes(before) + stringRuneBytes(text) + runeBytes(after)
+	if visualBlockFits(input, typedBytes) {
+		return true
+	}
+	e.notice = noteLimitMessage
+	return false
+}
+
+// visualBlockCompletionAllowed checks a completed candidate buffer before
+// completeInsert mutates the editor. Candidates outside the staged block
+// region keep their existing single-row behavior; a valid repeat whose
+// aggregate would exceed the editor limit is rejected atomically.
+func (e *Editor) visualBlockCompletionAllowed(candidate []rune) bool {
+	input := e.blockInput
+	if input == nil || e.Mode != "INSERT" {
+		return true
+	}
+	original := []rune(e.insertStart.Text)
+	start := e.insertStart.Pos
+	added := len(candidate) - len(original)
+	if added < 0 || start < 0 || start+added > len(candidate) ||
+		!slices.Equal(candidate[:start], original[:start]) ||
+		!slices.Equal(candidate[start+added:], original[start:]) {
+		return true
+	}
+	typed := candidate[start : start+added]
+	for _, r := range typed {
+		if r == '\r' || r == '\n' {
+			return true
+		}
+	}
+	return visualBlockFits(input, runeBytes(typed))
+}
+
+func (e *Editor) restoreVisualBlockBase() {
+	e.Text = []rune(e.insertBase.Text)
+	e.Pos = e.insertBase.Pos
+	e.insertStart = e.insertBase
+	e.displayCacheSet = false
+}
+
+// commitBlockFirstRow keeps existing Insert semantics for a block edit that
+// cannot be repeated (for example a line break or cursor movement outside the
+// inserted region): the first-row edit stands as one ordinary undo step.
+func (e *Editor) commitBlockFirstRow() int {
+	if e.Value() == e.insertBase.Text {
+		e.restoreVisualBlockBase()
+		return e.insertBase.Pos
+	}
+	e.rev++
+	e.displayCacheSet = false
+	return -1
+}
+
 // finishVisualBlockInput repeats a single-line insertion at the same display
-// column in the remaining rows. The outer Insert undo uses the original
+// column in the remaining rows. The aggregate UTF-8 size is checked before any
+// row is committed; a rejected or empty block restores the original buffer,
+// undo history and dirty state. The outer Insert undo uses the original
 // snapshot, including any tabs or padding touched to begin the edit.
 func (e *Editor) finishVisualBlockInput() int {
 	input := e.blockInput
@@ -146,32 +272,43 @@ func (e *Editor) finishVisualBlockInput() int {
 	added := len(e.Text) - len(original)
 	if added < 0 || start+added > len(e.Text) || !slices.Equal(e.Text[:start], original[:start]) ||
 		!slices.Equal(e.Text[start+added:], original[start:]) {
-		return -1
+		return e.commitBlockFirstRow()
 	}
 	typed := string(e.Text[start : start+added])
 	if typed == "" {
-		e.replaceText(e.insertBase.Text, e.insertBase.Pos)
-		return e.Pos
+		e.restoreVisualBlockBase()
+		return e.insertBase.Pos
 	}
 	if strings.ContainsAny(typed, "\r\n") {
-		return -1
+		return e.commitBlockFirstRow()
+	}
+	if !visualBlockFits(input, stringRuneBytes(typed)) {
+		e.notice = noteLimitMessage
+		e.restoreVisualBlockBase()
+		return e.insertBase.Pos
 	}
 	if len(input.remaining) > 0 {
 		shift := len(e.Text) - len([]rune(e.insertBase.Text))
+		typedRunes := []rune(typed)
 		text := make([]rune, 0, len(e.Text))
 		last := 0
 		for _, edit := range input.remaining {
 			from, to := edit.start+shift, edit.end+shift
 			text = append(text, e.Text[last:from]...)
-			text = append(text, []rune(strings.Repeat(" ", edit.before)+typed+strings.Repeat(" ", edit.after))...)
+			text = append(text, []rune(strings.Repeat(" ", edit.before))...)
+			text = append(text, typedRunes...)
+			text = append(text, []rune(strings.Repeat(" ", edit.after))...)
 			last = to
 		}
 		text = append(text, e.Text[last:]...)
-		if runeBytes(text) <= maxEditable {
-			e.Text = text
-			e.rev++
-		}
+		e.Text = text
 	}
+	if e.Value() == e.insertBase.Text {
+		e.restoreVisualBlockBase()
+		return e.insertBase.Pos
+	}
+	e.rev++
+	e.displayCacheSet = false
 	return input.caret
 }
 

@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -62,6 +63,133 @@ func TestVimFollowNoteLinkSavesBeforeSwitching(t *testing.T) {
 	press(m, 'f', "f", 0)
 	if m.Active.ID != "bare.md" || m.Message != `Can't find file "missing.md"` {
 		t.Fatalf("missing link active=%q, message=%q", m.Active.ID, m.Message)
+	}
+}
+
+func copyLinkFromTree(t *testing.T, m *Model, id string) string {
+	t.Helper()
+	m.focus("tree")
+	found := false
+	for i, row := range m.Rows {
+		if !row.Root && row.ID == id {
+			m.Selected = i
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("tree has no row for %s", id)
+	}
+	cmd := m.copyNoteLink()
+	if cmd == nil {
+		t.Fatalf("copy link for %s returned no command: %s", id, m.Message)
+	}
+	return fmt.Sprint(cmd())
+}
+
+func followLinkText(t *testing.T, m *Model, text string) {
+	t.Helper()
+	m.focus("editor")
+	m.Editor.replaceText(text, 1)
+	press(m, 'g', "g", 0)
+	press(m, 'f', "f", 0)
+}
+
+func TestCopiedLinksFollowIntendedNoteAcrossFolders(t *testing.T) {
+	m := modelFixture(t, "vim")
+	ids := []string{
+		"plan.md",
+		"work/plan.md",
+		"work/work/plan.md",
+		"release checklist (a).md",
+		"work/release checklist (a).md",
+		"work/sub/release checklist (a).md",
+		"work/work/sub/release checklist (a).md",
+		"notes (draft)/plan (final).md",
+		"work/notes (draft)/plan (final).md",
+		"work/from.md",
+	}
+	for _, id := range ids {
+		if _, err := m.Store.Create(context.Background(), notebook.NewOptions{Title: "Note " + id, Path: id}); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+	}
+	if err := m.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	m.Config.TUI.Clipboard = "osc52"
+	for _, tc := range []struct {
+		target string
+		source string
+	}{
+		{"plan.md", "work/from.md"},
+		{"work/plan.md", "work/from.md"},
+		{"release checklist (a).md", "work/from.md"},
+		{"work/sub/release checklist (a).md", "work/from.md"},
+		{"notes (draft)/plan (final).md", "work/from.md"},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			copied := copyLinkFromTree(t, m, tc.target)
+			if !strings.Contains(copied, "](/") {
+				t.Fatalf("copied link for %s is not notebook-root anchored: %q", tc.target, copied)
+			}
+			if err := m.open(tc.source); err != nil {
+				t.Fatal(err)
+			}
+			followLinkText(t, m, copied+"\n")
+			got := ""
+			if m.Active != nil {
+				got = m.Active.ID
+			}
+			if got != tc.target {
+				t.Fatalf("following copied link %q from %s opened %q, want %q", copied, tc.source, got, tc.target)
+			}
+		})
+	}
+}
+
+func TestFollowNoteLinkKeepsOrdinaryRelativeLinks(t *testing.T) {
+	m := modelFixture(t, "vim")
+	for _, id := range []string{"plan.md", "work/plan.md", "work/from.md", "other/from.md", "work/missing.md"} {
+		if _, err := m.Store.Create(context.Background(), notebook.NewOptions{Title: "Note " + id, Path: id}); err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+	}
+	if err := m.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, source, link, want string
+	}{
+		{"current directory first", "work/from.md", "[plan](plan.md)\n", "work/plan.md"},
+		{"parent relative", "work/from.md", "[plan](../plan.md)\n", "plan.md"},
+		{"root relative path", "work/from.md", "[plan](work/plan.md)\n", "work/plan.md"},
+		{"root fallback", "other/from.md", "[plan](plan.md)\n", "plan.md"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := m.open(tc.source); err != nil {
+				t.Fatal(err)
+			}
+			followLinkText(t, m, tc.link)
+			got := ""
+			if m.Active != nil {
+				got = m.Active.ID
+			}
+			if got != tc.want {
+				t.Fatalf("following ordinary link %q from %s opened %q, want %q", tc.link, tc.source, got, tc.want)
+			}
+		})
+	}
+	if err := m.open("work/from.md"); err != nil {
+		t.Fatal(err)
+	}
+	followLinkText(t, m, "[missing](/missing.md)\n")
+	got := ""
+	if m.Active != nil {
+		got = m.Active.ID
+	}
+	if got != "work/from.md" || m.Message != `Can't find file "/missing.md"` {
+		t.Fatalf("root-anchored missing link fell back to a local namesake: active=%q message=%q", got, m.Message)
 	}
 }
 

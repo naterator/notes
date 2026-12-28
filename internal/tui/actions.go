@@ -76,6 +76,7 @@ const (
 	ActionQuitID        = "app.quit"
 	ActionSaveQuitID    = "app.save-quit"
 	ActionNewID         = "note.new"
+	ActionDuplicateID   = "note.duplicate"
 	ActionJournalID     = "note.journal"
 	ActionTagsID        = "note.tags"
 	ActionCopyLinkID    = "note.copy-link"
@@ -167,6 +168,9 @@ func allActionSpecs() []actionSpec {
 		{id: ActionNewID, legacy: "new", label: "Create a note", description: "Create a note", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+g n", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"new"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
+		{id: ActionDuplicateID, legacy: "duplicate", label: "Duplicate active note", description: "Create a copy of the active note with a new title", group: "Note", keys: []ActionBinding{
+			{Keys: "ctrl+g u", Contexts: all, Scope: "all", Priority: 3},
+		}, commands: []string{"duplicate"}, available: actionNeedsEditor},
 		{id: ActionJournalID, legacy: "journal", label: "Open today's journal", description: "Open today's journal", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+g j", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"journal"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},

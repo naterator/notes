@@ -304,6 +304,11 @@ func TestTagEditRetainsInsertModeCursorAndUndo(t *testing.T) {
 	if m.Editor.Value() != before {
 		t.Fatal("tag edit was not a separate undo step")
 	}
+	t.Run("replace mode tag undo and reopen", testTagEditReplaceReportedUndo)
+	t.Run("replace mode post-dialog undo redo autosave", testTagEditReplacePostDialogUndoRedoAutosave)
+	t.Run("replace mode edits before and after dialog", testTagEditReplaceBothSides)
+	t.Run("named registers survive retagging", testTagEditNamedRegisters)
+	t.Run("bulk retagging keeps replace history and registers", testTagEditBulkReplaceHistory)
 }
 func TestHelpRestoresFirstRunChoiceAndCommandCompletion(t *testing.T) {
 	m := modelFixture(t, "ask")
@@ -802,22 +807,19 @@ func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 		}
 	}
 	m.openSelected()
-	duplicates := 0
-	for _, row := range m.Rows {
-		if row.ID == "alpha.md" {
-			duplicates++
-		}
-		if row.ID == "question.md" {
-			t.Fatal("unrelated note survived tag filter")
-		}
+	wantChildren := map[string][]string{
+		allGroupKey:      {"alpha.md", "question.md"},
+		untaggedGroupKey: {},
+		"work":           {"alpha.md"},
+		"work/project":   {"alpha.md"},
 	}
-	if duplicates != 3 {
-		t.Fatalf("note did not appear under expanded All/parent/child roots: %d", duplicates)
-	}
+	assertTreeChildren(t, m.Rows, wantChildren)
+	assertExpandedSectionCounts(t, m.Rows)
 	press(m, tea.KeyEsc, "", 0)
 	if m.SelectedTag != "all" {
-		t.Fatalf("clear filter failed: %q", m.SelectedTag)
+		t.Fatalf("clear tag selection failed: %q", m.SelectedTag)
 	}
+	assertTreeChildren(t, m.Rows, wantChildren)
 }
 
 func TestSidebarSearchTermsRankTitlesAndShowIndependentMatches(t *testing.T) {
@@ -826,7 +828,7 @@ func TestSidebarSearchTermsRankTitlesAndShowIndependentMatches(t *testing.T) {
 		{ID: "title.md", Title: "Lunch plans", Content: []byte("pick a trail")},
 		{ID: "phrase.md", Title: "Other", Content: []byte("pick a trail")},
 	}
-	rows := buildRowsForSelection(notes, `lunch "pick a trail"`, allGroupKey, map[string]bool{allGroupKey: true})
+	rows := buildRowsForSelection(notes, `lunch "pick a trail"`, map[string]bool{allGroupKey: true})
 	var results []treeRow
 	for _, row := range rows {
 		if !row.Root {
@@ -851,7 +853,7 @@ func TestSidebarFilteredCountsAndNestedDepth(t *testing.T) {
 		{ID: "three.md", Title: "Three", Tags: []string{"work"}, Content: []byte("other")},
 		{ID: "four.md", Title: "Four", Content: []byte("other")},
 	}
-	rows := buildRowsForSelection(notes, "needle", allGroupKey, map[string]bool{allGroupKey: true})
+	rows := buildRowsForSelection(notes, "needle", map[string]bool{allGroupKey: true})
 	var labels = make(map[string]string)
 	for _, row := range rows {
 		if row.Root {
@@ -1151,7 +1153,7 @@ func BenchmarkSearchRowsLargeNotebook(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_ = buildRowsForSelection(notes, "release", allGroupKey, expanded)
+		_ = buildRowsForSelection(notes, "release", expanded)
 	}
 }
 

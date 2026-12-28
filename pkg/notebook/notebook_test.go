@@ -216,6 +216,13 @@ func TestTitleAndManagedTagsUseMarkdownHeading(t *testing.T) {
 		{"leading atx", "# **Real** title\n\nBody\n", "Real title", "# **Real** title\n\nTags: #work\n\nBody\n"},
 		{"setext", "Title\r\n=====\r\n\r\nBody\r\n", "Title", "Title\r\n=====\r\n\r\nTags: #work\r\n\r\nBody\r\n"},
 		{"front matter", "---\ntitle: Front matter\n---\n\n# Real title\n\nBody\n", "Real title", "---\ntitle: Front matter\n---\n\n# Real title\n\nTags: #work\n\nBody\n"},
+		{"bom atx lf", "\xef\xbb\xbf# Real title\n\nBody\n", "Real title", "\xef\xbb\xbf# Real title\n\nTags: #work\n\nBody\n"},
+		{"bom atx crlf", "\xef\xbb\xbf# Real title\r\n\r\nBody\r\n", "Real title", "\xef\xbb\xbf# Real title\r\n\r\nTags: #work\r\n\r\nBody\r\n"},
+		{"bom atx immediately followed by body", "\xef\xbb\xbf# Real title\nBody\n", "Real title", "\xef\xbb\xbf# Real title\n\nTags: #work\n\nBody\n"},
+		{"bom setext lf", "\xef\xbb\xbfTitle\n=====\n\nBody\n", "Title", "\xef\xbb\xbfTitle\n=====\n\nTags: #work\n\nBody\n"},
+		{"bom setext crlf", "\xef\xbb\xbfTitle\r\n=====\r\n\r\nBody\r\n", "Title", "\xef\xbb\xbfTitle\r\n=====\r\n\r\nTags: #work\r\n\r\nBody\r\n"},
+		{"bom front matter lf", "\xef\xbb\xbf---\ntitle: Plan\n---\n\n# Real title\n\nBody\n", "Real title", "\xef\xbb\xbf---\ntitle: Plan\n---\n\n# Real title\n\nTags: #work\n\nBody\n"},
+		{"bom front matter crlf", "\xef\xbb\xbf---\r\ntitle: Plan\r\n---\r\n\r\n# Real title\r\n\r\nBody\r\n", "Real title", "\xef\xbb\xbf---\r\ntitle: Plan\r\n---\r\n\r\n# Real title\r\n\r\nTags: #work\r\n\r\nBody\r\n"},
 		{"top metadata before heading", "Tags: #old\n\n# Real title\n\nBody\n", "Real title", "Tags: #old #work\n\n# Real title\n\nBody\n"},
 		{"heading after leading prose", "Introductory prose.\n\n# Later title\n\nBody\n", "fallback", "Tags: #work\n\nIntroductory prose.\n\n# Later title\n\nBody\n"},
 		{"heading after fence", "```md\n# fake\n```\n\n# Later title\n\nBody\n", "fallback", "Tags: #work\n\n```md\n# fake\n```\n\n# Later title\n\nBody\n"},
@@ -238,6 +245,129 @@ func TestTitleAndManagedTagsUseMarkdownHeading(t *testing.T) {
 		})
 	}
 }
+func TestBOMBeforeHeadingPreservesMarkdownSemantics(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	for _, eol := range []string{"\n", "\r\n"} {
+		eolName := map[string]string{"\n": "lf", "\r\n": "crlf"}[eol]
+		for _, indent := range []string{"", " ", "  ", "   "} {
+			name := eolName + " indent " + string(rune('0'+len(indent)))
+			t.Run("atx "+name, func(t *testing.T) {
+				base := indent + "# Titled" + eol + "Body #body" + eol
+				source := []byte(bom + base)
+				if got := Title(source, "fallback.md"); got != "Titled" {
+					t.Fatalf("title = %q, want Titled", got)
+				}
+				plainAdded, err := AddTags([]byte(base), []string{"work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				added, err := AddTags(source, []string{"work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := bom + string(plainAdded); string(added) != want {
+					t.Fatalf("AddTags = %q, want %q", added, want)
+				}
+				if got := Tags(added); !reflect.DeepEqual(got, []string{"body", "work"}) {
+					t.Fatalf("tags = %q, want [body work]", got)
+				}
+				plainSpans := TagSpans([]byte(base))
+				spans := TagSpans(source)
+				if len(spans) != len(plainSpans) || len(spans) != 1 {
+					t.Fatalf("spans = %+v, plain spans = %+v", spans, plainSpans)
+				}
+				if spans[0].Start != plainSpans[0].Start+3 || spans[0].End != plainSpans[0].End+3 {
+					t.Fatalf("span offsets = %+v, plain = %+v", spans[0], plainSpans[0])
+				}
+				plainRemoved, err := RemoveTags(plainAdded, []string{"work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				removed, err := RemoveTags(added, []string{"work"})
+				if err != nil || string(removed) != bom+string(plainRemoved) {
+					t.Fatalf("RemoveTags = %q, %v, want BOM + %q", removed, err, plainRemoved)
+				}
+			})
+		}
+		t.Run("four spaces remain indented code "+eolName, func(t *testing.T) {
+			base := "    # Not heading" + eol + "Body #body" + eol
+			source := []byte(bom + base)
+			if got := Title(source, "fallback.md"); got != "fallback" {
+				t.Fatalf("four-space prefix changed title extraction: %q", got)
+			}
+			plainAdded, err := AddTags([]byte(base), []string{"work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			added, err := AddTags(source, []string{"work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := bom + string(plainAdded); string(added) != want {
+				t.Fatalf("indented code note = %q, want BOM + %q", added, plainAdded)
+			}
+		})
+		t.Run("setext "+eolName, func(t *testing.T) {
+			base := "Setext title" + eol + "=====" + eol + "Body #body" + eol
+			source := []byte(bom + base)
+			if got := Title(source, "fallback.md"); got != "Setext title" {
+				t.Fatalf("setext title = %q", got)
+			}
+			plainAdded, err := AddTags([]byte(base), []string{"work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			added, err := AddTags(source, []string{"work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := bom + string(plainAdded); string(added) != want {
+				t.Fatalf("setext AddTags = %q, want BOM + %q", added, plainAdded)
+			}
+			if got := Tags(added); !reflect.DeepEqual(got, []string{"body", "work"}) {
+				t.Fatalf("setext tags = %q", got)
+			}
+		})
+		for _, indent := range []string{"", " ", "  ", "   "} {
+			t.Run("front matter "+eolName+" indent "+string(rune('0'+len(indent))), func(t *testing.T) {
+				meta := "---" + eol + "title: Plan" + eol + "---" + eol
+				base := meta + indent + "# Real title" + eol + "Body #body" + eol
+				source := []byte(bom + base)
+				if end, ok := FrontMatterEnd(source); !ok || end != len(bom+meta) {
+					t.Fatalf("FrontMatterEnd = (%d, %v), want %d", end, ok, len(bom+meta))
+				}
+				if got := Title(source, "fallback.md"); got != "Real title" {
+					t.Fatalf("front matter title = %q", got)
+				}
+				plainAdded, err := AddTags([]byte(base), []string{"work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				added, err := AddTags(source, []string{"work"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := bom + string(plainAdded); string(added) != want {
+					t.Fatalf("front matter AddTags = %q, want BOM + %q", added, plainAdded)
+				}
+				if !bytes.HasPrefix(added, []byte(bom+meta)) {
+					t.Fatalf("front matter bytes changed: %q", added)
+				}
+			})
+		}
+	}
+	t.Run("tag at first byte after BOM", func(t *testing.T) {
+		source := []byte(bom + "#body and #home_office\n")
+		if got := Tags(source); !reflect.DeepEqual(got, []string{"body", "home_office"}) {
+			t.Fatalf("tags = %q", got)
+		}
+		spans := TagSpans(source)
+		if len(spans) != 2 || spans[0].Start != 3 || spans[0].End != 8 {
+			t.Fatalf("spans = %+v, want #body at [3,8)", spans)
+		}
+	})
+}
+
 func TestIndentedCodeIsNotManagedTags(t *testing.T) {
 	input := []byte("# Note\n\n    Tags: #example\n\nBody\n")
 	output, err := AddTags(input, []string{"work"})
@@ -344,6 +474,11 @@ func TestJournalMissingSectionPreservesEOFSeparators(t *testing.T) {
 		{"no final break", "# 2026-11-01", "# 2026-11-01\n\n"},
 		{"one LF", "# 2026-11-01\n", "# 2026-11-01\n\n"},
 		{"one CRLF", "# 2026-11-01\r\n", "# 2026-11-01\r\n\r\n"},
+		{"two LF", "# 2026-11-01\n\n", "# 2026-11-01\n\n"},
+		{"two CRLF", "# 2026-11-01\r\n\r\n", "# 2026-11-01\r\n\r\n"},
+		{"mixed CRLF then LF", "# 2026-11-01\r\n\n", "# 2026-11-01\r\n\n"},
+		{"mixed LF then CRLF", "# 2026-11-01\n\r\n", "# 2026-11-01\n\r\n"},
+		{"two CRLF after existing section", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\r\n\r\n", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\r\n\r\n"},
 		{"mixed CRLF majority ending LF", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\n", "# 2026-11-01\r\n\r\n## Activities\r\n\r\n- Existing\n\r\n"},
 	}
 	for _, tc := range tests {
@@ -425,6 +560,154 @@ func TestJournalSectionDetectionPreservesMarkdownAndCRLF(t *testing.T) {
 	if strings.Contains(strings.ReplaceAll(string(got), "\r\n", ""), "\n") {
 		t.Fatalf("LF introduced into CRLF journal: %q", got)
 	}
+	runJournalYAMLCommentCases(t)
+}
+
+func runJournalYAMLCommentCases(t *testing.T) {
+	t.Helper()
+	const preambleLines = "---\n" +
+		"title: Day\n" +
+		"## Activities\n" +
+		"## Actions\n" +
+		"## Notes\n" +
+		"owner: team\n" +
+		"---\n"
+	sections := []struct {
+		name, heading, marker, newEntry string
+	}{
+		{"activities", "## Activities", "- 10:30 Existing activity", "- 12:00 New activity"},
+		{"actions", "## Actions", "- [ ] Existing action", "- [ ] New action"},
+		{"notes", "## Notes", "Keep this ending.", "- 12:00 New note"},
+	}
+	for _, eolName := range []string{"lf", "crlf"} {
+		eol := "\n"
+		if eolName == "crlf" {
+			eol = "\r\n"
+		}
+		preamble := strings.ReplaceAll(preambleLines, "\n", eol)
+		for _, section := range sections {
+			t.Run(eolName+" "+section.name, func(t *testing.T) {
+				s := fixture(t)
+				now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+				n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := "# 2026-11-01" + eol + eol +
+					"## Activities" + eol + eol + "- 10:30 Existing activity" + eol + eol +
+					"## Actions" + eol + eol + "- [ ] Existing action" + eol + eol +
+					"## Notes" + eol + eol + "Keep this ending." + eol
+				source := preamble + body
+				if err := os.WriteFile(n.Path, []byte(source), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", section.name, newEntryBody(section.name), nil, now); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(n.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := strings.Replace(source, section.marker, section.marker+eol+section.newEntry, 1)
+				if string(got) != want {
+					t.Fatalf("journal body = %q, want %q", got, want)
+				}
+				if !bytes.HasPrefix(got, []byte(preamble)) {
+					t.Fatalf("preamble changed: %q", got[:len(preamble)])
+				}
+				if bytes.Count(got, []byte("\n"+section.heading+eol)) < 1 {
+					t.Fatalf("heading missing: %q", got)
+				}
+				// The entry must follow the real body heading, not a YAML
+				// comment with the same text inside the preamble.
+				realHeading := bytes.LastIndex(got, []byte(section.heading+eol))
+				entryAt := bytes.Index(got, []byte(section.newEntry))
+				if realHeading < len(preamble) || entryAt <= realHeading {
+					t.Fatalf("entry at %d, real heading at %d, preamble %d: %q", entryAt, realHeading, len(preamble), got)
+				}
+			})
+		}
+		t.Run(eolName+" missing real section stays in body", func(t *testing.T) {
+			s := fixture(t)
+			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+			n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := preamble +
+				"# 2026-11-01" + eol + eol +
+				"## Activities" + eol + eol + "- 10:30 Existing activity" + eol + eol +
+				"## Actions" + eol + eol + "- [ ] Existing action" + eol
+			if err := os.WriteFile(n.Path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", "notes", "New note", nil, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(n.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := source + eol + "## Notes" + eol + eol + "- 12:00 New note" + eol
+			if string(got) != want {
+				t.Fatalf("missing section appended = %q, want %q", got, want)
+			}
+			if !bytes.HasPrefix(got, []byte(preamble)) {
+				t.Fatalf("preamble changed when section was absent: %q", got[:len(preamble)])
+			}
+			if bytes.Count(got[len(preamble):], []byte("## Notes")) != 1 {
+				t.Fatalf("real Notes heading count wrong: %q", got)
+			}
+		})
+	}
+}
+
+func TestJournalHeadingsRespectBOM(t *testing.T) {
+	const bom = "\xef\xbb\xbf"
+	for _, eolName := range []string{"lf", "crlf"} {
+		eol := "\n"
+		if eolName == "crlf" {
+			eol = "\r\n"
+		}
+		t.Run(eolName, func(t *testing.T) {
+			s := fixture(t)
+			now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+			n, err := s.EnsureJournal(context.Background(), "2026-11-01", "UTC", now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := bom + "# 2026-11-01" + eol + eol +
+				"## Activities" + eol + eol + "- 10:30 Existing" + eol + eol +
+				"## Notes" + eol + eol + "Keep this."
+			if err := os.WriteFile(n.Path, []byte(source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AddJournal(context.Background(), "2026-11-01", "UTC", "activities", "New activity", nil, now); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(n.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Replace(source, "- 10:30 Existing", "- 10:30 Existing"+eol+"- 12:00 New activity", 1)
+			if string(got) != want {
+				t.Fatalf("BOM journal = %q, want %q", got, want)
+			}
+			if !bytes.HasPrefix(got, []byte(bom+"# 2026-11-01"+eol)) {
+				t.Fatalf("BOM journal prefix changed: %q", got)
+			}
+		})
+	}
+}
+
+func newEntryBody(section string) string {
+	if section == "notes" {
+		return "New note"
+	}
+	if section == "actions" {
+		return "New action"
+	}
+	return "New activity"
 }
 func TestMixedLineEndingsUseMajorityForNewLines(t *testing.T) {
 	// One stray CRLF in a mostly LF note must not switch new lines to CRLF.
@@ -462,6 +745,42 @@ func TestMixedLineEndingsUseMajorityForNewLines(t *testing.T) {
 		t.Fatalf("journal entry in mixed note: %q", got)
 	}
 }
+func TestAddTagsPreservesBareLFBlankSeparatorAfterMixedFrontMatter(t *testing.T) {
+	tests := []struct {
+		name, source, want string
+	}{
+		{
+			"crlf front matter with lf blank",
+			"---\r\nkey: 42\r\n---\r\n\nBody\r\n",
+			"---\r\nkey: 42\r\n---\r\n\nTags: #work\r\n\r\nBody\r\n",
+		},
+		{
+			"lf closer and blank in crlf note",
+			"---\r\nkey: 42\r\n---\n\nBody\r\n",
+			"---\r\nkey: 42\r\n---\n\nTags: #work\r\n\r\nBody\r\n",
+		},
+		{
+			"bom crlf front matter with lf blank",
+			"\xef\xbb\xbf---\r\nkey: 42\r\n---\r\n\nBody\r\n",
+			"\xef\xbb\xbf---\r\nkey: 42\r\n---\r\n\nTags: #work\r\n\r\nBody\r\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := AddTags([]byte(tc.source), []string{"work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.want {
+				t.Fatalf("AddTags = %q, want %q", got, tc.want)
+			}
+			if !bytes.HasPrefix(got, []byte(tc.source[:strings.Index(tc.source, "Body")])) {
+				t.Fatalf("preamble bytes changed: %q", got)
+			}
+		})
+	}
+}
+
 func TestJournalMissingSectionAndTimezoneBoundary(t *testing.T) {
 	s := fixture(t)
 	now := time.Date(2026, 3, 8, 7, 59, 0, 0, time.UTC)

@@ -721,6 +721,45 @@ type NewOptions struct {
 	Now                             time.Time
 }
 
+func generatedNoteStem(title string, now time.Time) string {
+	return now.Format("20060102-150405") + "-" + Slug(title)
+}
+
+// createGeneratedNote exclusively creates a note in dir under parent using a
+// generated timestamped title name. When that name is occupied it retries
+// with a random hex suffix so no existing file is overwritten. Errors name
+// the affected path.
+func createGeneratedNote(parent *os.Root, dir, stem, content string) (string, error) {
+	lastRel := ""
+	for attempt := 0; attempt < 16; attempt++ {
+		name := stem + ".md"
+		if attempt > 0 {
+			var suffix [3]byte
+			if _, err := rand.Read(suffix[:]); err != nil {
+				return "", err
+			}
+			name = stem + "-" + hex.EncodeToString(suffix[:]) + ".md"
+		}
+		rel := name
+		if dir != "." && dir != "" {
+			rel = filepath.ToSlash(filepath.Join(dir, name))
+		}
+		lastRel = rel
+		f, err := openAt(parent, name, notebookCreateFlags(), 0600)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return "", notePathError(rel, err)
+		}
+		if err := writeNewNote(parent, name, f, content); err != nil {
+			return "", notePathError(rel, err)
+		}
+		return rel, nil
+	}
+	return "", fmt.Errorf("note %s already exists: %w", lastRel, os.ErrExist)
+}
+
 func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 	if err := ctx.Err(); err != nil {
 		return Note{}, err
@@ -799,8 +838,10 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 	if path != "" && hasControl(path) {
 		return Note{}, fmt.Errorf("new note path contains control characters")
 	}
+	stem := ""
 	if path == "" {
-		path = filepath.ToSlash(filepath.Join(o.Category, o.Now.Format("20060102-150405")+"-"+Slug(o.Title)+".md"))
+		stem = generatedNoteStem(o.Title, o.Now)
+		path = filepath.ToSlash(filepath.Join(o.Category, stem+".md"))
 	}
 	release, err := s.lock(ctx)
 	if err != nil {
@@ -819,24 +860,22 @@ func (s *Store) Create(ctx context.Context, o NewOptions) (Note, error) {
 		return Note{}, notePathError(rel, err)
 	}
 	defer parent.Close()
-	f, err := openAt(parent, name, notebookCreateFlags(), 0600)
-	if errors.Is(err, os.ErrExist) && o.Path == "" {
-		var suffix [3]byte
-		if _, e := rand.Read(suffix[:]); e != nil {
-			return Note{}, e
+	if stem != "" {
+		rel, err = createGeneratedNote(parent, filepath.ToSlash(filepath.Dir(rel)), stem, content)
+		if err != nil {
+			return Note{}, err
 		}
-		rel = strings.TrimSuffix(rel, ".md") + "-" + hex.EncodeToString(suffix[:]) + ".md"
-		name = filepath.Base(rel)
-		f, err = openAt(parent, name, notebookCreateFlags(), 0600)
-	}
-	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return Note{}, fmt.Errorf("note %s already exists: %w", rel, err)
+	} else {
+		f, err := openAt(parent, name, notebookCreateFlags(), 0600)
+		if err != nil {
+			if errors.Is(err, os.ErrExist) {
+				return Note{}, fmt.Errorf("note %s already exists: %w", rel, err)
+			}
+			return Note{}, notePathError(rel, err)
 		}
-		return Note{}, notePathError(rel, err)
-	}
-	if err = writeNewNote(parent, name, f, content); err != nil {
-		return Note{}, notePathError(rel, err)
+		if err = writeNewNote(parent, name, f, content); err != nil {
+			return Note{}, notePathError(rel, err)
+		}
 	}
 	note, readErr := s.Read(context.WithoutCancel(ctx), rel)
 	if readErr != nil {

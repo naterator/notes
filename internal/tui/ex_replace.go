@@ -18,8 +18,14 @@ type replacementPart struct {
 }
 
 type preparedReplacement struct {
-	searchMatch
-	text string
+	vimPatternMatch // absolute byte/rune offsets into source, including captures
+	lineEnding      string
+	text            string // expanded only for ready edits or accepted replacements
+}
+
+type replacementMetrics struct {
+	literalBytes  int // literal bytes excluding line breaks
+	literalBreaks int // literal newlines, expanded to the current line ending
 }
 
 type exSubstitution struct {
@@ -27,20 +33,61 @@ type exSubstitution struct {
 }
 
 type substitutionConfirm struct {
-	source       string
-	replacements []preparedReplacement
-	accepted     []preparedReplacement
-	index        int
-	start, top   int
+	source        string
+	parts         []replacementPart
+	metrics       replacementMetrics
+	replacements  []preparedReplacement
+	accepted      []preparedReplacement
+	acceptedBytes int
+	limitHit      bool
+	index         int
+	start, top    int
+}
+
+func measureReplacementParts(parts []replacementPart) replacementMetrics {
+	var metrics replacementMetrics
+	for _, part := range parts {
+		if part.group >= 0 {
+			continue
+		}
+		breaks := strings.Count(part.literal, "\n")
+		metrics.literalBytes += len(part.literal) - breaks
+		metrics.literalBreaks += breaks
+	}
+	return metrics
+}
+
+// expansionBytes reports the UTF-8 byte length expandReplacement would produce
+// for match without allocating the expanded string.
+func (m replacementMetrics) expansionBytes(parts []replacementPart, source string, match vimPatternMatch, newline string) int {
+	total := m.literalBytes + m.literalBreaks*len(newline)
+	for _, part := range parts {
+		switch {
+		case part.group < 0:
+		case part.group == 0:
+			total += match.ByteEnd - match.ByteStart
+		case part.group <= len(match.Captures):
+			capture := match.Captures[part.group-1]
+			if capture.Found {
+				total += capture.ByteEnd - capture.ByteStart
+			}
+		}
+	}
+	return total
 }
 
 // prepareSubstitution validates the entire command and captures replacement
-// text against the same source before any edit or confirmation takes place.
-func (m *Model) prepareSubstitution(first, last int, sub exSubstitution, flags string) (string, []preparedReplacement, error) {
+// matches against the same source before any edit or confirmation takes place.
+// Each logical line is matched on its own content, so atoms and classes cannot
+// consume line breaks and every reported offset remains in original-buffer
+// coordinates. Non-confirming replacements are rejected as soon as their
+// aggregate UTF-8 size cannot fit the editor limit, before any replacement text
+// is expanded; confirmation expands only the current prompt and accepted edits.
+func (m *Model) prepareSubstitution(first, last int, sub exSubstitution, flags string) (string, []replacementPart, []preparedReplacement, error) {
 	e := m.Editor
 	parts, err := parseReplacement(sub.replacement)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 	caseMode := m.Config.TUI.SearchCase
 	for _, flag := range flags {
@@ -50,40 +97,83 @@ func (m *Model) prepareSubstitution(first, last int, sub exSubstitution, flags s
 			caseMode = "match"
 		}
 	}
-	start := e.lineStartAt(first)
-	end := e.lineEnd(e.lineStartAt(last))
-	source := e.Value()
-	byteStart := len(string(e.Text[:start]))
-	matches, err := findVimPatternMatchesWithCaptures(source[byteStart:], sub.pattern, caseMode, false)
+	pattern, err := compileVimPattern(sub.pattern, caseMode, false)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
+	metrics := measureReplacementParts(parts)
+	source := e.Value()
 	globally := strings.ContainsRune(flags, 'g')
+	confirming := strings.ContainsRune(flags, 'c')
+	projectedSize := len(source)
 	var replacements []preparedReplacement
-	lineStart, lineEnd := start, e.lineEnd(start)
-	lastReplacedLine := -1
-	for _, match := range matches {
-		position := start + match.Start
-		if position > end {
-			break
+	if first <= last {
+		lineStart := e.lineStartAt(first)
+		lineByteStart := len(string(e.Text[:lineStart]))
+		for line := first; line <= last; line++ {
+			lineEnd := e.lineEnd(lineStart)
+			content := string(e.Text[lineStart:lineEnd])
+			breakLen := e.lineBreakLenAt(lineEnd)
+			lineEnding := e.newline
+			if breakLen > 0 {
+				lineEnding = string(e.Text[lineEnd : lineEnd+breakLen])
+			}
+			for _, match := range pattern.findMatchesInLine(content, true) {
+				absolute := searchMatch{
+					Start:     lineStart + match.Start,
+					End:       lineStart + match.End,
+					ByteStart: lineByteStart + match.ByteStart,
+					ByteEnd:   lineByteStart + match.ByteEnd,
+				}
+				match.searchMatch = absolute
+				for i := range match.Captures {
+					capture := &match.Captures[i]
+					if capture.Found {
+						capture.Start += lineStart
+						capture.End += lineStart
+						capture.ByteStart += lineByteStart
+						capture.ByteEnd += lineByteStart
+					}
+				}
+				if !confirming {
+					projectedSize += metrics.expansionBytes(parts, source, match, lineEnding) - (absolute.ByteEnd - absolute.ByteStart)
+					// Even deleting every remaining source byte after this match
+					// could not bring the aggregate back under the limit.
+					if projectedSize-(len(source)-absolute.ByteEnd) > maxEditable {
+						return "", nil, nil, fmt.Errorf("%s", noteLimitMessage)
+					}
+				}
+				replacements = append(replacements, preparedReplacement{vimPatternMatch: match, lineEnding: lineEnding})
+				if !globally {
+					break
+				}
+			}
+			if line == last {
+				break
+			}
+			next := lineEnd + breakLen
+			// A trailing break terminates the last logical line rather than
+			// starting another one, matching Editor.lastLine.
+			if next >= len(e.Text) {
+				break
+			}
+			lineByteStart += len(content) + breakLen
+			lineStart = next
 		}
-		for position > lineEnd {
-			lineStart = e.stepForward(lineEnd)
-			lineEnd = e.lineEnd(lineStart)
-		}
-		if !globally && lineStart == lastReplacedLine {
-			continue
-		}
-		lastReplacedLine = lineStart
-		lineEnding := e.newline
-		if n := e.lineBreakLenAt(lineEnd); n > 0 {
-			lineEnding = string(e.Text[lineEnd : lineEnd+n])
-		}
-		absolute := searchMatch{Start: position, End: start + match.End, ByteStart: byteStart + match.ByteStart, ByteEnd: byteStart + match.ByteEnd}
-		text := expandReplacement(parts, source[byteStart:], match, lineEnding)
-		replacements = append(replacements, preparedReplacement{absolute, text})
 	}
-	return source, replacements, nil
+	if !confirming {
+		// The lower-bound check above exits early for expanding replacements;
+		// this exact aggregate check rejects an over-limit result before any
+		// replacement text is expanded or command state changes.
+		if projectedSize > maxEditable {
+			return "", nil, nil, fmt.Errorf("%s", noteLimitMessage)
+		}
+		for i := range replacements {
+			replacements[i].text = expandReplacement(parts, source, replacements[i].vimPatternMatch, replacements[i].lineEnding)
+			replacements[i].Captures = nil
+		}
+	}
+	return source, parts, replacements, nil
 }
 
 func expandReplacement(parts []replacementPart, source string, match vimPatternMatch, newline string) string {
@@ -114,7 +204,10 @@ func (m *Model) startSubstitution(first, last int, sub exSubstitution, flags str
 		}
 		sub.pattern = m.NoteSearch
 	}
-	source, replaces, err := m.prepareSubstitution(first, last, sub, flags)
+	// A staged Visual Block insert is committed before the substitution takes
+	// its source snapshot, so offsets and undo snapshots use the complete edit.
+	m.commitVisualBlockInput()
+	source, parts, replaces, err := m.prepareSubstitution(first, last, sub, flags)
 	if err != nil {
 		return err
 	}
@@ -132,11 +225,18 @@ func (m *Model) startSubstitution(first, last int, sub exSubstitution, flags str
 	m.focus("editor")
 	m.Editor.Escape()
 	if !strings.ContainsRune(flags, 'c') {
-		m.applyReplacements(source, replaces)
+		if !m.applyReplacements(source, replaces) {
+			m.Message = noteLimitMessage
+			return nil
+		}
 		m.Message = substitutionMessage(len(replaces))
 		return nil
 	}
-	m.substitution = &substitutionConfirm{source: source, replacements: replaces, start: m.Editor.Pos, top: m.Editor.Area.ScrollYOffset()}
+	m.substitution = &substitutionConfirm{
+		source: source, parts: parts, metrics: measureReplacementParts(parts),
+		replacements: replaces, acceptedBytes: len(source),
+		start: m.Editor.Pos, top: m.Editor.Area.ScrollYOffset(),
+	}
 	m.setOverlay("substitute")
 	m.previewSubstitution()
 	return nil
@@ -148,6 +248,35 @@ func (m *Model) previewSubstitution() {
 	m.Editor.render()
 }
 
+func (conf *substitutionConfirm) replacementDelta(edit preparedReplacement) int {
+	return conf.metrics.expansionBytes(conf.parts, conf.source, edit.vimPatternMatch, edit.lineEnding) - (edit.ByteEnd - edit.ByteStart)
+}
+
+func (m *Model) finishSubstitution(conf *substitutionConfirm) {
+	m.substitution = nil
+	m.closeOverlay()
+	m.Editor.restoreSearchPosition(conf.start, conf.top)
+	accepted := conf.accepted
+	if len(accepted) > 0 {
+		expanded := make([]preparedReplacement, len(accepted))
+		for i, edit := range accepted {
+			edit.text = expandReplacement(conf.parts, conf.source, edit.vimPatternMatch, edit.lineEnding)
+			expanded[i] = edit
+		}
+		if m.applyReplacements(conf.source, expanded) {
+			accepted = expanded
+		} else {
+			conf.limitHit = true
+			accepted = nil
+		}
+	}
+	if conf.limitHit {
+		m.Message = noteLimitMessage
+	} else {
+		m.Message = substitutionMessage(len(accepted))
+	}
+}
+
 func (m *Model) substitutionKey(key string) tea.Cmd {
 	conf := m.substitution
 	if conf == nil {
@@ -156,24 +285,43 @@ func (m *Model) substitutionKey(key string) tea.Cmd {
 	}
 	switch key {
 	case "y", "l":
-		conf.accepted = append(conf.accepted, conf.replacements[conf.index])
-		conf.index++
+		edit := conf.replacements[conf.index]
+		delta := conf.replacementDelta(edit)
+		if conf.acceptedBytes+delta > maxEditable {
+			// The chosen aggregate is one compound edit. Rejecting it discards
+			// every previously staged acceptance too; voluntary y+n, n+y, y+q
+			// and l subsets remain available when their aggregate fits.
+			conf.limitHit = true
+			conf.accepted = nil
+			conf.index = len(conf.replacements)
+		} else {
+			conf.accepted = append(conf.accepted, edit)
+			conf.acceptedBytes += delta
+			conf.index++
+		}
 	case "n":
 		conf.index++
 	case "a":
-		conf.accepted = append(conf.accepted, conf.replacements[conf.index:]...)
-		conf.index = len(conf.replacements)
+		total := conf.acceptedBytes
+		for _, edit := range conf.replacements[conf.index:] {
+			total += conf.replacementDelta(edit)
+		}
+		if total > maxEditable {
+			conf.limitHit = true
+			conf.accepted = nil
+			conf.index = len(conf.replacements)
+		} else {
+			conf.accepted = append(conf.accepted, conf.replacements[conf.index:]...)
+			conf.acceptedBytes = total
+			conf.index = len(conf.replacements)
+		}
 	case "esc", "ctrl+c", "q":
 		conf.index = len(conf.replacements)
 	default:
 		return nil
 	}
 	if key == "l" || conf.index == len(conf.replacements) {
-		m.substitution = nil
-		m.closeOverlay()
-		m.Editor.restoreSearchPosition(conf.start, conf.top)
-		m.applyReplacements(conf.source, conf.accepted)
-		m.Message = substitutionMessage(len(conf.accepted))
+		m.finishSubstitution(conf)
 	} else {
 		m.previewSubstitution()
 	}
@@ -189,14 +337,103 @@ func substitutionMessage(count int) string {
 
 func (m *Model) substitutionPrompt() string {
 	if conf := m.substitution; conf != nil {
-		return fmt.Sprintf("replace with %s (y/n/a/q/l)?", termtext.Line(conf.replacements[conf.index].text))
+		edit := conf.replacements[conf.index]
+		text := expandReplacementPreview(conf.parts, conf.source, edit.vimPatternMatch, edit.lineEnding)
+		return fmt.Sprintf("replace with %s (y/n/a/q/l)?", termtext.Line(text))
 	}
 	return ""
 }
 
-func (m *Model) applyReplacements(source string, replacements []preparedReplacement) {
-	if len(replacements) == 0 {
+const substitutionPreviewLimit = 160
+
+type boundedReplacementPreview struct {
+	text      strings.Builder
+	limit     int
+	truncated bool
+}
+
+func (w *boundedReplacementPreview) writeString(text string) {
+	if text == "" || w.truncated {
 		return
+	}
+	remaining := w.limit - w.text.Len()
+	if remaining <= 0 {
+		w.truncated = true
+		return
+	}
+	if len(text) > remaining {
+		cut := remaining
+		for cut > 0 && cut < len(text) && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		w.text.WriteString(text[:cut])
+		w.truncated = true
+		return
+	}
+	w.text.WriteString(text)
+}
+
+func (w *boundedReplacementPreview) writeLiteral(literal, newline string) {
+	for len(literal) > 0 && !w.truncated {
+		if i := strings.IndexByte(literal, '\n'); i >= 0 {
+			if i > 0 {
+				w.writeString(literal[:i])
+			}
+			if w.truncated {
+				return
+			}
+			w.writeString(newline)
+			literal = literal[i+1:]
+			continue
+		}
+		w.writeString(literal)
+	}
+}
+
+// expandReplacementPreview expands only enough of a replacement for the
+// confirmation prompt. It bounds memory even when a match has a very large
+// capture referenced many times, so previewing never allocates an over-limit
+// expanded string.
+func expandReplacementPreview(parts []replacementPart, source string, match vimPatternMatch, newline string) string {
+	w := boundedReplacementPreview{limit: substitutionPreviewLimit}
+	for _, part := range parts {
+		if w.truncated {
+			break
+		}
+		switch {
+		case part.group < 0:
+			w.writeLiteral(part.literal, newline)
+		case part.group == 0:
+			w.writeString(source[match.ByteStart:match.ByteEnd])
+		case part.group <= len(match.Captures):
+			capture := match.Captures[part.group-1]
+			if capture.Found {
+				w.writeString(source[capture.ByteStart:capture.ByteEnd])
+			}
+		}
+	}
+	if w.truncated {
+		return w.text.String() + "…"
+	}
+	return w.text.String()
+}
+
+// replacementResultBytes reports the UTF-8 byte length of source after all
+// replacements, without allocating the result buffer.
+func replacementResultBytes(source string, replacements []preparedReplacement) int {
+	size := len(source)
+	for _, edit := range replacements {
+		size += len(edit.text) - (edit.ByteEnd - edit.ByteStart)
+	}
+	return size
+}
+
+func (m *Model) applyReplacements(source string, replacements []preparedReplacement) bool {
+	if len(replacements) == 0 {
+		return true
+	}
+	if replacementResultBytes(source, replacements) > maxEditable {
+		return false
 	}
 	e := m.Editor
 	var result strings.Builder
@@ -220,6 +457,7 @@ func (m *Model) applyReplacements(source string, replacements []preparedReplacem
 	}
 	e.Pos = e.firstNonblank(e.lineStart(lastPos))
 	e.render()
+	return true
 }
 
 func parseReplacement(text string) ([]replacementPart, error) {

@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"bytes"
 	"fmt"
 	"sort"
 	"strings"
@@ -159,7 +160,11 @@ func paletteRelativeTime(age time.Duration) string {
 }
 
 func paletteHeadingItems(note notebook.Note) []commandItem {
-	masked, _ := notebook.MaskFrontMatter(note.Content)
+	content := note.Content
+	if bytes.HasPrefix(content, []byte{0xef, 0xbb, 0xbf}) {
+		content = content[3:]
+	}
+	masked, _ := notebook.MaskFrontMatter(content)
 	lines := strings.Split(strings.ReplaceAll(string(masked), "\r\n", "\n"), "\n")
 	items := make([]commandItem, 0, 8)
 	inFence := false

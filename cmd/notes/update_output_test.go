@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -68,5 +69,29 @@ func TestUpdateJSONReportsCheckAndInstall(t *testing.T) {
 		if saved, err := os.ReadFile(target); err != nil || !bytes.Equal(saved, wantBytes) {
 			t.Fatalf("check=%t: binary = %q, error = %v", check, saved, err)
 		}
+	}
+}
+
+func TestUpdateJSONRateLimitReturnsDiagnosticsWithoutStdout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	var out, errOut bytes.Buffer
+	app := New(strings.NewReader(""), &out, &errOut)
+	app.updater = update.Client{HTTP: server.Client(), APIBase: server.URL}
+	err := app.Execute(context.Background(), []string{"update", "--check", "--json"})
+	if err == nil || ExitCode(err) != 1 || out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("429 check: err=%v exit=%d stdout=%q stderr=%q", err, ExitCode(err), out.String(), errOut.String())
+	}
+	message := err.Error()
+	for _, want := range []string{"release metadata", "429", "rate limit", "retry after 2s", "Retry-After: 2"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("429 diagnostic %q missing %q", message, want)
+		}
+	}
+	if !regexp.MustCompile(`after [0-9]+(\.[0-9]+)?(ns|µs|us|ms|s|m)`).MatchString(message) {
+		t.Fatalf("429 diagnostic %q lacks elapsed time", message)
 	}
 }

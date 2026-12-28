@@ -19,6 +19,7 @@ type cellRange struct {
 	start, end int
 	source     sourceRange
 	synthetic  bool
+	marker     bool // inline ⟦/⟧ selection marker cell
 }
 
 // A text piece is either source text, whose UTF-8 offsets follow the input,
@@ -28,6 +29,7 @@ type projectionPiece struct {
 	text      string
 	source    sourceRange
 	synthetic bool
+	marker    bool
 }
 
 type textProjection struct {
@@ -51,7 +53,7 @@ func projectText(pieces []projectionPiece) textProjection {
 				projected.width += columns
 				value.WriteString(shown)
 			}
-			projected.cells = append(projected.cells, cellRange{start, projected.width, piece.source, true})
+			projected.cells = append(projected.cells, cellRange{start, projected.width, piece.source, true, piece.marker})
 			continue
 		}
 		start := piece.source.start
@@ -60,7 +62,7 @@ func projectText(pieces []projectionPiece) textProjection {
 			end := sourcePosition{start.byteOffset + len(cluster), start.runeOffset + utf8.RuneCountInString(cluster)}
 			shown, columns := displayCluster(cluster, projected.width)
 			value.WriteString(shown)
-			projected.cells = append(projected.cells, cellRange{projected.width, projected.width + columns, sourceRange{start, end}, false})
+			projected.cells = append(projected.cells, cellRange{projected.width, projected.width + columns, sourceRange{start, end}, false, false})
 			projected.width += columns
 			start = end
 		}
@@ -92,6 +94,32 @@ func (p textProjection) sourceAt(column int) sourcePosition {
 	}
 	if len(p.cells) > 0 {
 		return p.cells[len(p.cells)-1].source.end
+	}
+	return p.source.end
+}
+
+// sourceAtWithoutMarkers maps a pointer column as if inline selection markers
+// were not inserted: marker cells are removed from the column count so text
+// dragged under a fixed pointer stays on the same source characters.
+func (p textProjection) sourceAtWithoutMarkers(column int) sourcePosition {
+	column = max(0, column)
+	width := 0
+	last := p.source.end
+	found := false
+	for _, span := range p.cells {
+		if span.marker {
+			continue
+		}
+		next := width + span.end - span.start
+		if column < next {
+			return span.source.start
+		}
+		width = next
+		last = span.source.end
+		found = true
+	}
+	if found {
+		return last
 	}
 	return p.source.end
 }

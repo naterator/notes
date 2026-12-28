@@ -228,20 +228,40 @@ func (g Client) runEnv(ctx context.Context, overrides map[string]string, _ bool,
 	for key, value := range overrides {
 		cmd.Env = append(cmd.Env, key+"="+value)
 	}
-	b, err := cmd.CombinedOutput()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	out := stdout.String()
 	if err != nil {
+		diagnostics := gitDiagnostics(out, stderr.String())
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if len(b) > 0 {
-				return string(b), fmt.Errorf("git %s: %w: %s", args[0], ctxErr, strings.TrimSpace(string(b)))
+			if diagnostics != "" {
+				return out, fmt.Errorf("git %s: %w: %s", args[0], ctxErr, diagnostics)
 			}
-			return "", fmt.Errorf("git %s: %w", args[0], ctxErr)
+			return out, fmt.Errorf("git %s: %w", args[0], ctxErr)
 		}
-		if len(b) > 0 {
-			return string(b), fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(b)))
+		if diagnostics != "" {
+			return out, fmt.Errorf("git %s: %w: %s", args[0], err, diagnostics)
 		}
-		return "", fmt.Errorf("git %s: %w", args[0], err)
+		return out, fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return string(b), nil
+	return out, nil
+}
+
+// gitDiagnostics keeps stderr available on failures without allowing Git
+// warnings or tracing on stderr to contaminate stdout parsed by callers.
+func gitDiagnostics(stdout, stderr string) string {
+	stdout = strings.TrimSpace(stdout)
+	stderr = strings.TrimSpace(stderr)
+	switch {
+	case stderr != "" && stdout != "":
+		return stderr + "\n" + stdout
+	case stderr != "":
+		return stderr
+	default:
+		return stdout
+	}
 }
 
 func noninteractiveEnv() []string {
@@ -1358,6 +1378,12 @@ func (g Client) Sync(ctx context.Context, message string, background bool) error
 		} else if len(pending) > 0 {
 			release()
 			return fmt.Errorf("note files changed during sync; local edits remain pending: %s", strings.Join(pending, ", "))
+		}
+		if fetchedRevision != expectedMergeHead {
+			if err = g.checkIncomingIgnoredCollisions(ctx, expectedMergeHead, fetchedRevision); err != nil {
+				release()
+				return err
+			}
 		}
 		if err := g.mergeRef(ctx, fetchedRevision); err != nil {
 			release()

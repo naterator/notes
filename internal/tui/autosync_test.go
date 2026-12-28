@@ -3,10 +3,12 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,76 @@ func runTestGit(t *testing.T, args ...string) {
 	t.Helper()
 	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func testGitOutput(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("git", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func peerClone(t *testing.T, remote string) string {
+	t.Helper()
+	other := filepath.Join(t.TempDir(), "other")
+	runTestGit(t, "clone", remote, other)
+	configureTestGitIdentity(t, other)
+	return other
+}
+
+func writeTestNote(t *testing.T, repo, rel, content string) {
+	t.Helper()
+	path := filepath.Join(repo, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitLocalNote(t *testing.T, repo, rel, content string) {
+	t.Helper()
+	writeTestNote(t, repo, rel, content)
+	runTestGit(t, "-C", repo, "add", "--", rel)
+	runTestGit(t, "-C", repo, "commit", "-m", "local machine")
+}
+
+func launchReceipt(t *testing.T, m *Model) []byte {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(m.Store.StateDir, "last-sync-*.receipt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("expected one launch receipt, found %v", paths)
+	}
+	data, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func appendTestExclude(t *testing.T, repo string, patterns ...string) {
+	t.Helper()
+	path := filepath.Join(repo, ".git", "info", "exclude")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join(patterns, "\n") + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -46,12 +118,8 @@ func launchFixture(t *testing.T) (m *Model, remote string) {
 
 func pushFromAnotherMachine(t *testing.T, remote string) {
 	t.Helper()
-	other := filepath.Join(t.TempDir(), "other")
-	runTestGit(t, "clone", remote, other)
-	configureTestGitIdentity(t, other)
-	if err := os.WriteFile(filepath.Join(other, "another.md"), []byte("# Another machine\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	other := peerClone(t, remote)
+	writeTestNote(t, other, "another.md", "# Another machine\n")
 	runTestGit(t, "-C", other, "add", "another.md")
 	runTestGit(t, "-C", other, "commit", "-m", "another machine")
 	runTestGit(t, "-C", other, "push", "origin", "HEAD")
@@ -77,21 +145,154 @@ func TestLaunchSyncStartsOnFirstTick(t *testing.T) {
 }
 
 func TestLaunchSyncPullsDespiteRecentReceipt(t *testing.T) {
-	m, remote := launchFixture(t)
-	pushFromAnotherMachine(t, remote)
+	for _, divergent := range []bool{false, true} {
+		name := "fast-forward"
+		if divergent {
+			name = "divergent"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, remote := launchFixture(t)
+			if divergent {
+				commitLocalNote(t, m.Store.Repo, "local.md", "# Local machine\n")
+			}
+			pushFromAnotherMachine(t, remote)
 
-	result := m.startSync(false)().(syncMsg)
-	if result.err != nil || result.skipped {
-		t.Fatalf("launch sync did not contact the remote: skipped=%t err=%v", result.skipped, result.err)
-	}
-	m.Update(result)
-	if len(m.Notes) != 2 || m.launchSyncRunning {
-		t.Fatalf("launch sync did not load the pulled note: notes=%d running=%t", len(m.Notes), m.launchSyncRunning)
-	}
+			result := m.startSync(false)().(syncMsg)
+			if result.err != nil || result.skipped {
+				t.Fatalf("launch sync did not contact the remote: skipped=%t err=%v", result.skipped, result.err)
+			}
+			m.Update(result)
+			wantNotes := 2
+			if divergent {
+				wantNotes = 3
+			}
+			if len(m.Notes) != wantNotes || m.launchSyncRunning {
+				t.Fatalf("launch sync did not load the pulled note: notes=%d want=%d running=%t", len(m.Notes), wantNotes, m.launchSyncRunning)
+			}
+			if divergent {
+				if got := testGitOutput(t, "--git-dir", remote, "show", "main:local.md"); got != "# Local machine" {
+					t.Fatalf("launch sync did not push the local note: %q", got)
+				}
+				if parents := strings.Fields(testGitOutput(t, "-C", m.Store.Repo, "rev-list", "--parents", "-n", "1", "HEAD")); len(parents) != 3 {
+					t.Fatalf("expected a divergent merge commit, got %v", parents)
+				}
+			}
 
-	// Only the first automatic check bypasses the receipt.
-	if result := m.startSync(false)().(syncMsg); !result.skipped {
-		t.Fatalf("a later automatic check ignored the receipt: err=%v", result.err)
+			// Only the first automatic check bypasses the receipt.
+			if result := m.startSync(false)().(syncMsg); !result.skipped {
+				t.Fatalf("a later automatic check ignored the receipt: err=%v", result.err)
+			}
+		})
+	}
+}
+
+func TestLaunchSyncProtectsIgnoredPaths(t *testing.T) {
+	for _, divergent := range []bool{false, true} {
+		name := "fast-forward"
+		if divergent {
+			name = "divergent"
+		}
+		t.Run(name, func(t *testing.T) {
+			m, remote := launchFixture(t)
+			repo := m.Store.Repo
+			appendTestExclude(t, repo, "local.md", "private/")
+			writeTestNote(t, repo, "local.md", "# Private local\n")
+			writeTestNote(t, repo, "private/secret.md", "private folder secret\n")
+			if err := m.open("local.md"); err != nil {
+				t.Fatal(err)
+			}
+			if divergent {
+				commitLocalNote(t, repo, "local-work.md", "# Local work\n")
+			}
+			peer := peerClone(t, remote)
+			writeTestNote(t, peer, "local.md", "# Incoming local\n")
+			writeTestNote(t, peer, "private", "incoming file replacing ignored directory\n")
+			runTestGit(t, "-C", peer, "add", "-A")
+			runTestGit(t, "-C", peer, "commit", "-m", "peer incoming paths")
+			runTestGit(t, "-C", peer, "push", "origin", "HEAD")
+			peerHead := testGitOutput(t, "--git-dir", remote, "rev-parse", "main")
+			receiptBefore := launchReceipt(t, m)
+
+			result := m.startSync(false)().(syncMsg)
+			if result.err == nil || result.skipped {
+				t.Fatalf("launch sync accepted ignored path collisions: skipped=%t err=%v", result.skipped, result.err)
+			}
+			m.Update(result)
+			if !m.SyncFailed || m.SyncRunning || m.launchSyncRunning {
+				t.Fatalf("launch collision state: failed=%t running=%t launch=%t", m.SyncFailed, m.SyncRunning, m.launchSyncRunning)
+			}
+			for _, want := range []string{"local.md", "private", "ignored", "incoming"} {
+				if !strings.Contains(m.Message, want) {
+					t.Fatalf("launch sync message omitted %q: %q", want, m.Message)
+				}
+			}
+			if strings.Contains(m.Message, "Synced with origin") {
+				t.Fatalf("launch sync falsely reported success: %q", m.Message)
+			}
+			if got, err := os.ReadFile(filepath.Join(repo, "local.md")); err != nil || string(got) != "# Private local\n" {
+				t.Fatalf("launch sync overwrote ignored note on disk: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(repo, "private", "secret.md")); err != nil || string(got) != "private folder secret\n" {
+				t.Fatalf("launch sync overwrote ignored directory: %q, %v", got, err)
+			}
+			if got := m.Editor.Value(); got != "# Private local\n" {
+				t.Fatalf("launch sync replaced open ignored note in editor: %q", got)
+			}
+			if got := launchReceipt(t, m); !bytes.Equal(got, receiptBefore) {
+				t.Fatalf("failed launch sync changed receipt: %q -> %q", receiptBefore, got)
+			}
+			if got := testGitOutput(t, "--git-dir", remote, "rev-parse", "main"); got != peerHead {
+				t.Fatalf("failed launch sync changed remote main: %s -> %s", peerHead, got)
+			}
+
+			backup := t.TempDir()
+			if err := os.Rename(filepath.Join(repo, "local.md"), filepath.Join(backup, "local.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(filepath.Join(repo, "private"), filepath.Join(backup, "private")); err != nil {
+				t.Fatal(err)
+			}
+			retry := m.startSync(true)().(syncMsg)
+			if retry.err != nil || retry.skipped {
+				t.Fatalf("launch sync retry failed: skipped=%t err=%v", retry.skipped, retry.err)
+			}
+			m.Update(retry)
+			if m.SyncFailed || m.SyncRunning || !strings.Contains(m.Message, "Synced with origin") {
+				t.Fatalf("launch sync retry state: failed=%t running=%t message=%q", m.SyncFailed, m.SyncRunning, m.Message)
+			}
+			if got, err := os.ReadFile(filepath.Join(repo, "local.md")); err != nil || string(got) != "# Incoming local\n" {
+				t.Fatalf("launch sync retry did not pull incoming note: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(repo, "private")); err != nil || string(got) != "incoming file replacing ignored directory\n" {
+				t.Fatalf("launch sync retry did not pull incoming file: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(backup, "local.md")); err != nil || string(got) != "# Private local\n" {
+				t.Fatalf("moved local note changed: %q, %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(backup, "private", "secret.md")); err != nil || string(got) != "private folder secret\n" {
+				t.Fatalf("moved ignored folder changed: %q, %v", got, err)
+			}
+			if got := m.Editor.Value(); got != "# Incoming local\n" {
+				t.Fatalf("launch sync retry did not refresh open note: %q", got)
+			}
+			wantNotes := 2
+			if divergent {
+				wantNotes = 3
+				if got := testGitOutput(t, "--git-dir", remote, "show", "main:local-work.md"); got != "# Local work" {
+					t.Fatalf("launch sync retry did not publish local note: %q", got)
+				}
+			}
+			if len(m.Notes) != wantNotes {
+				t.Fatalf("launch sync retry notes = %d, want %d", len(m.Notes), wantNotes)
+			}
+			if got := launchReceipt(t, m); bytes.Equal(got, receiptBefore) {
+				t.Fatal("successful launch sync retry did not update the receipt")
+			}
+			localHead := testGitOutput(t, "-C", repo, "rev-parse", "HEAD")
+			if got := testGitOutput(t, "--git-dir", remote, "rev-parse", "main"); got != localHead {
+				t.Fatalf("launch sync retry did not publish HEAD: remote=%s local=%s", got, localHead)
+			}
+		})
 	}
 }
 

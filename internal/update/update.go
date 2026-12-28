@@ -11,10 +11,12 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,13 +85,172 @@ type CheckResult struct {
 }
 
 type httpStatusError struct {
-	URL        string
-	StatusCode int
-	Status     string
+	URL         string
+	StatusCode  int
+	Status      string
+	RateLimited bool
+	RetryHint   string
 }
 
 func (e *httpStatusError) Error() string {
-	return fmt.Sprintf("download %s: HTTP %s", e.URL, e.Status)
+	message := fmt.Sprintf("HTTP %s", e.Status)
+	if e.RateLimited {
+		message += "; rate limit exceeded"
+	}
+	if e.RetryHint != "" {
+		message += "; " + e.RetryHint
+	}
+	return message
+}
+
+type stageError struct {
+	Stage    string
+	Endpoint string
+	Phase    string
+	Elapsed  time.Duration
+	Err      error
+}
+
+func (e *stageError) Error() string {
+	result := "failed"
+	switch {
+	case errors.Is(e.Err, context.DeadlineExceeded):
+		result = "timed out"
+	case errors.Is(e.Err, context.Canceled):
+		result = "canceled"
+	}
+	message := fmt.Sprintf("%s: GET %s", e.Stage, e.Endpoint)
+	if e.Phase != "" {
+		message += " during " + e.Phase
+	}
+	message += fmt.Sprintf(" %s after %s", result, formatDuration(e.Elapsed, 0))
+	if detail := errorDetail(e.Err); detail != "" {
+		message += ": " + detail
+	}
+	return message
+}
+
+func (e *stageError) Unwrap() error { return e.Err }
+
+func diagnosticEndpoint(endpoint string) string {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		if cut := strings.IndexAny(endpoint, "?#"); cut >= 0 {
+			return endpoint[:cut]
+		}
+		return endpoint
+	}
+	parsed.RawQuery = ""
+	parsed.ForceQuery = false
+	parsed.Fragment = ""
+	parsed.RawFragment = ""
+	parsed.User = nil
+	return parsed.String()
+}
+
+func errorDetail(err error) string {
+	if err == nil {
+		return ""
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		return urlErr.Err.Error()
+	}
+	return err.Error()
+}
+
+func formatDuration(duration, round time.Duration) string {
+	if duration <= 0 {
+		return "0s"
+	}
+	if round <= 0 {
+		round = time.Millisecond
+		if duration < round {
+			round = time.Microsecond
+		}
+	}
+	rounded := duration.Round(round)
+	if rounded <= 0 {
+		rounded = round
+	}
+	return rounded.String()
+}
+
+func stageFailure(stage, endpoint, phase string, started time.Time, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &stageError{Stage: stage, Endpoint: diagnosticEndpoint(endpoint), Phase: phase, Elapsed: time.Since(started), Err: err}
+}
+
+func retryGuidance(statusCode int, header http.Header, now time.Time) (bool, string) {
+	retryAfterRaw := strings.TrimSpace(header.Get("Retry-After"))
+	retryAfter, retryAfterOK := parseRetryAfter(retryAfterRaw, now)
+	resetRaw := strings.TrimSpace(header.Get("X-RateLimit-Reset"))
+	resetAt, resetOK := parseRateLimitReset(resetRaw)
+	remaining := strings.TrimSpace(header.Get("X-RateLimit-Remaining"))
+	rateLimited := statusCode == http.StatusTooManyRequests ||
+		statusCode == http.StatusForbidden && (remaining == "0" || retryAfterOK)
+	retryHint := ""
+	if retryAfterOK {
+		retryHint = fmt.Sprintf("retry after %s (Retry-After: %s)", formatDuration(retryAfter, time.Second), retryAfterRaw)
+	}
+	if rateLimited {
+		if retryHint != "" {
+			return true, retryHint
+		}
+		if resetOK && resetAt.After(now) {
+			return true, fmt.Sprintf("retry after %s (X-RateLimit-Reset %s)", formatDuration(resetAt.Sub(now), time.Second), resetRaw)
+		}
+		if resetOK {
+			return true, "rate limit reset has passed; retry now"
+		}
+		return true, "retry later"
+	}
+	return false, retryHint
+}
+
+func parseRetryAfter(value string, now time.Time) (time.Duration, bool) {
+	if value == "" {
+		return 0, false
+	}
+	const maxSeconds = int64((1<<63 - 1) / int64(time.Second))
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		if seconds < 0 || seconds > maxSeconds {
+			return 0, false
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	if when, err := http.ParseTime(value); err == nil {
+		delay := when.Sub(now)
+		if delay < 0 {
+			delay = 0
+		}
+		return delay, true
+	}
+	return 0, false
+}
+
+func parseRateLimitReset(value string) (time.Time, bool) {
+	if value == "" {
+		return time.Time{}, false
+	}
+	seconds, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || seconds <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(seconds, 0), true
+}
+
+func newHTTPStatusError(endpoint string, response *http.Response, now time.Time) *httpStatusError {
+	rateLimited, hint := retryGuidance(response.StatusCode, response.Header, now)
+	return &httpStatusError{
+		URL:         diagnosticEndpoint(endpoint),
+		StatusCode:  response.StatusCode,
+		Status:      response.Status,
+		RateLimited: rateLimited,
+		RetryHint:   hint,
+	}
 }
 
 // ValidVersion reports whether version is a supported explicit release spelling.
@@ -128,40 +289,48 @@ func (c Client) defaults() Client {
 	return c
 }
 
-func (c Client) request(ctx context.Context, endpoint string) (io.ReadCloser, error) {
+func (c Client) request(ctx context.Context, stage, endpoint string, started time.Time) (io.ReadCloser, error) {
 	c = c.defaults()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return nil, err
+		return nil, stageFailure(stage, endpoint, "request", started, err)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "notes-updater")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, err
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = ctxErr
+		}
+		return nil, stageFailure(stage, endpoint, "response headers", started, err)
 	}
 	if res.StatusCode != http.StatusOK {
-		res.Body.Close()
-		return nil, &httpStatusError{URL: endpoint, StatusCode: res.StatusCode, Status: res.Status}
+		statusErr := newHTTPStatusError(endpoint, res, time.Now())
+		_ = res.Body.Close()
+		return nil, stageFailure(stage, endpoint, "", started, statusErr)
 	}
 	return res.Body, nil
 }
 
-func (c Client) get(ctx context.Context, endpoint string, limit int64) ([]byte, error) {
+func (c Client) get(ctx context.Context, stage, endpoint string, limit int64) ([]byte, error) {
+	started := time.Now()
 	metadataContext, cancel := context.WithTimeout(ctx, defaultMetadataTimeout)
 	defer cancel()
-	body, err := c.request(metadataContext, endpoint)
+	body, err := c.request(metadataContext, stage, endpoint, started)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
 	value, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if ctxErr := metadataContext.Err(); ctxErr != nil {
+		return nil, stageFailure(stage, endpoint, "response body", started, ctxErr)
+	}
 	if err != nil {
-		return nil, err
+		return nil, stageFailure(stage, endpoint, "response body", started, err)
 	}
 	if int64(len(value)) > limit {
-		return nil, fmt.Errorf("response body exceeds %d bytes", limit)
+		return nil, stageFailure(stage, endpoint, "response body", started, fmt.Errorf("response body exceeds %d bytes", limit))
 	}
 	return value, nil
 }
@@ -176,7 +345,8 @@ func (c Client) Release(ctx context.Context, version string) (Release, error) {
 		endpoint = "tags/" + version
 	}
 	base := strings.TrimRight(c.APIBase, "/") + "/repos/" + githubReleaseRepository + "/releases/"
-	body, err := c.get(ctx, base+endpoint, maxMetadata)
+	metadataURL, started := base+endpoint, time.Now()
+	body, err := c.get(ctx, "release metadata", metadataURL, maxMetadata)
 	// GitHub treats v1.2.3 and 1.2.3 as different tag URLs. Accept either
 	// spelling while still checking that the returned semantic version matches.
 	if err != nil && version != "" {
@@ -186,7 +356,8 @@ func (c Client) Release(ctx context.Context, version string) (Release, error) {
 			if !strings.HasPrefix(version, "v") {
 				alternate = "v" + version
 			}
-			body, err = c.get(ctx, base+"tags/"+alternate, maxMetadata)
+			metadataURL, started = base+"tags/"+alternate, time.Now()
+			body, err = c.get(ctx, "release metadata", metadataURL, maxMetadata)
 		}
 	}
 	if err != nil {
@@ -194,7 +365,7 @@ func (c Client) Release(ctx context.Context, version string) (Release, error) {
 	}
 	var release Release
 	if err := json.Unmarshal(body, &release); err != nil {
-		return release, err
+		return release, stageFailure("release metadata", metadataURL, "response body", started, fmt.Errorf("decode release metadata: %w", err))
 	}
 	if release.Draft || version == "" && release.Prerelease {
 		return release, fmt.Errorf("release is draft or prerelease")
@@ -252,7 +423,7 @@ func digest(asset Asset) (string, error) {
 
 func (c Client) checksum(ctx context.Context, binary Asset, sidecar Asset) (string, error) {
 	if sidecar.URL != "" {
-		body, err := c.get(ctx, sidecar.URL, 64<<10)
+		body, err := c.get(ctx, "checksum asset", sidecar.URL, 64<<10)
 		if err != nil {
 			return "", fmt.Errorf("download checksum asset %q: %w", sidecar.Name, err)
 		}
@@ -309,11 +480,11 @@ func (c Client) Install(ctx context.Context, release Release) error {
 	defer os.RemoveAll(tempDir)
 	tempAsset := filepath.Join(tempDir, binary.Name)
 	actual, err := c.downloadAsset(ctx, binary.URL, tempAsset)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("download release asset %q: %w", binary.Name, ctxErr)
-	}
 	if err != nil {
 		return fmt.Errorf("download release asset %q: %w", binary.Name, err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("download release asset %q: %w", binary.Name, ctxErr)
 	}
 	if !strings.EqualFold(actual, expected) {
 		return fmt.Errorf("checksum mismatch for %s: got %s want %s", binary.Name, actual, expected)
@@ -355,16 +526,18 @@ func (c Client) Install(ctx context.Context, release Release) error {
 }
 
 func (c Client) downloadAsset(ctx context.Context, endpoint, path string) (string, error) {
+	const stage = "release asset download"
+	started := time.Now()
 	downloadContext, cancel := context.WithTimeout(ctx, defaultDownloadTimeout)
 	defer cancel()
-	body, err := c.request(downloadContext, endpoint)
+	body, err := c.request(downloadContext, stage, endpoint, started)
 	if err != nil {
 		return "", err
 	}
 	defer body.Close()
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", err
+		return "", stageFailure(stage, endpoint, "staging file", started, err)
 	}
 	defer file.Close()
 	hash := sha256.New()
@@ -372,18 +545,21 @@ func (c Client) downloadAsset(ctx context.Context, endpoint, path string) (strin
 	// A server can close the response as cancellation arrives, in which
 	// case Copy can see EOF instead of a context error.
 	if ctxErr := downloadContext.Err(); ctxErr != nil {
-		return "", ctxErr
+		return "", stageFailure(stage, endpoint, "response body", started, ctxErr)
 	}
 	if err != nil {
-		return "", err
+		return "", stageFailure(stage, endpoint, "response body", started, err)
 	}
 	if written > maxDownload {
-		return "", fmt.Errorf("release download too large")
+		return "", stageFailure(stage, endpoint, "response body", started, fmt.Errorf("release download too large"))
 	}
 	if err := file.Sync(); err != nil {
-		return "", err
+		return "", stageFailure(stage, endpoint, "staging file", started, err)
 	}
-	return hex.EncodeToString(hash.Sum(nil)), downloadContext.Err()
+	if ctxErr := downloadContext.Err(); ctxErr != nil {
+		return "", stageFailure(stage, endpoint, "response body", started, ctxErr)
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func parseSHA256File(content, assetName string) (string, error) {

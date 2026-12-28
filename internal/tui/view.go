@@ -245,6 +245,17 @@ func (m *Model) overlayView() string {
 		if m.DialogMessage != "" {
 			body += "\n\n" + termtext.Line(m.DialogMessage)
 		}
+	case duplicateOverlay:
+		title = "Duplicate note"
+		prompt := m.Prompt
+		prompt.Prompt = ""
+		prompt.Placeholder = ""
+		prompt.SetVirtualCursor(!m.realCursor || m.notebookWriteOwnsDialog())
+		m.styleInput(&prompt, m.panelBackground())
+		body = duplicateTitleLabel + inputView(&prompt, inner-lipgloss.Width(duplicateTitleLabel)) + "\n\nEnter create copy · Esc cancel"
+		if m.DialogMessage != "" {
+			body += "\n\n" + termtext.Line(m.DialogMessage)
+		}
 	case "note-batch":
 		title, body = m.treeBatchView(inner)
 	case "confirm-tags":
@@ -361,7 +372,7 @@ func (m *Model) View() tea.View {
 		} else {
 			content = m.searchView(content, m.editorFrame, styles.roles)
 		}
-		content = markSoftWrappedRows(content, m.Editor.Area, editorWidth, m.textStyle(p.Muted, canvas).Render(editorWrapMarker))
+		content = markSoftWrappedRowsExtra(content, m.Editor.Area, editorWidth, m.textStyle(p.Muted, canvas).Render(editorWrapMarker), m.Editor.layoutWrapContinuations(m.Editor.Area))
 	}
 	editorContent := m.paneTitle(title, editorWidth, m.Focus == "editor", canvas) + "\n\n" + content
 	editor := m.block(editorContent, l.editorWidth, l.bodyHeight, canvas)

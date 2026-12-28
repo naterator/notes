@@ -36,7 +36,7 @@ func Settings() []Setting {
 		{"editor", "External editor", "Editing", `JSON argv, e.g. ["vim", "-n"]; [] uses VISUAL, EDITOR, then the note TUI`, "array", "Next external-editor invocation", nil},
 		{"default_category", "Default category", "Notes and journal", "Relative category, e.g. misc or projects/work; no hidden or parent components", "string", "Next New note dialog", nil},
 		{"journal.timezone", "Journal timezone", "Notes and journal", "local or an IANA zone such as America/Chicago", "string", "Next journal action", nil},
-		{"git.auto_sync", "Automatic sync", "Git sync", "Enable periodic Git sync while Notes is running", "bool", "After closing settings; in-flight work finishes", []string{"true", "false"}},
+		{"git.auto_sync", "Automatic sync", "Git sync", "Enable periodic Git sync while Notes is running", "bool", "Can sync with Settings open. Turning it off lets current sync finish.", []string{"true", "false"}},
 		{"git.max_interval", "Maximum sync interval", "Git sync", "Positive duration, for example 5m", "duration", "Next automatic due check", nil},
 		{"git.timeout", "Git timeout", "Git sync", "Positive duration, for example 30s", "duration", "Next Git operation", nil},
 		{"repo", "Notes repository", "Advanced", "Path; relative paths resolve beside this config file. No notes are moved", "path", "Next launch; active repository stays open", nil},

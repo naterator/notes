@@ -137,17 +137,36 @@ func (m *Model) followNoteLink(target string) tea.Cmd {
 		return nil
 	}
 	parsed, err := url.Parse(target)
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.HasPrefix(parsed.Path, "/") || !strings.EqualFold(path.Ext(parsed.Path), ".md") {
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.Opaque != "" {
 		m.Message = missing
 		return nil
 	}
-	local := path.Join(path.Dir(m.activeID()), parsed.Path)
-	root := path.Clean(parsed.Path)
+	notePath := parsed.Path
+	rootAnchored := strings.HasPrefix(notePath, "/")
+	if rootAnchored {
+		notePath = strings.TrimPrefix(notePath, "/")
+		if notePath == "" || strings.HasPrefix(notePath, "/") {
+			m.Message = missing
+			return nil
+		}
+	}
+	if !strings.EqualFold(path.Ext(notePath), ".md") {
+		m.Message = missing
+		return nil
+	}
+	// Copied links carry a leading slash so they always name a notebook ID,
+	// never a same-named note beside whichever note they were pasted into.
+	candidates := []string{path.Clean(notePath)}
+	if !rootAnchored {
+		candidates = []string{path.Join(path.Dir(m.activeID()), notePath), candidates[0]}
+	}
 	return m.afterSave("open linked note", func() tea.Cmd {
-		for i, candidate := range []string{local, root} {
-			if candidate == ".." || strings.HasPrefix(candidate, "../") || i > 0 && candidate == local {
+		tried := map[string]bool{}
+		for _, candidate := range candidates {
+			if candidate == "" || candidate == "." || candidate == ".." || strings.HasPrefix(candidate, "../") || tried[candidate] {
 				continue
 			}
+			tried[candidate] = true
 			if err := m.open(candidate); err == nil {
 				m.focus("editor")
 				return nil

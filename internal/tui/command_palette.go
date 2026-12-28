@@ -498,9 +498,15 @@ func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
 		return m.openAfterSave(item.noteID)
 	}
 	if item.kind == paletteTagItem {
+		key := actualTagKey(item.tag)
 		m.SelectedTag = item.tag
-		m.SelectedTagKey = actualTagKey(item.tag)
+		m.SelectedTagKey = key
+		if m.Expanded == nil {
+			m.Expanded = make(map[string]bool)
+		}
+		m.Expanded[key] = true
 		m.rebuildRows()
+		m.highlightTreeRoot(key)
 		m.focus("tree")
 		return nil
 	}
@@ -738,7 +744,7 @@ func paletteItemDetail(item commandItem) string {
 		}
 	case paletteTagItem:
 		if item.tag != "" {
-			return fmt.Sprintf("Filter the tree to #%s · Enter filter", item.tag)
+			return fmt.Sprintf("Show #%s in the tree · Enter show", item.tag)
 		}
 	case paletteHeadingItem:
 		if item.noteID != "" {

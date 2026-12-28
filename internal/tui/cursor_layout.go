@@ -229,6 +229,17 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 		widget = inputRenderCopy(&prompt, inner-6).Cursor()
 		_, height := overlayFrameSize(m.overlayView())
 		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 8, 3)
+	case m.Overlay == duplicateOverlay && !m.notebookWriteOwnsDialog():
+		owner = cursorOwnerPalette
+		width := max(40, min(m.Width-4, 90))
+		inner := width - 4
+		prompt := m.Prompt
+		prompt.Prompt = ""
+		prompt.Placeholder = ""
+		prompt.SetVirtualCursor(false)
+		widget = inputRenderCopy(&prompt, inner-lipgloss.Width(duplicateTitleLabel)).Cursor()
+		_, height := overlayFrameSize(m.overlayView())
+		origin = centeredOverlayInputOrigin(m.Width, m.Height, width, height, 2+lipgloss.Width(duplicateTitleLabel), 3)
 	case m.Overlay == "note-batch" && m.treeBatch.editingPrompt():
 		owner = cursorOwnerPalette
 		prompt := m.Prompt

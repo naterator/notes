@@ -544,7 +544,10 @@ func matchSnippet(source, lower string, match int) string {
 	return snippet
 }
 
-func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, expanded map[string]bool) []treeRow {
+// buildRowsForSelection builds the sidebar from the current notes and query.
+// Every expanded section lists its own matching notes; the selected tag is
+// navigation state and must not filter other sections or their counts.
+func buildRowsForSelection(notes []notebook.Note, query string, expanded map[string]bool) []treeRow {
 	counts, untagged := notebook.TagTree(notes)
 	keys := make([]string, 0, len(counts))
 	for tag := range counts {
@@ -572,12 +575,6 @@ func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, exp
 	for _, candidate := range searchResults {
 		matchingNotes = append(matchingNotes, candidate.note)
 	}
-	candidates := make([]searchCandidate, 0, len(searchResults))
-	for _, candidate := range searchResults {
-		if noteInTagKey(candidate.note, selectedKey) {
-			candidates = append(candidates, candidate)
-		}
-	}
 	matchingTags, matchingUntagged := notebook.TagTree(matchingNotes)
 	matchCount := func(key string) int {
 		switch key {
@@ -604,7 +601,7 @@ func buildRowsForSelection(notes []notebook.Note, query, selectedKey string, exp
 		}
 		rows = append(rows, treeRow{Label: label, Tag: tag, Key: key, Root: true})
 		if expanded[key] {
-			for _, candidate := range candidates {
+			for _, candidate := range searchResults {
 				if noteInTagKey(candidate.note, key) {
 					rows = append(rows, treeRow{Label: "  " + candidate.note.Title, ID: candidate.note.ID, Tag: tag, Key: key, Snippet: candidate.snippet})
 				}
@@ -659,7 +656,7 @@ func (m *Model) applyRows(rows []treeRow) {
 func (m *Model) rebuildRows() {
 	m.SearchGeneration++
 	query, selected := m.Query.Value(), m.selectedTagKey()
-	rows := buildRowsForSelection(m.Notes, query, selected, m.Expanded)
+	rows := buildRowsForSelection(m.Notes, query, m.Expanded)
 	// Only roots derived from the current notebook can retain selections or
 	// expansions. Saved paths cannot keep a removed tag active.
 	roots := make(map[string]bool)
@@ -676,7 +673,6 @@ func (m *Model) rebuildRows() {
 	lostSelection := selected != "" && !roots[selected]
 	if lostSelection {
 		m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
-		rows = buildRowsForSelection(m.Notes, query, allGroupKey, m.Expanded)
 	}
 	m.applyRows(rows)
 	if lostSelection {
@@ -765,7 +761,8 @@ func (m *Model) replaceActive(n notebook.Note) error {
 // grew past the TUI limit, retain the last visible buffer and report an
 // explicit state instead of manufacturing a local edit.
 func (m *Model) reconcileActive(force ...bool) error {
-	if m.Active == nil || m.Editor == nil || m.Dirty || m.notebookWrite != nil || m.noteSearchInput != nil || m.substitution != nil {
+	if m.Active == nil || m.Editor == nil || m.Dirty || m.notebookWrite != nil || m.noteSearchInput != nil || m.substitution != nil ||
+		m.Editor.blockInput != nil {
 		return nil
 	}
 	forceRead := len(force) > 0 && force[0]
@@ -856,6 +853,7 @@ func (m *Model) setScanIssues(scanErr *notebook.ScanError) {
 	m.Message = scanSummary(len(m.ScanIssues))
 }
 func (m *Model) open(id string) error {
+	m.commitVisualBlockInput()
 	if m.Dirty {
 		return fmt.Errorf("save the active note before opening another")
 	}
@@ -937,6 +935,11 @@ func (m *Model) saveFailure(err error) {
 }
 
 func (m *Model) maybeAutosave(now time.Time) tea.Cmd {
+	// Visual Block insert stages its first row provisionally until Escape. Do
+	// not save a partial block or advance it mid-edit.
+	if m.Editor != nil && m.Editor.blockInput != nil {
+		return nil
+	}
 	if m.notebookWrite != nil {
 		return m.advanceNotebookWrite(now)
 	}
@@ -955,6 +958,9 @@ func (m *Model) maybeAutosave(now time.Time) tea.Cmd {
 // alone, so sync runs behind them once the editor has no unsaved changes: a
 // save owned by sync would otherwise hold that dialog's input.
 func (m *Model) dialogPausesSync() bool {
+	if m.Editor != nil && m.Editor.blockInput != nil {
+		return true
+	}
 	if m.Overlay == "" {
 		return false
 	}
@@ -1068,6 +1074,9 @@ func (m *Model) saveCopyAndQuit() error {
 	return nil
 }
 func (m *Model) focus(area string) {
+	if area != m.Focus {
+		m.commitVisualBlockInput()
+	}
 	if m.Focus == "tree" && area != "tree" {
 		m.treeSelection = treeSelection{}
 	}
@@ -1333,6 +1342,8 @@ func (m *Model) action(a string) tea.Cmd {
 			m.openNew()
 			return nil
 		})
+	case "duplicate":
+		return m.openDuplicateNote()
 	case "journal":
 		return m.openJournal()
 	case "tags":

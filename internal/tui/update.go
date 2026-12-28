@@ -27,6 +27,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// current widget state and must not rewrite prompts, widths, or cursor
 	// settings as a side effect of painting.
 	m.refreshStyles()
+	m.syncEditorLayout()
 	return model, tea.Batch(cmd, m.updatePaneTransition(msg), m.queueMarkdownCompile())
 }
 
@@ -165,7 +166,7 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.advanceNotebookWrite(time.Now())
 	case searchDueMsg:
 		if v.Generation == m.SearchGeneration {
-			rows := buildRowsForSelection(m.Notes, m.Query.Value(), m.selectedTagKey(), m.Expanded)
+			rows := buildRowsForSelection(m.Notes, m.Query.Value(), m.Expanded)
 			m.applyRows(rows)
 			m.SearchApplied = v.Generation
 		}
@@ -196,6 +197,14 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				prompt, cmd := m.Prompt.Update(v)
 				m.Prompt = prompt
 				return m, cmd
+			} else if m.Overlay == duplicateOverlay {
+				before := m.Prompt.Value()
+				prompt, cmd := m.Prompt.Update(v)
+				m.Prompt = prompt
+				if m.Prompt.Value() != before {
+					m.DialogMessage = ""
+				}
+				return m, cmd
 			} else if m.Overlay == "note-batch" && m.treeBatch.editingPrompt() {
 				prompt, cmd := m.Prompt.Update(v)
 				m.Prompt = prompt
@@ -204,10 +213,13 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
-			if m.Editor.Paste(v.Content) {
+			revision := m.Editor.Revision()
+			m.Editor.Paste(v.Content)
+			if m.Editor.Revision() != revision {
 				m.Dirty = true
 				m.LastEdit = time.Now()
 			}
+			m.showEditorNotice()
 		} else if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
 			before := m.Editor.snapshot()
 			if m.Editor.Paste(v.Content) {
@@ -237,7 +249,8 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) finishSync(v syncMsg) tea.Cmd {
 	exitAfterSync := m.ExitAfterSync
 	m.ExitAfterSync = false
-	changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration
+	stagedBlock := m.Editor != nil && m.Editor.blockInput != nil
+	changedDuringSync := m.Dirty || m.WriteGeneration != m.SyncGeneration || stagedBlock
 	if v.err == nil && !v.skipped {
 		for id, generation := range m.PendingWrites {
 			if generation <= m.SyncGeneration {
@@ -278,7 +291,7 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 			return tea.Quit
 		}
 	} else if v.noOrigin {
-		m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
+		m.SyncPending = m.Dirty || stagedBlock || len(m.PendingWrites) > 0
 		m.SyncFailed = false
 		m.SyncBlocked = false
 		m.NextDue = time.Now().Add(m.originRetryDelay())
@@ -290,7 +303,7 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 			return tea.Quit
 		}
 	} else {
-		m.SyncPending = m.Dirty || len(m.PendingWrites) > 0
+		m.SyncPending = m.Dirty || stagedBlock || len(m.PendingWrites) > 0
 		m.NextDue = time.Time{}
 		m.lastSyncSuccess = time.Now()
 		m.Message = "Synced with origin"
@@ -350,15 +363,24 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if vimLiteral {
 				text = vimLiteralText(k)
 			}
-			if m.Editor.Paste(text) {
+			revision := m.Editor.Revision()
+			m.Editor.Paste(text)
+			if m.Editor.Revision() != revision {
 				m.Dirty = true
 				m.LastEdit = time.Now()
 			}
+			m.showEditorNotice()
 		}
 		return m, nil
 	}
 	if cmd, handled := m.macroKey(k, key); handled {
 		return m, cmd
+	}
+	// Commit a staged Visual Block insert before a leader action (save, quit,
+	// save-and-quit, and so on) so the complete block is saved instead of a
+	// partial first row or silently dropped text.
+	if !m.Leader && key == "ctrl+g" && m.Focus == "editor" {
+		m.commitVisualBlockInput()
 	}
 	if key == "ctrl+g" || !m.Leader && m.leaderForKey(key) {
 		return m, m.startLeader(key)
@@ -494,10 +516,13 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if (key == "tab" || key == "shift+tab") && m.Focus == "editor" && m.Editor != nil &&
 		(m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE") {
 		if key == "tab" {
-			if m.Editor.Paste("\t") {
+			revision := m.Editor.Revision()
+			m.Editor.Paste("\t")
+			if m.Editor.Revision() != revision {
 				m.Dirty = true
 				m.LastEdit = time.Now()
 			}
+			m.showEditorNotice()
 		} else {
 			m.Message = "Esc, then Shift+Tab to move focus"
 		}
@@ -611,6 +636,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.Dirty = true
 			m.LastEdit = time.Now()
 		}
+		m.showEditorNotice()
 		return m, m.flushClipboardYank()
 	}
 	return m, nil
@@ -622,6 +648,27 @@ func (m *Model) escapeEditor() {
 	if m.Editor.Revision() != revision {
 		m.Dirty = true
 		m.LastEdit = time.Now()
+	}
+	m.showEditorNotice()
+}
+
+// commitVisualBlockInput commits a staged Visual Block insert through the
+// normal Escape path before an action can save, switch focus, snapshot text or
+// otherwise leave the block's provisional first row behind.
+func (m *Model) commitVisualBlockInput() {
+	if m.Editor != nil && m.Editor.blockInput != nil {
+		m.escapeEditor()
+	}
+}
+
+// showEditorNotice surfaces an editor limit or validation message raised while
+// handling input, such as a rejected oversized Visual Block insertion.
+func (m *Model) showEditorNotice() {
+	if m.Editor == nil {
+		return
+	}
+	if notice := m.Editor.takeNotice(); notice != "" {
+		m.Message = termtext.Line(notice)
 	}
 }
 
@@ -783,7 +830,7 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.closeOverlay()
 		return m, nil
 	}
-	if key == "?" && m.Overlay != "help" && m.Overlay != "new" && m.Overlay != "tags" && m.Overlay != "find" && m.Overlay != "command" {
+	if key == "?" && m.Overlay != "help" && m.Overlay != "new" && m.Overlay != "tags" && m.Overlay != duplicateOverlay && m.Overlay != "find" && m.Overlay != "command" {
 		return m, m.action("help")
 	}
 	switch m.Overlay {
@@ -880,6 +927,17 @@ func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		field, cmd := m.Fields[m.Field].Update(k)
 		m.Fields[m.Field] = field
 		return m, cmd
+	case duplicateOverlay:
+		if key == "enter" {
+			return m, m.duplicateNote(m.Prompt.Value())
+		}
+		before := m.Prompt.Value()
+		prompt, cmd := m.Prompt.Update(k)
+		m.Prompt = prompt
+		if m.Prompt.Value() != before {
+			m.DialogMessage = ""
+		}
+		return m, cmd
 	case "tags", "confirm-tags":
 		if m.Overlay == "confirm-tags" {
 			if key == "enter" {
@@ -973,15 +1031,23 @@ func editorAfterTagEdit(previous *Editor, content string, width, height int) *Ed
 	next.SelectionStart = next.clampPos(remapEditorPosition(previous.Text, next.Text, previous.SelectionStart))
 	next.Selecting = previous.Selecting
 	next.Register, next.RegisterLine, next.CutBuffer = previous.Register, previous.RegisterLine, previous.CutBuffer
-	next.Undo = append(next.Undo, previous.Undo...)
-	if (previous.Mode == "INSERT" || previous.Mode == "ENTRY") && previous.insertBase.Text != previous.Value() {
-		next.Undo = append(next.Undo, previous.insertBase)
+	next.registers = previous.registers
+	next.registers.selected, next.registers.selecting, next.registers.copy = 0, false, nil
+	// Rebuild through the bounded helper so the retained snapshots, the byte
+	// counter and the entry limit stay in agreement after the editor rebuild.
+	for _, snapshot := range previous.Undo {
+		next.appendUndo(snapshot)
 	}
-	next.Undo = append(next.Undo, previous.snapshot())
-	if len(next.Undo) > 200 {
-		next.Undo = next.Undo[len(next.Undo)-200:]
+	if previous.Mode == "INSERT" || previous.Mode == "ENTRY" || previous.Mode == "REPLACE" {
+		if previous.insertBase.Text != previous.Value() {
+			next.appendUndo(previous.insertBase)
+		}
 	}
-	if next.Mode == "INSERT" || next.Mode == "ENTRY" {
+	// The tag edit itself is one undo step back to the pre-dialog buffer.
+	next.appendUndo(previous.snapshot())
+	if next.Mode == "INSERT" || next.Mode == "ENTRY" || next.Mode == "REPLACE" {
+		// Start a fresh typing group on the tagged text. Esc without typing
+		// adds no undo entry, and later typing undoes separately from the tag.
 		next.insertBase = next.snapshot()
 		next.insertStart = next.insertBase
 	}

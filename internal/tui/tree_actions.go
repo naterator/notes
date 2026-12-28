@@ -136,7 +136,10 @@ func (m *Model) treeFold(key string) {
 
 func noteMarkdownLink(note notebook.Note) string {
 	title := strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`).Replace(termtext.Line(note.Title))
-	path := strings.NewReplacer("(", "%28", ")", "%29").Replace((&url.URL{Path: note.ID}).EscapedPath())
+	// Anchor copied links at the notebook root so pasting one into another
+	// folder cannot select a same-named note next to the pasted link. Plain
+	// relative Markdown links keep their current-directory-first behavior.
+	path := strings.NewReplacer("(", "%28", ")", "%29").Replace((&url.URL{Path: "/" + note.ID}).EscapedPath())
 	return "[" + title + "](" + path + ")"
 }
 

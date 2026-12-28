@@ -13,14 +13,13 @@ import (
 
 	"github.com/naterator/notes/internal/newline"
 	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/text"
 )
 
 // journalSection finds top-level Markdown headings. Offsets point to the
 // original bytes, so an append leaves unrelated Markdown intact.
 func journalSection(b []byte, wanted string) (int, int, bool) {
 	start, end := -1, len(b)
-	root := markdown.Parser().Parse(text.NewReader(b))
+	root := parseNotebookMarkdown(b)
 	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
 		if !enter {
 			return ast.WalkContinue, nil
@@ -174,15 +173,19 @@ func (s *Store) AddJournal(ctx context.Context, date, tz, section, body string, 
 			out := append([]byte{}, b...)
 			if len(out) > 0 {
 				trailingBreaks := 0
-				for i := len(out) - 1; i >= 0 && out[i] == '\n'; i-- {
+				for i := len(out) - 1; i >= 0; {
+					if out[i] != '\n' {
+						break
+					}
 					trailingBreaks++
+					i--
+					if i >= 0 && out[i] == '\r' {
+						i--
+					}
 				}
-				switch trailingBreaks {
-				case 0:
+				for trailingBreaks < 2 {
 					out = append(out, []byte(newline)...)
-					fallthrough
-				case 1:
-					out = append(out, []byte(newline)...)
+					trailingBreaks++
 				}
 			}
 			out = append(out, []byte(heading+newline+newline+entry.String())...)

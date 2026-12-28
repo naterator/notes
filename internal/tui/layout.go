@@ -129,10 +129,16 @@ func (m *Model) sizeEditor() {
 	m.searchHeight = m.searchBarHeight()
 	if m.Editor != nil {
 		width, height := m.layout().editorSize()
+		compact := m.editorLayoutCompact()
+		layoutChanged := m.Editor.layoutCompact != compact
+		if layoutChanged {
+			m.Editor.layoutCompact = compact
+		}
 		// Width-only pane frames arrive frequently during a transition. Avoid
-		// rebuilding the editor's render buffer when neither dimension changed;
-		// this preserves the cursor/viewport and keeps a resize animation cheap.
-		if m.Editor.Area.Width() != width || m.Editor.Area.Height() != height {
+		// rebuilding the editor's render buffer when neither dimension nor its
+		// layout mode changed; this preserves the cursor/viewport and keeps a
+		// resize animation cheap.
+		if layoutChanged || m.Editor.Area.Width() != width || m.Editor.Area.Height() != height {
 			m.Editor.SetSize(width, height)
 		}
 	}

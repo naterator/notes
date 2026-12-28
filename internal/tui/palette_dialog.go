@@ -71,6 +71,13 @@ func (m *Model) dialogPaletteCommands(overlay string) []commandItem {
 		)
 		items = append(items, dialogInputPaletteCommands()...)
 
+	case "duplicate":
+		items = append(items,
+			dialogPaletteItem("Create the duplicate", "enter", "Enter", paletteEntry),
+			dialogPaletteItem("Cancel duplicate", "esc", "Esc / Ctrl+C", paletteDialog),
+		)
+		items = append(items, dialogInputPaletteCommands()...)
+
 	case "confirm-tags":
 		items = append(items,
 			dialogPaletteItem("Confirm tag removals", "enter", "Enter", paletteDialog),

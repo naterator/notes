@@ -29,6 +29,13 @@ func TagSpans(source []byte) []TagSpan {
 	return tagSpansIn(source, parseNotebookMarkdown(source))
 }
 
+// TagSpansInDocument returns tags from a Goldmark document already parsed from
+// source. Callers such as a Markdown renderer can share the store's tag rules
+// without parsing the note a second time.
+func TagSpansInDocument(source []byte, doc ast.Node) []TagSpan {
+	return tagSpansIn(source, doc)
+}
+
 // TagSpansInText returns tags found in the half-open source byte range
 // [start, end). The returned offsets always refer to source, not to a sliced
 // copy. Callers that already walked Markdown text nodes can use this helper to
@@ -40,34 +47,86 @@ func TagSpansInText(source []byte, start, end int) []TagSpan {
 func tagSpansIn(source []byte, root ast.Node) []TagSpan {
 	out := []TagSpan{}
 	contentStart := markdownContentStart(source)
-	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
-		if !enter {
-			return ast.WalkContinue, nil
+	runStart, runEnd := -1, -1
+	var runNode ast.Node
+	flush := func() {
+		if runStart < 0 {
+			return
 		}
-		switch node.(type) {
-		case *ast.CodeSpan, *ast.CodeBlock, *ast.FencedCodeBlock, *ast.AutoLink, *ast.Image, *ast.RawHTML, *ast.HTMLBlock:
-			return ast.WalkSkipChildren, nil
-		}
-		n, ok := node.(*ast.Text)
-		if !ok {
-			return ast.WalkContinue, nil
-		}
-		start, end := n.Segment.Start, n.Segment.Stop
-		if start < 0 || end > len(source) || start >= end {
-			return ast.WalkContinue, nil
-		}
-		for _, span := range tagSpansInRange(source, start, end) {
+		allowStart, allowEnd := emphasisBoundaries(source, runNode, runStart, runEnd)
+		for _, span := range tagSpansInRangeFlags(source, runStart, runEnd, allowStart, allowEnd) {
 			if span.Start < contentStart {
 				continue
 			}
 			out = append(out, span)
 		}
+		runStart, runEnd = -1, -1
+		runNode = nil
+	}
+	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
+		if !enter {
+			if _, ok := node.(*ast.Text); !ok {
+				flush()
+			}
+			return ast.WalkContinue, nil
+		}
+		switch node.(type) {
+		case *ast.CodeSpan, *ast.CodeBlock, *ast.FencedCodeBlock, *ast.AutoLink, *ast.Image, *ast.RawHTML, *ast.HTMLBlock:
+			flush()
+			return ast.WalkSkipChildren, nil
+		}
+		n, ok := node.(*ast.Text)
+		if !ok {
+			flush()
+			return ast.WalkContinue, nil
+		}
+		start, end := n.Segment.Start, n.Segment.Stop
+		if start < 0 || end > len(source) || start >= end {
+			// An empty text node (such as a hard line break) ends a run.
+			flush()
+			return ast.WalkContinue, nil
+		}
+		// Goldmark splits Text nodes at underscores even when they are not
+		// emphasis delimiters. Keep contiguous text in one tag-token scan so
+		// tags like #home_office and #work/project_name stay intact, without
+		// crossing an emphasis, link, code, or other Markdown boundary.
+		if runStart >= 0 && runEnd == start {
+			runEnd = end
+		} else {
+			flush()
+			runStart, runEnd = start, end
+			runNode = node
+		}
 		return ast.WalkContinue, nil
 	})
+	flush()
 	return out
 }
 
+// emphasisBoundaries reports whether a tag run starts or ends directly against
+// real Markdown emphasis syntax. Literal abc_#tag and name*#tag remain text.
+func emphasisBoundaries(source []byte, node ast.Node, start, end int) (allowStart, allowEnd bool) {
+	for parent := node.Parent(); parent != nil; parent = parent.Parent() {
+		if _, ok := parent.(*ast.Emphasis); !ok {
+			continue
+		}
+		if pos := parent.Pos(); pos >= 0 && pos < start {
+			if prefix := source[pos:start]; len(prefix) > 0 && len(bytes.Trim(prefix, "*_")) == 0 {
+				allowStart = true
+			}
+		}
+		if end < len(source) && source[end] == '_' {
+			allowEnd = true
+		}
+	}
+	return allowStart, allowEnd
+}
+
 func tagSpansInRange(source []byte, start, end int) []TagSpan {
+	return tagSpansInRangeFlags(source, start, end, false, false)
+}
+
+func tagSpansInRangeFlags(source []byte, start, end int, allowEmphasisStart, allowEmphasisEnd bool) []TagSpan {
 	if start < 0 {
 		start = 0
 	}
@@ -80,7 +139,7 @@ func tagSpansInRange(source []byte, start, end int) []TagSpan {
 	out := make([]TagSpan, 0)
 	for _, m := range tagPattern.FindAllIndex(source[start:end], -1) {
 		a, z := start+m[0], start+m[1]
-		if a > 0 {
+		if a > 0 && a != bomLength(source) && !(allowEmphasisStart && a == start) {
 			prev, _ := utf8.DecodeLastRune(source[:a])
 			if !(unicode.IsSpace(prev) || unicode.Is(unicode.Ps, prev) || unicode.Is(unicode.Pi, prev) || strings.ContainsRune("([{'\"<,;:", prev)) {
 				continue
@@ -89,7 +148,11 @@ func tagSpansInRange(source []byte, start, end int) []TagSpan {
 		if z < len(source) {
 			next, _ := utf8.DecodeRune(source[z:])
 			if unicode.IsLetter(next) || unicode.IsNumber(next) || next == '_' || next == '-' {
-				continue
+				// The scanned text range can end just before a closing
+				// emphasis underscore, which is syntax rather than tag text.
+				if !(allowEmphasisEnd && z == end && next == '_') {
+					continue
+				}
 			}
 		}
 		out = append(out, TagSpan{Tag: strings.ToLower(string(source[a+1 : z])), Start: a, End: z})
@@ -115,12 +178,15 @@ func sortedTags(spans []TagSpan) []string {
 func firstHeading(b []byte) (string, int, bool) {
 	return firstHeadingIn(b, parseNotebookMarkdown(b))
 }
-func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
+
+// leadingTitleHeadingIn returns the recognized leading top-level H1 for b and
+// its already parsed document root. Title extraction, tag anchoring, and note
+// duplication share this single policy.
+func leadingTitleHeadingIn(b []byte, root ast.Node) *ast.Heading {
 	preamble := leadingContentStart(b)
-	var title string
-	var end int
+	var found *ast.Heading
 	_ = ast.Walk(root, func(node ast.Node, enter bool) (ast.WalkStatus, error) {
-		if !enter {
+		if !enter || found != nil {
 			return ast.WalkContinue, nil
 		}
 		heading, ok := node.(*ast.Heading)
@@ -128,18 +194,27 @@ func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
 			return ast.WalkContinue, nil
 		}
 		lineStart := bytes.LastIndexByte(b[:heading.Lines().At(0).Start], '\n') + 1
+		if bom := bomLength(b); lineStart < bom {
+			// A BOM shares the first line with the heading after it.
+			lineStart = bom
+		}
 		if lineStart < preamble || len(bytes.TrimSpace(b[preamble:lineStart])) != 0 {
 			return ast.WalkContinue, nil
 		}
-		candidate := strings.TrimSpace(string(heading.Text(b)))
-		if candidate == "" {
+		if strings.TrimSpace(string(heading.Text(b))) == "" {
 			return ast.WalkContinue, nil
 		}
-		title = candidate
-		end = headingEnd(b, heading)
+		found = heading
 		return ast.WalkStop, nil
 	})
-	return title, end, title != ""
+	return found
+}
+func firstHeadingIn(b []byte, root ast.Node) (string, int, bool) {
+	heading := leadingTitleHeadingIn(b, root)
+	if heading == nil {
+		return "", 0, false
+	}
+	return strings.TrimSpace(string(heading.Text(b))), headingEnd(b, heading), true
 }
 
 // readMetadata shares one Markdown parse between title and tag extraction.
@@ -202,7 +277,15 @@ func MaskFrontMatter(source []byte) ([]byte, int) {
 
 func parseNotebookMarkdown(source []byte) ast.Node {
 	body, _ := MaskFrontMatter(source)
-	return markdown.Parser().Parse(text.NewReader(body))
+	reader := text.NewReader(body)
+	// A leading BOM is zero-width for CommonMark block structure. Masking its
+	// three bytes as spaces would add three columns of indentation and change
+	// the meaning of 1-3 spaces before a heading or list. Start the original
+	// source reader after the BOM so offsets stay absolute without rebasing.
+	if bomLength(source) == 3 && bytes.HasPrefix(body, []byte{0xef, 0xbb, 0xbf}) {
+		reader.Advance(3)
+	}
+	return markdown.Parser().Parse(reader)
 }
 
 func frontMatterEnd(b []byte, start int) (int, bool) {
@@ -210,13 +293,16 @@ func frontMatterEnd(b []byte, start int) (int, bool) {
 		return 0, false
 	}
 	opening := lineEnd(b, start)
-	if strings.TrimSpace(string(b[start:opening])) != "---" {
+	// YAML document markers begin in column one. Indented --- and ... lines
+	// can be scalar content (or Markdown inside a YAML block) and must not end
+	// the metadata mask. Trailing horizontal whitespace is still accepted.
+	if !bytes.Equal(bytes.TrimRight(b[start:opening], " \t\r\n"), []byte("---")) {
 		return 0, false
 	}
 	for pos := opening; pos < len(b); {
 		end := lineEnd(b, pos)
-		trim := strings.TrimSpace(string(b[pos:end]))
-		if trim == "---" || trim == "..." {
+		line := bytes.TrimRight(b[pos:end], " \t\r\n")
+		if bytes.Equal(line, []byte("---")) || bytes.Equal(line, []byte("...")) {
 			return end, true
 		}
 		pos = end
@@ -360,11 +446,11 @@ func AddTags(b []byte, tags []string) ([]byte, error) {
 	}
 	if anchor := leadingContentStart(b); anchor > 0 {
 		out := append([]byte{}, b[:anchor]...)
-		if len(out) > 0 && !bytes.HasSuffix(out, []byte(newline)) {
+		if len(out) > 0 && anchor != bomLength(b) && !bytes.HasSuffix(out, []byte("\n")) {
 			out = append(out, []byte(newline)...)
 		}
 		out = append(out, []byte(tagLine)...)
-		if anchor < len(b) && !bytes.HasPrefix(b[anchor:], []byte(newline)) && !bytes.HasPrefix(b[anchor:], []byte("\r\n")) {
+		if anchor < len(b) && !bytes.HasPrefix(b[anchor:], []byte("\n")) && !bytes.HasPrefix(b[anchor:], []byte("\r\n")) {
 			out = append(out, []byte(newline)...)
 		}
 		out = append(out, b[anchor:]...)

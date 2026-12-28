@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ type treeBatchState struct {
 	recovery    string
 	preview     []string
 	requests    []notebook.MoveRequest
+	tagEdits    []treeTagEdit
 	offset      int
 	cancel      context.CancelFunc
 	confirmed   bool
@@ -122,7 +124,7 @@ func (m *Model) treeBatchKey(k tea.KeyPressMsg) tea.Cmd {
 	}
 	if state.finished && key == "r" && len(state.ids) > 0 && state.operation != "Restore" {
 		state.finished, state.confirmed = false, false
-		state.preview, state.requests, state.offset = nil, nil, 0
+		state.preview, state.requests, state.tagEdits, state.offset = nil, nil, nil, 0
 		state.recovery = ""
 		m.DialogMessage = ""
 		return m.loadTreeBatch(state)
@@ -166,20 +168,12 @@ func (m *Model) treeBatchKey(k tea.KeyPressMsg) tea.Cmd {
 				m.DialogMessage = termtext.Line(err.Error())
 				return nil
 			}
-			for _, note := range state.notes {
-				parts := []string{termtext.Line(note.ID)}
-				for _, tag := range add {
-					if !note.HasTagPrefix(tag) {
-						parts = append(parts, "+"+tag)
-					}
-				}
-				for _, tag := range remove {
-					if note.HasTagPrefix(tag) {
-						parts = append(parts, "-"+tag)
-					}
-				}
-				state.preview = append(state.preview, strings.Join(parts, " "))
+			edits, preview, err := proposeTreeTagEdits(state.notes, add, remove)
+			if err != nil {
+				m.DialogMessage = termtext.Line(err.Error())
+				return nil
 			}
+			state.tagEdits, state.preview = edits, preview
 		}
 		state.confirmed = true
 		return nil
@@ -272,6 +266,7 @@ func batchFailed(id string, err error, notes []notebook.Note) notebook.BatchResu
 func (m *Model) runTreeBatch(state *treeBatchState) tea.Cmd {
 	input, store, operation, notes := strings.TrimSpace(m.Prompt.Value()), state.store, state.operation, state.notes
 	moves, alternateID, recoverFrom := state.requests, state.restoreID, state.recoverFrom
+	tagEdits := state.tagEdits
 	return m.treeBatchCommand(state, func(ctx context.Context) treeBatchDone {
 		switch operation {
 		case "Restore":
@@ -311,11 +306,12 @@ func (m *Model) runTreeBatch(state *treeBatchState) tea.Cmd {
 			}
 			return treeBatchDone{result: store.MoveBatch(ctx, moves), destinations: destinations}
 		default:
-			add, remove, err := treeTagTokens(input)
-			if err != nil {
-				return treeBatchDone{err: err}
+			// Apply only the proposal the user reviewed; never recompute it
+			// from the prompt here.
+			if len(notes) == 0 || len(tagEdits) != len(notes) {
+				return treeBatchDone{err: errors.New("review the tag changes before applying")}
 			}
-			return treeBatchDone{result: writeBulkTags(ctx, store, notes, add, remove)}
+			return treeBatchDone{result: applyTreeTagEdits(ctx, store, notes, tagEdits)}
 		}
 	})
 }
@@ -349,6 +345,7 @@ func (m *Model) finishTreeBatch(done treeBatchDone) tea.Cmd {
 	state.recoverFrom = done.recovery
 	state.ids = nil
 	state.preview = nil
+	state.tagEdits = nil
 	changeIDs := done.result.CompletedIDs()
 	for _, item := range done.result.Items {
 		line := string(item.Status) + " " + item.ID
@@ -412,7 +409,7 @@ func treeTagTokens(input string) (add, remove []string, err error) {
 		if len(token) < 2 || token[0] != '+' && token[0] != '-' {
 			return nil, nil, fmt.Errorf("Use +tag and -tag")
 		}
-		tag := strings.TrimPrefix(token[1:], "#")
+		tag := strings.ToLower(strings.TrimPrefix(token[1:], "#"))
 		if err := notebook.ValidateTag(tag); err != nil {
 			return nil, nil, err
 		}
@@ -428,22 +425,92 @@ func treeTagTokens(input string) (add, remove []string, err error) {
 	return add, remove, nil
 }
 
-func writeBulkTags(ctx context.Context, store *notebook.Store, notes []notebook.Note, add, remove []string) notebook.BatchResult {
+// treeTagEdit is the single proposed edit for one note in a bulk tag batch.
+// Preview and apply both come from this proposal.
+type treeTagEdit struct {
+	content []byte
+	add     []string
+	remove  []string
+	skipped bool
+}
+
+func proposeTreeTagEdit(note notebook.Note, add, remove []string) (treeTagEdit, error) {
+	// note.Tags was parsed when the batch loaded; avoid reparsing Markdown on
+	// the UI thread just to compare exact tokens.
+	present := make(map[string]bool, len(note.Tags))
+	for _, tag := range note.Tags {
+		present[tag] = true
+	}
+	removeSet := make(map[string]bool, len(remove))
+	for _, tag := range remove {
+		removeSet[tag] = true
+	}
+	content, err := notebook.RemoveTags(note.Content, remove)
+	if err != nil {
+		return treeTagEdit{}, err
+	}
+	content, err = notebook.AddTags(content, add)
+	if err != nil {
+		return treeTagEdit{}, err
+	}
+	edit := treeTagEdit{content: content, skipped: bytes.Equal(content, note.Content)}
+	if edit.skipped {
+		return edit, nil
+	}
+	seen := make(map[string]bool, len(add))
+	for _, tag := range add {
+		if (!present[tag] || removeSet[tag]) && !seen[tag] {
+			edit.add = append(edit.add, tag)
+			seen[tag] = true
+		}
+	}
+	seen = make(map[string]bool, len(remove))
+	for _, tag := range remove {
+		if present[tag] && !seen[tag] {
+			edit.remove = append(edit.remove, tag)
+			seen[tag] = true
+		}
+	}
+	return edit, nil
+}
+
+func proposeTreeTagEdits(notes []notebook.Note, add, remove []string) ([]treeTagEdit, []string, error) {
+	edits := make([]treeTagEdit, 0, len(notes))
+	preview := make([]string, 0, len(notes))
+	for _, note := range notes {
+		edit, err := proposeTreeTagEdit(note, add, remove)
+		if err != nil {
+			return nil, nil, err
+		}
+		edits = append(edits, edit)
+		parts := []string{termtext.Line(note.ID)}
+		if edit.skipped {
+			parts = append(parts, "skipped")
+		} else {
+			for _, tag := range edit.add {
+				parts = append(parts, "+"+tag)
+			}
+			for _, tag := range edit.remove {
+				parts = append(parts, "-"+tag)
+			}
+		}
+		preview = append(preview, strings.Join(parts, " "))
+	}
+	return edits, preview, nil
+}
+
+func applyTreeTagEdits(ctx context.Context, store *notebook.Store, notes []notebook.Note, edits []treeTagEdit) notebook.BatchResult {
 	var result notebook.BatchResult
 	for i, note := range notes {
-		content, err := notebook.RemoveTags(note.Content, remove)
-		if err == nil {
-			content, err = notebook.AddTags(content, add)
-		}
-		if err == nil {
-			err = store.Save(ctx, note.ID, note.Revision(), content)
-		}
+		edit := edits[i]
+		// Save checks the preview revision even when the proposal is unchanged.
+		err := store.Save(ctx, note.ID, note.Revision(), edit.content)
 		if err != nil {
 			result.Items = append(result.Items, batchFailed(note.ID, err, notes[i:]).Items...)
 			break
 		}
 		status := notebook.BatchCompleted
-		if string(content) == string(note.Content) {
+		if edit.skipped {
 			status = notebook.BatchSkipped
 		}
 		result.Items = append(result.Items, notebook.BatchItem{ID: note.ID, Status: status})

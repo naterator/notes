@@ -12,33 +12,74 @@ import (
 	"github.com/naterator/notes/internal/category"
 )
 
-// MatchingLine is one content line matched by a Query.Matcher. Number is
-// one-based. A CR that belongs to a CRLF line ending is omitted from Text;
+// MatchingLine is one real source line matched by a Query.Matcher. Number is
+// one-based. A final newline terminates the last line rather than starting
+// another. A CR that belongs to a CRLF line ending is omitted from Text;
 // other source bytes are preserved.
 type MatchingLine struct {
 	Number int
 	Text   []byte
 }
 
+// walkSourceLines visits each real source line in content, in order. A final
+// newline terminates the last line; it does not add an empty line after it.
+// A trailing CR is omitted only when it belongs to a CRLF line ending.
+func walkSourceLines(content []byte, visit func(MatchingLine) bool) {
+	rest := content
+	for number := 1; len(rest) > 0; number++ {
+		line := rest
+		terminated := false
+		if end := bytes.IndexByte(rest, '\n'); end >= 0 {
+			line = rest[:end]
+			rest = rest[end+1:]
+			terminated = true
+		} else {
+			rest = nil
+		}
+		if terminated {
+			line = bytes.TrimSuffix(line, []byte("\r"))
+		}
+		if !visit(MatchingLine{Number: number, Text: line}) {
+			return
+		}
+	}
+}
+
 // MatchingLines returns every source line matched by matcher. Title matching
 // is intentionally separate: FilterNotes can select a note by its title, but
-// matching-line output reports only matching Markdown source lines.
+// matching-line output reports only matching Markdown source lines. Matcher is
+// evaluated independently against each real line, so ^ and $ anchor to the
+// line boundaries for LF and CRLF content alike.
 func MatchingLines(content []byte, matcher *regexp.Regexp) []MatchingLine {
 	if matcher == nil {
 		return nil
 	}
-	parts := bytes.Split(content, []byte("\n"))
 	lines := make([]MatchingLine, 0)
-	for i, line := range parts {
-		if i+1 < len(parts) {
-			line = bytes.TrimSuffix(line, []byte("\r"))
+	walkSourceLines(content, func(line MatchingLine) bool {
+		if matcher.Match(line.Text) {
+			lines = append(lines, line)
 		}
-		if !matcher.Match(line) {
-			continue
-		}
-		lines = append(lines, MatchingLine{Number: i + 1, Text: line})
-	}
+		return true
+	})
 	return lines
+}
+
+// HasMatchingLine reports whether matcher matches at least one real source
+// line in content, using the same line boundaries as MatchingLines. It stops
+// at the first match and does not collect matching lines.
+func HasMatchingLine(content []byte, matcher *regexp.Regexp) bool {
+	if matcher == nil {
+		return false
+	}
+	matched := false
+	walkSourceLines(content, func(line MatchingLine) bool {
+		if matcher.Match(line.Text) {
+			matched = true
+			return false
+		}
+		return true
+	})
+	return matched
 }
 
 // Query selects notes by category, exact tags, a hierarchical tag, and

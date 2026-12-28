@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"bytes"
 	"net/url"
 	"sort"
 	"strings"
@@ -84,6 +85,7 @@ type markdownPreview struct {
 
 type markdownSource struct {
 	data   []byte
+	tags   []notebook.TagSpan
 	syntax *markdownSyntaxCache
 	markdownRows
 }
@@ -105,7 +107,14 @@ func compileMarkdownWithSyntax(data []byte, syntax *markdownSyntaxCache) markdow
 	if end > 0 {
 		source.frontMatter(end)
 	}
-	doc := markdownParser.Parse(text.NewReader(markdown))
+	reader := text.NewReader(markdown)
+	if end == 0 && bytes.HasPrefix(markdown, []byte{0xef, 0xbb, 0xbf}) {
+		reader.Advance(3)
+	}
+	doc := markdownParser.Parse(reader)
+	if bytes.IndexByte(data, '#') >= 0 {
+		source.tags = notebook.TagSpansInDocument(data, doc)
+	}
 	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -167,6 +176,14 @@ func (s markdownSource) span(start, end int, value string, format markdownFormat
 	return markdownSpan{text: value, format: format, byteStart: start, byteEnd: end, generated: value != string(s.data[start:end])}
 }
 
+func (s markdownSource) rowStart(row int) int {
+	start := s.starts[row]
+	if row == 0 && bytes.HasPrefix(s.data, []byte{0xef, 0xbb, 0xbf}) {
+		return start + 3
+	}
+	return start
+}
+
 func (s markdownSource) rowSpan(row int, value string, format markdownFormat) markdownSpan {
 	start := s.starts[row]
 	return s.span(start, start+len(s.rawLine(row)), value, format)
@@ -199,7 +216,8 @@ func (s markdownSource) prose(block ast.Node) {
 		row := s.row(segment.Start)
 		// Preserve indentation and ordered numbering from the source prefix.
 		// The parsed block tells us when a prefix is actual Markdown.
-		prefix := string(s.data[s.starts[row]:segment.Start])
+		lineStart := s.rowStart(row)
+		prefix := string(s.data[lineStart:segment.Start])
 		original := prefix
 		var prefixFormat markdownFormat
 		if strings.Contains(prefix, ">") {
@@ -235,7 +253,7 @@ func (s markdownSource) prose(block ast.Node) {
 			if prefixFormat == 0 && (prefix != original || strings.TrimSpace(prefix) != "") {
 				prefixFormat = mdMarker
 			}
-			rows[row] = markdownLine{s.span(s.starts[row], segment.Start, prefix, prefixFormat)}
+			rows[row] = markdownLine{s.span(lineStart, segment.Start, prefix, prefixFormat)}
 		} else {
 			rows[row] = nil
 		}
@@ -280,7 +298,7 @@ func (s markdownSource) prose(block ast.Node) {
 func (s markdownSource) finishATX(row int, line markdownLine, level uint8) markdownLine {
 	// Keep inline syntax in headings so entering the source row does not
 	// move later text on the line. Content spans still carry their roles.
-	start, end := s.starts[row], s.starts[row]+len(s.rawLine(row))
+	start, end := s.rowStart(row), s.starts[row]+len(s.rawLine(row))
 	last := start
 	out := make(markdownLine, 0, len(line)+2)
 	for i, span := range line {
@@ -411,7 +429,7 @@ func (s markdownSource) inline(block ast.Node, initial markdownFormat, rows map[
 			row := s.row(node.Pos())
 			if line, exists := rows[row]; exists {
 				span := s.span(start, end, value, format)
-				if format&mdCode == 0 && strings.ContainsRune(value, '#') {
+				if format&mdCode == 0 && (strings.ContainsRune(value, '#') || s.tagOverlaps(start, end)) {
 					line = s.tagSpans(line, span)
 				} else {
 					line = append(line, span)
@@ -502,9 +520,34 @@ func decodeMarkdownInline(source []byte) string {
 	return string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(source))))
 }
 
+func (s markdownSource) tagOverlaps(start, end int) bool {
+	if start >= end || len(s.tags) == 0 {
+		return false
+	}
+	found := sort.Search(len(s.tags), func(i int) bool { return s.tags[i].End > start })
+	return found < len(s.tags) && s.tags[found].Start < end
+}
+
 func (s markdownSource) tagSpans(line markdownLine, span markdownSpan) markdownLine {
 	start := span.byteStart
-	tags := notebook.TagSpansInText(s.data, start, span.byteEnd)
+	if start >= span.byteEnd || len(s.tags) == 0 {
+		return append(line, span)
+	}
+	var tags []notebook.TagSpan
+	found := sort.Search(len(s.tags), func(i int) bool { return s.tags[i].End > start })
+	for i := found; i < len(s.tags); i++ {
+		tag := s.tags[i]
+		if tag.Start >= span.byteEnd {
+			break
+		}
+		if tag.Start < start {
+			tag.Start = start
+		}
+		if tag.End > span.byteEnd {
+			tag.End = span.byteEnd
+		}
+		tags = append(tags, tag)
+	}
 	if len(tags) == 0 {
 		return append(line, span)
 	}
@@ -678,6 +721,28 @@ func (m *Model) markdownViewMode() string {
 func (m *Model) setMarkdownView(mode string) {
 	m.markdownViewOverride = mode
 	m.Message = "Markdown view: " + mode
+	m.syncEditorLayout()
+}
+
+// editorLayoutCompact reports whether the editor should lay out inactive
+// rendered Markdown rows by their visible text. Only the colored rendered view
+// compacts; source, highlighted and syntax-preserving previews keep source
+// rows, as do visual block editing and notes above the preview limit.
+func (m *Model) editorLayoutCompact() bool {
+	e := m.Editor
+	if e == nil || !m.markdownFormatting() || m.markdownViewMode() != "rendered" || !m.colored() ||
+		e.Mode == "VISUAL_BLOCK" || len(e.Text) > markdownPreviewLimit {
+		return false
+	}
+	return true
+}
+
+// syncEditorLayout keeps the textarea layout mode in step with view mode,
+// colors, focus modes and a newly compiled preview during state transitions.
+func (m *Model) syncEditorLayout() {
+	if m.Editor != nil {
+		m.Editor.syncCompactLayout(m.editorLayoutCompact())
+	}
 }
 
 func (m *Model) markdownStyles() markdownStyles {
@@ -757,9 +822,8 @@ func (e *Editor) markdownView(styles markdownStyles) string {
 }
 
 func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) string {
-	view := e.view()
-	if _, _, selected := e.selectionRange(); selected || len(e.Text) > markdownPreviewLimit {
-		return view
+	if len(e.Text) > markdownPreviewLimit {
+		return e.view()
 	}
 	if compileInline && (e.markdown == nil || e.markdown.revision != e.rev || styles.codeHighlighting && !e.markdown.syntax) {
 		var syntax *markdownSyntaxCache
@@ -771,6 +835,14 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		}
 		e.markdown = buildMarkdownPreviewWithSyntax(e.Value(), e.rev, syntax)
 	}
+	// Keep the textarea's layout in sync with the rendering mode before
+	// reading its rows: rendered colored previews compact inactive rows, while
+	// highlighted and syntax-preserving previews use the full source layout.
+	e.syncCompactLayout(e.compactLayoutDesired(styles))
+	if _, _, selected := e.selectionRange(); selected && !e.compactWindow {
+		return e.view()
+	}
+	view := e.view()
 	frame := e.markdownForView()
 	if frame.preview == nil || len(frame.preview.lines) == 0 {
 		return view
@@ -783,6 +855,9 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		virtual = cursorWidgetCursor(&geometry, true)
 	}
 	blank := styles.text.Render(strings.Repeat(" ", width))
+	if e.compactWindow {
+		return e.renderCompactMarkdown(rows, frame, styles, width, virtual, blank)
+	}
 	for y := 0; y < len(rows); {
 		position := area.PositionAt(0, y)
 		end := y + 1
@@ -812,8 +887,8 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 			continue
 		}
 		line, ok := frame.preview.lineForView(sourceRow, width, styles.preserveSyntax)
-		// Keep the active row and retain source for a clipped leading wrap,
-		// where the beginning of the formatted line is outside the viewport.
+		// Preview overlays that are not compact (highlighted, syntax-preserving
+		// or clipped leading wraps) retain the source row budget here.
 		if ok && position.Row != area.Line() && position.Col == 0 && frame.preview.tableWidths[sourceRow] <= width {
 			formatted := wrapMarkdown(styles.render(line), width)
 			if len(formatted) > 0 && len(formatted) <= end-y {
@@ -832,6 +907,140 @@ func (e *Editor) renderMarkdown(styles markdownStyles, compileInline bool) strin
 		y = end
 	}
 	return strings.Join(rows, "\n")
+}
+
+// renderCompactMarkdown paints the compact textarea window: every inactive
+// rendered source row occupies one textarea logical row per visible wrapped
+// row, so it is repainted in place; source rows keep syntax highlighting and
+// their own wrapping. Rows fall back to source when the preview cannot render
+// them safely at this width.
+func (e *Editor) renderCompactMarkdown(rows []string, frame markdownFrame, styles markdownStyles, width int, virtual *tea.Cursor, blank string) string {
+	area := e.Area
+	_, _, selected := e.selectionRange()
+	type formattedRow struct {
+		rows []string
+		band *lipgloss.Style
+		ok   bool
+	}
+	// One styled wrap per source row per frame, shared by all of its visual
+	// rows instead of re-wrapping the paragraph on each continuation row.
+	formatted := make(map[int]formattedRow)
+	formattedFor := func(compiled, trailing int) formattedRow {
+		if cached, ok := formatted[compiled]; ok {
+			return cached
+		}
+		entry := formattedRow{}
+		if line, ok := frame.preview.lineForView(compiled, width, false); ok {
+			entry.rows = styledRenderedRows(styles.render(line), trailing, width, styles.text)
+			entry.ok = len(entry.rows) > 0
+			if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
+				entry.band = &styles.roles.colors[roleCodeBlock]
+			}
+		}
+		formatted[compiled] = entry
+		return entry
+	}
+	for y := 0; y < len(rows); {
+		position := area.PositionAt(0, y)
+		end := y + 1
+		for end < len(rows) && area.PositionAt(0, end).Row == position.Row {
+			end++
+		}
+		if position.Row < 0 || position.Row >= len(e.layoutRows) {
+			y = end
+			continue
+		}
+		entry := e.layoutRows[position.Row]
+		if entry.kind == layoutRenderedRow {
+			wrap := formattedFor(entry.compiled, entry.trailing)
+			if wrap.ok && entry.renderIndex < len(wrap.rows) {
+				paintCompactRenderedRow(rows, y, width, wrap.rows[entry.renderIndex], styles, wrap.band)
+			} else if entry.fullText != "" {
+				paintCompactRenderedRow(rows, y, width, styles.text.Render(entry.fullText), styles, wrap.band)
+			}
+			for i := y + 1; i < end; i++ {
+				rows[i] = blank
+			}
+			y = end
+			continue
+		}
+		if selected {
+			// Selected source rows keep the view's literal source and selection
+			// styling; rendered rows outside the selection are painted above.
+			y = end
+			continue
+		}
+		sourceRow := entry.sourceRow
+		previewRow, unchanged := frame.compiledRow(sourceRow)
+		if !unchanged {
+			if position.Row == area.Line() && styles.activeSyntax {
+				if prefix, ok := frame.unchangedListOrQuotePrefix(sourceRow); ok {
+					paintMarkdownSourceRows(rows[y:end], area, y, styles.render(markdownLine{prefix}), nil, virtual)
+				}
+			}
+			y = end
+			continue
+		}
+		if position.Row == area.Line() && styles.activeSyntax {
+			if line, ok := frame.preview.highlightedLine(previewRow); ok {
+				var band *lipgloss.Style
+				if styles.roles != nil && len(line) > 0 && line[0].format&mdCodeBlock != 0 {
+					band = &styles.roles.colors[roleCodeBlock]
+				}
+				paintMarkdownSourceRows(rows[y:end], area, y, styles.render(line), band, virtual)
+			}
+			y = end
+			continue
+		}
+		// Inactive source rows in a compact window are deliberate fallbacks:
+		// edited rows, wide tables, oversized paragraphs or rows the preview
+		// cannot safely render. Keep their source layout.
+		y = end
+	}
+	return strings.Join(rows, "\n")
+}
+
+func paintCompactRenderedRow(rows []string, y, width int, styled string, styles markdownStyles, band *lipgloss.Style) {
+	if y < 0 || y >= len(rows) {
+		return
+	}
+	row := styled
+	pad := max(0, width-ansi.StringWidth(ansi.Strip(row)))
+	if pad > 0 {
+		if band != nil {
+			row += band.Render(strings.Repeat(" ", pad))
+		} else {
+			row += styles.text.Render(strings.Repeat(" ", pad))
+		}
+	}
+	rows[y] = row
+}
+
+// styledRenderedRows wraps a styled rendered line to the same visible rows as
+// wrapRenderedRows, preserving authored trailing spaces as styled whitespace
+// rows instead of letting ansi.Wrap trim them.
+func styledRenderedRows(styled string, trailing, width int, text lipgloss.Style) []string {
+	plain := ansi.Strip(styled)
+	renderedTrailing := len(plain) - len(strings.TrimRight(plain, " "))
+	contentWidth := ansi.StringWidth(plain) - renderedTrailing
+	rows := wrapMarkdown(ansi.Cut(styled, 0, contentWidth), width)
+	if len(rows) == 0 || len(rows) != len(wrapMarkdown(strings.TrimRight(plain, " "), width)) {
+		return nil
+	}
+	rows = append([]string(nil), rows...)
+	remaining := max(0, trailing)
+	last := len(rows) - 1
+	room := max(0, width-ansi.StringWidth(ansi.Strip(rows[last])))
+	if add := min(room, remaining); add > 0 {
+		rows[last] += text.Render(strings.Repeat(" ", add))
+		remaining -= add
+	}
+	for remaining > 0 {
+		chunk := min(width, remaining)
+		rows = append(rows, text.Render(strings.Repeat(" ", chunk)))
+		remaining -= chunk
+	}
+	return rows
 }
 
 func (p *markdownPreview) lineForView(row, width int, preserveSyntax bool) (markdownLine, bool) {

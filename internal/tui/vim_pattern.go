@@ -641,6 +641,20 @@ func (p *vimPattern) findMatches(text string, withCaptures bool) []vimPatternMat
 	if p == nil || text == "" {
 		return nil
 	}
+	return p.matchText(text, withCaptures)
+}
+
+// findMatchesInLine retains zero-width matches on an empty logical line, which
+// substitutions need for anchors such as ^ and $, without changing the
+// existing empty-text behavior of ordinary editor search.
+func (p *vimPattern) findMatchesInLine(text string, withCaptures bool) []vimPatternMatch {
+	if p == nil {
+		return nil
+	}
+	return p.matchText(text, withCaptures)
+}
+
+func (p *vimPattern) matchText(text string, withCaptures bool) []vimPatternMatch {
 	candidates := make([]vimPatternMatchInternal, 0)
 	for variantIndex, variant := range p.variants {
 		for _, indexes := range variant.regex.FindAllStringSubmatchIndex(text, -1) {

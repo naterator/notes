@@ -76,6 +76,7 @@ func New(in io.Reader, out, errOut io.Writer) *App {
 	_ = r.Flags().MarkHidden("version-uppercase")
 
 	r.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return UsageError{err} })
+	r.PersistentPreRunE = func(*cobra.Command, []string) error { return a.rejectEmptyGlobalSelectors() }
 	r.SetIn(in)
 	r.SetOut(out)
 	r.SetErr(errOut)
@@ -234,6 +235,20 @@ func (a *App) Execute(ctx context.Context, args []string) error {
 	a.Root.SetArgs(args)
 	return a.Root.ExecuteContext(ctx)
 }
+
+// rejectEmptyGlobalSelectors rejects explicitly empty --config or --repo
+// values before loading settings or touching the notebook. Omitted flags keep
+// their defaults; --flag= from an unset script variable must not use them.
+func (a *App) rejectEmptyGlobalSelectors() error {
+	for _, name := range []string{"config", "repo"} {
+		flag := a.Root.PersistentFlags().Lookup(name)
+		if flag != nil && flag.Changed && flag.Value.String() == "" {
+			return usage("--%s cannot be empty", name)
+		}
+	}
+	return nil
+}
+
 func (a *App) config() (config.Config, error) {
 	c, e := config.Load(config.SelectedPath(a.ConfigFile))
 	if e != nil {

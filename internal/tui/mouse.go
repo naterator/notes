@@ -82,6 +82,11 @@ func (m *Model) positionAtPointer(point image.Point) (int, bool) {
 	}
 	origin := m.pointerFrame.editor.Min
 	x, y := point.X-origin.X, point.Y-origin.Y
+	if editor.Flavor == "traditional" && editor.Selecting && m.pointerDrag.editor == editor {
+		if source, ok := m.editorFrame.sourceAtWithoutMarkers(x, y); ok {
+			return editor.clampPos(source.runeOffset), true
+		}
+	}
 	if source, ok := m.editorFrame.sourceAt(x, y); ok {
 		return editor.clampPos(source.runeOffset), true
 	}
@@ -108,6 +113,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	switch msg.(type) {
 	case tea.MouseClickMsg:
 		if event.Button == tea.MouseLeft {
+			m.commitVisualBlockInput()
 			return m.clickFrame(point)
 		}
 	case tea.MouseMotionMsg:
@@ -171,6 +177,7 @@ func (m *Model) clickFrame(point image.Point) tea.Cmd {
 }
 
 func (m *Model) selectPointerRange(anchor, head int, linewise bool) {
+	m.commitVisualBlockInput()
 	e := m.Editor
 	if e.Flavor == "traditional" {
 		if linewise {

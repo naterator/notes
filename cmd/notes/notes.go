@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,11 +37,52 @@ func (a *App) notesCommands() {
 	a.categoriesCommand()
 	a.journalCommand()
 }
+
+// rejectEmptyFlag rejects an explicitly supplied empty value for a flag whose
+// omitted form selects a default. Scripts that expand an unset variable often
+// pass --flag= and must not silently widen a search or fall back to a default.
+func rejectEmptyFlag(cmd *cobra.Command, name string) error {
+	flag := cmd.Flags().Lookup(name)
+	if flag == nil || !flag.Changed {
+		return nil
+	}
+	if flag.Value.String() == "" {
+		return usage("--%s cannot be empty", name)
+	}
+	return nil
+}
+
+func rejectEmptyFlags(cmd *cobra.Command, names ...string) error {
+	for _, name := range names {
+		if err := rejectEmptyFlag(cmd, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// finishWrite prints a completed write's path and still runs its automatic
+// sync when the output write fails, for example because a downstream reader
+// closed the pipe. A sync failure takes precedence so the process can exit 3.
+func (a *App) finishWrite(ctx context.Context, c config.Config, s *notebook.Store, id, value string, syncNow bool) error {
+	printErr := a.printValue(value)
+	if !syncNow {
+		return printErr
+	}
+	if syncErr := a.maybeSync(ctx, c, s, id); syncErr != nil {
+		return syncErr
+	}
+	return printErr
+}
+
 func (a *App) newCommand() {
 	var category, path, template string
 	var tags []string
 	var fromStdin bool
 	cmd := &cobra.Command{Use: "new TITLE", Short: "Create one Markdown note", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if e := rejectEmptyFlags(cmd, "category", "path", "template"); e != nil {
+			return e
+		}
 		c, s, e := a.store()
 		if e != nil {
 			return e
@@ -65,10 +107,7 @@ func (a *App) newCommand() {
 		if e != nil {
 			return e
 		}
-		if e = a.printValue(n.Path); e != nil {
-			return e
-		}
-		return a.maybeSync(cmd.Context(), c, s, n.ID)
+		return a.finishWrite(cmd.Context(), c, s, n.ID, n.Path, true)
 	}}
 	cmd.Flags().StringVar(&category, "category", "", "category directory")
 	cmd.Flags().StringVar(&path, "path", "", "exact relative .md path")
@@ -119,7 +158,10 @@ func addQueryFlags(cmd *cobra.Command, f *queryFlags, find bool) {
 		cmd.Flags().BoolVar(&f.Regex, "regex", false, "treat query as Go regexp")
 	}
 }
-func (f *queryFlags) validate() error {
+func (f *queryFlags) validate(cmd *cobra.Command) error {
+	if err := rejectEmptyFlags(cmd, "tag-prefix", "category"); err != nil {
+		return err
+	}
 	if f.Category != "" {
 		if _, err := categorypath.Normalize(f.Category); err != nil {
 			return UsageError{err}
@@ -166,11 +208,28 @@ func (a *App) completionNotes(cmd *cobra.Command) []notebook.Note {
 	return notes
 }
 
+// safeCompletionCandidate reports whether a value can round-trip as one shell
+// completion record. Cobra separates the candidate from its description with a
+// tab, ends records with a newline, and trims surrounding whitespace from each
+// record, so controls, line separators, and leading or trailing whitespace
+// cannot be represented. Cobra also interprets values starting with its active
+// help marker as messages. Omit those values rather than emitting a truncated
+// or reinterpreted candidate that names a different path.
+func safeCompletionCandidate(value string) bool {
+	return value != "" &&
+		value == strings.TrimSpace(value) &&
+		termtext.Line(value) == value &&
+		!strings.HasPrefix(value, "_activeHelp_ ")
+}
+
 func (a *App) noteCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
 	notes := a.completionNotes(cmd)
 	items := make([]string, 0, len(notes))
 	for _, note := range notes {
-		items = append(items, note.ID+"\t"+note.Title)
+		if !safeCompletionCandidate(note.ID) {
+			continue
+		}
+		items = append(items, note.ID+"\t"+termtext.Line(note.Title))
 	}
 	sort.Strings(items)
 	return items, cobra.ShellCompDirectiveNoFileComp
@@ -180,6 +239,9 @@ func (a *App) tagCompletion(cmd *cobra.Command, _ []string, _ string) ([]string,
 	counts := notebook.TagCounts(a.completionNotes(cmd))
 	items := make([]string, 0, len(counts))
 	for tag, count := range counts {
+		if !safeCompletionCandidate(tag) {
+			continue
+		}
 		items = append(items, fmt.Sprintf("%s\t%d notes", tag, count))
 	}
 	sort.Strings(items)
@@ -195,7 +257,9 @@ func (a *App) categoryCompletion(cmd *cobra.Command, _ []string, _ string) ([]st
 	}
 	items := make([]string, 0, len(seen))
 	for category := range seen {
-		items = append(items, category)
+		if safeCompletionCandidate(category) {
+			items = append(items, category)
+		}
 	}
 	sort.Strings(items)
 	return items, cobra.ShellCompDirectiveNoFileComp
@@ -225,6 +289,13 @@ func findMatcher(query string, regex, caseSensitive bool) (*regexp.Regexp, error
 		query = "(?i)" + query
 	}
 	return regexp.Compile(query)
+}
+
+// matchesNoteLines reports whether a note belongs in a --matches search:
+// either the matcher matches one of its real source lines or it matches the
+// title. Title-only matches still count toward --limit and print no lines.
+func matchesNoteLines(n notebook.Note, matcher *regexp.Regexp) bool {
+	return matcher.MatchString(n.Title) || notebook.HasMatchingLine(n.Content, matcher)
 }
 
 func reportScanWarning(err error, out io.Writer) bool {
@@ -316,7 +387,10 @@ func (a *App) listCommand(find bool) {
 		if !find && len(args) != 0 {
 			return usage("list takes no arguments")
 		}
-		if e := f.validate(); e != nil {
+		if e := rejectEmptyFlag(cmd, "note"); e != nil {
+			return e
+		}
+		if e := f.validate(cmd); e != nil {
 			return e
 		}
 		var matcher *regexp.Regexp
@@ -334,21 +408,44 @@ func (a *App) listCommand(find bool) {
 		if e != nil {
 			return e
 		}
-		f.Matcher = matcher
+		query := f.Query
+		query.Matcher = matcher
+		// --matches selects notes by their real source lines (or title)
+		// instead of the whole note, so run the remaining filters and sort
+		// first, then filter by line and apply the note limit.
+		if find && f.Matches {
+			query.Matcher = nil
+			query.Limit = 0
+		}
 		var notes []notebook.Note
 		if note == "" {
-			notes, e = s.Query(cmd.Context(), f.Query)
+			notes, e = s.Query(cmd.Context(), query)
 		} else {
 			n, err := s.Read(cmd.Context(), note)
 			if err != nil {
 				return err
 			}
-			notes, e = notebook.FilterNotes(cmd.Context(), []notebook.Note{n}, f.Query)
+			notes, e = notebook.FilterNotes(cmd.Context(), []notebook.Note{n}, query)
 		}
 		if e != nil {
 			if !reportScanWarning(e, a.Err) {
 				return e
 			}
+		}
+		if find && f.Matches {
+			matched := notes[:0]
+			for _, n := range notes {
+				if err := cmd.Context().Err(); err != nil {
+					return err
+				}
+				if f.Limit > 0 && len(matched) >= f.Limit {
+					break
+				}
+				if matchesNoteLines(n, matcher) {
+					matched = append(matched, n)
+				}
+			}
+			notes = matched
 		}
 		out, fileOutput := a.Out.(*os.File)
 		compactList := !find && fileOutput && term.IsTerminal(out.Fd()) && !f.Relative && !f.Print0 && !f.JSON && !f.Long
@@ -370,6 +467,9 @@ func (a *App) tagsCommand() {
 	cmd := &cobra.Command{Use: "tags", Short: "List and edit note tags", RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
+		}
+		if e := rejectEmptyFlags(cmd, "note", "category"); e != nil {
+			return e
 		}
 		if category != "" {
 			if _, err := categorypath.Normalize(category); err != nil {
@@ -568,7 +668,7 @@ func (a *App) deleteCommand() {
 				return nil
 			}
 		}
-		if e = s.DeleteIfUnchanged(cmd.Context(), n.ID, n.Revision()); e != nil {
+		if e = a.deleteCapturedNote(cmd.Context(), s, n); e != nil {
 			return e
 		}
 		return a.maybeSync(cmd.Context(), c, s, n.ID)
@@ -576,6 +676,37 @@ func (a *App) deleteCommand() {
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm deletion")
 	cmd.ValidArgsFunction = a.noteCompletion
 	a.Root.AddCommand(cmd)
+}
+
+// deleteCapturedNote prepares verified exact-byte recovery copies for the
+// revision read before confirmation, deletes only if the note is unchanged,
+// and reports the recovery folder on stderr without writing to stdout.
+func (a *App) deleteCapturedNote(ctx context.Context, s *notebook.Store, note notebook.Note) error {
+	plan, err := s.PrepareDeleteIfUnchanged(ctx, []notebook.DeleteRequest{{ID: note.ID, Revision: note.Revision()}})
+	if err != nil {
+		return err
+	}
+	result := s.DeletePrepared(ctx, plan)
+	if plan.Recovery.Directory != "" {
+		_, _ = fmt.Fprintf(a.Err, "Recovery folder: %s\n", termtext.Line(plan.Recovery.Directory))
+	}
+	return deleteResultError(note.ID, result)
+}
+
+func deleteResultError(id string, result notebook.BatchResult) error {
+	for _, item := range result.Items {
+		if item.ID != "" && item.ID != id {
+			continue
+		}
+		if item.Err != nil {
+			return item.Err
+		}
+		if item.Status == notebook.BatchCompleted {
+			return nil
+		}
+		return fmt.Errorf("delete %s did not complete: %s", id, item.Status)
+	}
+	return fmt.Errorf("delete %s did not complete", id)
 }
 
 // confirmDeletion requires a complete input line. In particular, a partial
@@ -604,10 +735,7 @@ func (a *App) moveCommand() {
 		if e != nil {
 			return e
 		}
-		if e = a.printValue(n.Path); e != nil {
-			return e
-		}
-		return a.maybeSync(cmd.Context(), c, s, n.ID)
+		return a.finishWrite(cmd.Context(), c, s, n.ID, n.Path, true)
 	}}
 	cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		if len(args) == 0 {
@@ -659,6 +787,9 @@ func (a *App) journalCommand() {
 		if len(args) > 0 {
 			return unknownSubcommand(cmd, args)
 		}
+		if e := rejectEmptyFlag(cmd, "date"); e != nil {
+			return e
+		}
 		if date != "" && notebook.JournalID(date) == "" {
 			return usage("invalid date %q", date)
 		}
@@ -677,19 +808,16 @@ func (a *App) journalCommand() {
 		if e != nil {
 			return e
 		}
-		if e = a.printValue(n.Path); e != nil {
-			return e
-		}
-		if oldErr == nil {
-			return nil
-		}
-		return a.maybeSync(cmd.Context(), c, s, n.ID)
+		return a.finishWrite(cmd.Context(), c, s, n.ID, n.Path, oldErr != nil)
 	}}
 	cmd.PersistentFlags().StringVar(&date, "date", "", "journal date YYYY-MM-DD")
 	_ = cmd.RegisterFlagCompletionFunc("date", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	})
 	add := &cobra.Command{Use: "add [TEXT]", Short: "Append one journal entry", RunE: func(cmd *cobra.Command, args []string) error {
+		if e := rejectEmptyFlags(cmd, "date", "section"); e != nil {
+			return e
+		}
 		if len(args) > 1 || fromStdin && len(args) > 0 {
 			return usage("journal add accepts TEXT or --stdin")
 		}
@@ -726,10 +854,7 @@ func (a *App) journalCommand() {
 		if e != nil {
 			return e
 		}
-		if e = a.printValue(n.Path); e != nil {
-			return e
-		}
-		return a.maybeSync(cmd.Context(), c, s, n.ID)
+		return a.finishWrite(cmd.Context(), c, s, n.ID, n.Path, true)
 	}}
 	add.Flags().StringVar(&section, "section", "activities", "activities, actions, or notes")
 	add.Flags().BoolVar(&fromStdin, "stdin", false, "read entry from stdin")

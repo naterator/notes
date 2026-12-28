@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/naterator/notes/internal/releaseattest"
 )
@@ -33,7 +34,7 @@ func verifyReleaseAttestation(ctx context.Context, client Client, tag, assetName
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := getJSON(ctx, client, refURL, &ref); err != nil {
+	if err := getJSON(ctx, client, "release attestation", refURL, &ref); err != nil {
 		return fmt.Errorf("resolve release tag %q: %w", tag, err)
 	}
 	if ref.Ref != "refs/tags/"+tag {
@@ -61,7 +62,7 @@ func verifyReleaseAttestation(ctx context.Context, client Client, tag, assetName
 	}
 	refChecksum := hex.EncodeToString(digest)
 	attestationsURL := strings.TrimRight(client.APIBase, "/") + "/repos/" + githubReleaseRepository + "/attestations/" + algorithm + ":" + refChecksum + "?predicate_type=release&per_page=100"
-	if err := getJSON(ctx, client, attestationsURL, &listing); err != nil {
+	if err := getJSON(ctx, client, "release attestation", attestationsURL, &listing); err != nil {
 		return fmt.Errorf("fetch release attestations for %q: %w", tag, err)
 	}
 	var verifier *releaseattest.Verifier
@@ -93,12 +94,16 @@ func verifyReleaseAttestation(ctx context.Context, client Client, tag, assetName
 	return fmt.Errorf("no GitHub release attestation found for %q. Publish an immutable release with its assets attached", tag)
 }
 
-func getJSON(ctx context.Context, client Client, endpoint string, output any) error {
-	body, err := client.get(ctx, endpoint, maxMetadata)
+func getJSON(ctx context.Context, client Client, stage, endpoint string, output any) error {
+	started := time.Now()
+	body, err := client.get(ctx, stage, endpoint, maxMetadata)
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(body, output)
+	if err := json.Unmarshal(body, output); err != nil {
+		return stageFailure(stage, endpoint, "response body", started, fmt.Errorf("decode %s: %w", stage, err))
+	}
+	return nil
 }
 
 func matchReleaseAsset(payload []byte, tag, refAlgorithm, refChecksum, assetName, checksum string) error {
