@@ -30,6 +30,8 @@ func pickerProjectFixture(t *testing.T) *Model {
 		"archive/old.md":          treeNote("Archived planning notes", "#archive", "Old planning material."),
 	})
 	times := map[string]time.Time{
+		"archive/old.md":          time.Date(2026, 12, 16, 12, 0, 0, 0, time.Local),
+		"inbox/loose.md":          time.Date(2026, 12, 17, 12, 0, 0, 0, time.Local),
 		"design/api-review.md":    time.Date(2026, 12, 19, 12, 0, 0, 0, time.Local),
 		"planning/research.md":    time.Date(2026, 12, 23, 12, 0, 0, 0, time.Local),
 		"build/setup.md":          time.Date(2026, 12, 26, 12, 0, 0, 0, time.Local),
