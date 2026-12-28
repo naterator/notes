@@ -2,8 +2,6 @@
 
 package tui
 
-import "strings"
-
 // This file is the contextual part of the command palette.  The application
 // bindings (focus changes, saving, syncing, and dialogs) live in
 // palette_catalog.go.  Editor keys are intentionally catalogued here instead
@@ -19,33 +17,6 @@ func (m *Model) editorPaletteCommands() []commandItem {
 		return nil
 	}
 	return editorPaletteCommandsFor(m.Editor, false)
-}
-
-// queryPaletteCommands returns the editor commands which are meaningful while
-// the Vim search query is in navigation mode.  The result-list keys are
-// catalogued by searchPaletteCommands; they must not be duplicated here.  A
-// nil query editor is normal during the first frame of a search, so expose the
-// command that initializes it without dereferencing the pointer.
-func (m *Model) queryPaletteCommands() []commandItem {
-	if m.QueryVim == nil {
-		return filterQueryPaletteItems(editorNormalPaletteCommands(true))
-	}
-	return filterQueryPaletteItems(editorPaletteCommandsFor(m.QueryVim, true))
-}
-
-func filterQueryPaletteItems(items []commandItem) []commandItem {
-	// Search navigation owns these keys before QueryVim sees them.  They are
-	// already listed as result movement by searchPaletteCommands.
-	filtered := items[:0]
-	for _, item := range items {
-		switch item.keys {
-		case "j", "k", "up", "down", "g", "g g", "g v", "G", "ctrl+f", "ctrl+b", "ctrl+d", "ctrl+u", "enter", "o", "O":
-			continue
-		}
-		item.keyHint = strings.TrimSuffix(item.keyHint, " / Enter")
-		filtered = append(filtered, item)
-	}
-	return filtered
 }
 
 // inputPaletteCommands is the finite part of the Bubbles textinput key map.

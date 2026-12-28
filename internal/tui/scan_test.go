@@ -28,7 +28,11 @@ func TestScanWarningsRemainAccessibleAfterOpenRefreshAndSync(t *testing.T) {
 		t.Fatalf("scan result notes=%d issues=%d", len(model.Notes), len(model.ScanIssues))
 	}
 	if !strings.Contains(ansi.Strip(model.View().Content), "2 skipped · :warnings") {
-		t.Fatalf("scan summary is not rendered:\n%s", ansi.Strip(model.View().Content))
+		t.Fatalf("scan summary is not rendered in the startup picker:\n%s", ansi.Strip(model.View().Content))
+	}
+	press(model, tea.KeyEsc, "", 0)
+	if model.Overlay != "" {
+		t.Fatalf("Esc did not dismiss the startup picker: %q", model.Overlay)
 	}
 	if err := model.open("question.md"); err != nil {
 		t.Fatal(err)

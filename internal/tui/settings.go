@@ -148,6 +148,8 @@ func (s *settingsState) rows() []settingRow {
 				if option == "true" {
 					row.Label = "On"
 				}
+			} else if d.Key == "tui.tree_sort" {
+				row.Label = treeSortLabel(option)
 			}
 			if matchSetting(row, s.Filter.Value()) {
 				rows = append(rows, row)
@@ -285,6 +287,12 @@ func (m *Model) saveSetting(unset bool) tea.Cmd {
 			return nil
 		}
 	}
+	// Reordering a tree with an active visual range would change which notes
+	// the row range covers, so defer the edit until the range is finished.
+	if s.Key == "tui.tree_sort" && m.treeSelection.active {
+		s.Error = treeSortFinishSelection
+		return nil
+	}
 	s.Saving, s.Error, s.Attempted = true, "", text
 	key, path, expected, overrides := s.Key, m.Config.Path, s.Expected, s.Overrides
 	return func() tea.Msg {
@@ -340,13 +348,9 @@ func (m *Model) applySetting(resolved config.Config, key string) {
 		if m.Editor != nil {
 			m.Editor.SetFlavor(m.Flavor)
 		}
-		if m.QueryVim != nil {
-			m.QueryVim.SetFlavor(m.Flavor)
-			m.QueryVim.SingleLine = true
-			if m.Flavor == "traditional" {
-				m.QueryVim.Mode = "ENTRY"
-			}
-		}
+	}
+	if key == "tui.tree_sort" {
+		m.rebuildRows()
 	}
 	if key == "git.timeout" {
 		m.Sync.Timeout = m.Config.Git.CommandTimeout()

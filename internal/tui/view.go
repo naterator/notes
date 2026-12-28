@@ -286,24 +286,12 @@ func scanWarningLines(issues []notebook.ScanIssue) []string {
 	}
 	return lines
 }
-func (m *Model) searchBar(width int, field string, level float64) string {
-	// The native image includes its margins; the text badge needs them added.
-	logo, rightPadding := m.nativeLogo(), 0
-	if logo == "" {
-		logo, rightPadding = "\n"+m.textLogo(level), logoRightPadding
+func (m *Model) emptyEditorHint() string {
+	leader := keyLabel(m.configuredLeader())
+	if m.Config.TUI.Leader == "off" {
+		leader = keyLabel("ctrl+g")
 	}
-	height := m.searchBarHeight()
-	leftWidth := width - lipgloss.Width(logo) - rightPadding
-	textWidth := leftWidth - 4 // paddedBlock leaves two columns on each side.
-	query := m.Query
-	query.SetVirtualCursor(!m.realCursor)
-	m.styleInputAt(&query, field, level)
-	title := m.paneTitleAt("Search all notes", textWidth, m.Focus == "search", field, level)
-	// Like the other panes, a taller card leaves a blank row under the title.
-	gap := strings.Repeat("\n", height-3)
-	left := m.paddedBlockAt("\n"+title+gap+inputView(&query, textWidth), leftWidth, height, field, level)
-	row := lipgloss.JoinHorizontal(lipgloss.Top, left, logo)
-	return m.blockAt(row, width, height, field, level)
+	return "No note open\n\n" + "Press " + leader + " n to create a note, or / in the tree to search."
 }
 
 func (m *Model) View() tea.View {
@@ -311,6 +299,7 @@ func (m *Model) View() tea.View {
 	m.pointerFrame = pointerFrame{}
 	m.dialogCursor = nil
 	m.paletteMouseRows, m.settingsMouseRows = nil, nil
+	m.logoOnScreen = false
 	if m.terminalTheme.pending {
 		v := tea.NewView("")
 		v.AltScreen = true
@@ -337,17 +326,18 @@ func (m *Model) View() tea.View {
 	}
 	l := m.layout()
 	treeFirst, treeLast := m.treeViewport(l.treeHeight())
-	m.pointerFrame = l.pointerFrame(m.searchBarHeight(), treeFirst, treeLast)
+	m.pointerFrame = l.pointerFrame(treeFirst, treeLast)
 	p := m.palette()
 	appearance := m.paneAppearance()
 	canvas, panel := m.canvasBackground(), m.panelBackground()
-	field := m.fieldBackground()
-	search := m.searchBar(l.width, field, appearance.searchBrightness)
-	sidebarContent := "\n" + m.paneTitleAt("Tags / notes", l.sidebarWidth-4, m.Focus == "tree", panel, appearance.sidebarBrightness) + "\n\n" + m.treeView(l.treeHeight(), l.sidebarWidth-4, appearance.sidebarBrightness)
+	sidebarContent := "\n" + m.paneTitleAt(m.treePaneTitle(), l.sidebarWidth-4, m.Focus == "tree", panel, appearance.sidebarBrightness) + "\n\n" + m.treeView(l.treeHeight(), l.sidebarWidth-4, appearance.sidebarBrightness)
 	sidebar := m.paddedBlockAt(sidebarContent, l.sidebarWidth, l.bodyHeight, panel, appearance.sidebarBrightness)
 	editorWidth, _ := l.editorSize()
-	empty := clipText("Open a note from the sidebar", editorWidth) + "\n" + clipText("Ctrl+G n creates a new note", editorWidth)
-	content := m.textStyle(p.Muted, canvas).Render(empty)
+	emptyLines := strings.Split(m.emptyEditorHint(), "\n")
+	for i := range emptyLines {
+		emptyLines[i] = clipText(emptyLines[i], editorWidth)
+	}
+	content := m.textStyle(p.Muted, canvas).Render(strings.Join(emptyLines, "\n"))
 	title := "Note editor"
 	if m.Active != nil {
 		title = m.Active.ID
@@ -411,7 +401,7 @@ func (m *Model) View() tea.View {
 	footer := m.block(status+"\n"+hintsText, l.width, 2, canvas)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, editor, m.block("", 2, l.bodyHeight, canvas), sidebar)
 	spacer := m.block("", l.width, 1, canvas)
-	content = lipgloss.JoinVertical(lipgloss.Left, search, spacer, body, spacer, footer)
+	content = lipgloss.JoinVertical(lipgloss.Left, spacer, body, spacer, footer)
 	frame := m.leaderFrame(m.paddedBlock("\n"+content+"\n", m.Width, m.Height, canvas))
 	v := tea.NewView(m.protectTrailingBackground(frame))
 	v.AltScreen = true

@@ -145,8 +145,19 @@ func addQueryFlags(cmd *cobra.Command, f *queryFlags, find bool) {
 	cmd.Flags().StringVar(&f.TagPrefix, "tag-prefix", "", "require a tag or any descendant of it")
 	cmd.Flags().BoolVar(&f.Untagged, "untagged", false, "show only notes without tags")
 	cmd.Flags().StringVar(&f.Category, "category", "", "category and descendants")
-	cmd.Flags().StringVar(&f.Sort, "sort", "path", "path, modified (oldest first), title, title-ignore-case, or category")
+	sortUsage := "path, modified (oldest first), title, title-ignore-case, or category"
+	if !find {
+		sortUsage = "path (previous order), modified (oldest first), title, title-ignore-case, or category"
+	}
+	cmd.Flags().StringVar(&f.Sort, "sort", "path", sortUsage)
 	cmd.Flags().BoolVar(&f.Reverse, "reverse", false, "reverse sort")
+	if !find {
+		// The underlying default remains path so explicit --reverse keeps its
+		// old meaning and validation stays strict. Clearing DefValue only stops
+		// pflag's generated help from claiming that bare list defaults to path;
+		// Long explains the newest-first default and the path migration.
+		cmd.Flags().Lookup("sort").DefValue = ""
+	}
 	cmd.Flags().IntVar(&f.Limit, "limit", 0, "maximum notes (0 means all)")
 	cmd.Flags().BoolVar(&f.Relative, "relative", false, "print repository-relative paths")
 	cmd.Flags().BoolVar(&f.Print0, "print0", false, "NUL-delimit path records")
@@ -371,16 +382,32 @@ func (a *App) outputNotes(c config.Config, notes []notebook.Note, f queryFlags, 
 	}
 	return nil
 }
+
+// applyListSortDefault makes bare list newest first without changing explicit
+// sort flags. The underlying sort and reverse defaults stay path and false, so
+// passing either flag keeps the old explicit behavior, including --reverse
+// alone and --reverse=false alone.
+func applyListSortDefault(cmd *cobra.Command, query *notebook.Query, find bool) {
+	if find || cmd.Flags().Changed("sort") || cmd.Flags().Changed("reverse") {
+		return
+	}
+	query.Sort = "modified"
+	query.Reverse = true
+}
+
 func (a *App) listCommand(find bool) {
 	f := &queryFlags{}
 	var note string
 	name := "list"
 	short := "List Markdown notes"
+	long := ""
 	if find {
 		name = "find QUERY"
 		short = "Find Markdown notes"
+	} else {
+		long = "List Markdown notes, newest first by default.\n\nWith neither --sort nor --reverse, list is equivalent to --sort modified --reverse. Passing either flag keeps the old explicit behavior: --reverse alone reverses path order, and --reverse=false alone sorts by path. Scripts that depend on the previous ascending path order should pass --sort path."
 	}
-	cmd := &cobra.Command{Use: name, Short: short, RunE: func(cmd *cobra.Command, args []string) error {
+	cmd := &cobra.Command{Use: name, Short: short, Long: long, RunE: func(cmd *cobra.Command, args []string) error {
 		if find && len(args) != 1 {
 			return usage("find requires one nonempty query")
 		}
@@ -409,6 +436,7 @@ func (a *App) listCommand(find bool) {
 			return e
 		}
 		query := f.Query
+		applyListSortDefault(cmd, &query, find)
 		query.Matcher = matcher
 		// --matches selects notes by their real source lines (or title)
 		// instead of the whole note, so run the remaining filters and sort

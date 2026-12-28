@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/textarea"
@@ -45,7 +46,6 @@ func (m *Model) syncCursorModes() {
 		return
 	}
 	native := m.realCursor
-	m.Query.SetVirtualCursor(!native)
 	m.CommandPrompt.SetVirtualCursor(!native)
 	m.Prompt.SetVirtualCursor(!native || m.notebookWriteOwnsDialog())
 	for i := range m.Fields {
@@ -101,37 +101,22 @@ func offsetFrameCursor(widget *tea.Cursor, origin tea.Position, shape tea.Cursor
 }
 
 // screenLayout owns the frame origins used by both View and the terminal
-// cursor. The frame has a two-cell outer margin, a one-row top margin, and a
-// one-row spacer between the search card, editor body, and footer.
-//
-// searchHeight is passed in because screenLayout intentionally describes the
-// interpolated pane widths and body height; the logo can change the search
-// card height without changing that width geometry.
-func (l screenLayout) editorCursorOrigin(searchHeight int) tea.Position {
-	// Top margin + search card + spacer + title + blank title row.
-	return tea.Position{X: 2, Y: searchHeight + 4}
+// cursor. The frame has a two-cell outer margin, a one-row top margin, a
+// one-row spacer above the body, and a one-row spacer above the footer.
+func (l screenLayout) editorCursorOrigin() tea.Position {
+	// Top margin + spacer + title + blank title row.
+	return tea.Position{X: 2, Y: 4}
 }
 
-func (l screenLayout) searchCursorOrigin(searchHeight int) tea.Position {
-	// The card starts after the top frame margin and has one row of padding
-	// below the query. Cursor() already includes the text input's prompt.
-	return tea.Position{X: 4, Y: searchHeight - 1}
+func (l screenLayout) footerCursorOrigin() tea.Position {
+	// Body starts at row 2 and the footer follows the body plus one spacer
+	// row. The status/search line is the first footer row.
+	return tea.Position{X: 2, Y: l.bodyHeight + 3}
 }
 
-func (l screenLayout) footerCursorOrigin(searchHeight int) tea.Position {
-	// Body starts at searchHeight+2 and the footer follows the body plus one
-	// spacer row. The status/search line is the first footer row.
-	return tea.Position{X: 2, Y: searchHeight + l.bodyHeight + 3}
-}
-
-func (l screenLayout) paletteCursorOrigin(screenWidth, screenHeight, paletteWidth, paletteHeight int) tea.Position {
-	// commandPaletteView is centered and padded by two cells. The integration
-	// path sets the same `› ` prompt on the real CommandPrompt before rendering
-	// it, so the widget cursor already accounts for that prompt.
-	return tea.Position{
-		X: (screenWidth-paletteWidth)/2 + 2,
-		Y: (screenHeight-paletteHeight)/2 + 3,
-	}
+func (l screenLayout) paletteCursorOrigin(overlay image.Rectangle, promptRow int) tea.Position {
+	// The palette is centered and padded by two cells on each side.
+	return tea.Position{X: overlay.Min.X + 2, Y: overlay.Min.Y + promptRow}
 }
 
 // cursorOwner identifies the frame input that owns the native cursor.
@@ -140,7 +125,6 @@ type cursorOwner uint8
 const (
 	cursorOwnerNone cursorOwner = iota
 	cursorOwnerEditor
-	cursorOwnerSearch
 	cursorOwnerFooter
 	cursorOwnerPalette
 )
@@ -191,7 +175,6 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 	if m == nil {
 		return nil
 	}
-	searchHeight := m.searchBarHeight()
 	var (
 		owner  cursorOwner
 		widget *tea.Cursor
@@ -203,12 +186,10 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 		owner = cursorOwnerPalette
 		prompt := m.CommandPrompt
 		prompt.Prompt = "› "
-		prompt.Placeholder = "Find a command"
+		prompt.Placeholder = m.palettePlaceholder()
 		prompt.SetVirtualCursor(false)
-		columns := measurePaletteColumns(m.paletteCommands())
-		widget = inputRenderCopy(&prompt, columns.width(m.Width)-4).Cursor()
-		overlay := m.pointerFrame.overlay
-		origin = l.paletteCursorOrigin(m.Width, m.Height, overlay.Dx(), overlay.Dy())
+		widget = inputRenderCopy(&prompt, m.palettePromptWidth()).Cursor()
+		origin = l.paletteCursorOrigin(m.pointerFrame.overlay, m.palettePromptRow())
 	case m.Overlay == "new" && len(m.Fields) > 0:
 		field := min(max(m.Field, 0), len(m.Fields)-1)
 		owner = cursorOwnerPalette
@@ -257,26 +238,15 @@ func (m *Model) frameCursor(l screenLayout, projection *editorProjection) *tea.C
 		field := m.noteSearchInput.field
 		field.SetVirtualCursor(false)
 		widget = inputRenderCopy(&field, l.width).Cursor()
-		origin = l.footerCursorOrigin(searchHeight)
+		origin = l.footerCursorOrigin()
 	case m.Overlay != "":
 		// Substitute and the remaining dialogs are not text-input frames.
 		return nil
-	case m.Focus == "search":
-		owner = cursorOwnerSearch
-		query := m.Query
-		query.SetVirtualCursor(false)
-		logo, rightPadding := m.nativeLogo(), 0
-		if logo == "" {
-			logo, rightPadding = "\n"+m.textLogo(1), logoRightPadding
-		}
-		leftWidth := l.width - lipgloss.Width(logo) - rightPadding
-		widget = inputRenderCopy(&query, leftWidth-4).Cursor()
-		origin = l.searchCursorOrigin(searchHeight)
 	case m.Focus == "editor" && m.Editor != nil:
 		owner = cursorOwnerEditor
 		widget = m.Editor.Area.Cursor()
 		widget = editorCursorFromProjection(widget, m.Editor, projection)
-		origin = l.editorCursorOrigin(searchHeight)
+		origin = l.editorCursorOrigin()
 	}
 	if owner == cursorOwnerNone {
 		return nil

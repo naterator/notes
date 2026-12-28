@@ -140,6 +140,9 @@ func (m *Model) settingsView() string {
 				if r.Key == "editor" && value == "[]" {
 					value = "Use environment/TUI"
 				}
+				if r.Key == "tui.tree_sort" {
+					value = treeSortLabel(value)
+				}
 				label = clipText(termtext.Line(label), labelWidth)
 				label += strings.Repeat(" ", 1+labelWidth-lipgloss.Width(label)) + termtext.Line(value)
 			}

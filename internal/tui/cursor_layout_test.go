@@ -3,6 +3,7 @@
 package tui
 
 import (
+	"image"
 	"image/color"
 	"strings"
 	"testing"
@@ -13,46 +14,34 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/naterator/notes/pkg/notebook"
 )
 
-func TestScreenLayoutCursorOriginsTrackSearchHeightAndBodyFrame(t *testing.T) {
-	l := screenLayout{bodyHeight: 19}
-	for _, tc := range []struct {
-		name string
-		h    int
-		want struct{ editor, search, footer tea.Position }
-	}{
-		{name: "text logo", h: 5, want: struct{ editor, search, footer tea.Position }{
-			editor: tea.Position{X: 2, Y: 9}, search: tea.Position{X: 4, Y: 4}, footer: tea.Position{X: 2, Y: 27},
-		}},
-		{name: "native logo", h: 4, want: struct{ editor, search, footer tea.Position }{
-			editor: tea.Position{X: 2, Y: 8}, search: tea.Position{X: 4, Y: 3}, footer: tea.Position{X: 2, Y: 26},
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := l.editorCursorOrigin(tc.h); got != tc.want.editor {
-				t.Fatalf("editor origin = %+v, want %+v", got, tc.want.editor)
-			}
-			if got := l.searchCursorOrigin(tc.h); got != tc.want.search {
-				t.Fatalf("search origin = %+v, want %+v", got, tc.want.search)
-			}
-			if got := l.footerCursorOrigin(tc.h); got != tc.want.footer {
-				t.Fatalf("footer origin = %+v, want %+v", got, tc.want.footer)
-			}
-		})
+func TestScreenLayoutCursorOriginsUseRetiredSearchBarRows(t *testing.T) {
+	l := layoutFor(100, 30)
+	if l.bodyHeight != 24 {
+		t.Fatalf("bodyHeight = %d, want 24 rows after removing the search bar", l.bodyHeight)
+	}
+	if got, want := l.editorCursorOrigin(), (tea.Position{X: 2, Y: 4}); got != want {
+		t.Fatalf("editor origin = %+v, want %+v", got, want)
+	}
+	if got, want := l.footerCursorOrigin(), (tea.Position{X: 2, Y: 27}); got != want {
+		t.Fatalf("footer origin = %+v, want %+v", got, want)
 	}
 }
 
-func TestPaletteCursorOriginUsesCenteredPanelAndPrompt(t *testing.T) {
+func TestPaletteCursorOriginUsesCenteredPanelAndPromptRow(t *testing.T) {
 	l := screenLayout{}
-	got := l.paletteCursorOrigin(100, 30, 56, 28)
-	want := tea.Position{X: 24, Y: 4}
-	if got != want {
-		t.Fatalf("palette input origin = %+v, want %+v", got, want)
+	overlay := image.Rect(22, 1, 78, 29)
+	if got, want := l.paletteCursorOrigin(overlay, 3), (tea.Position{X: 24, Y: 4}); got != want {
+		t.Fatalf("general palette input origin = %+v, want %+v", got, want)
+	}
+	if got, want := l.paletteCursorOrigin(overlay, 2), (tea.Position{X: 24, Y: 3}); got != want {
+		t.Fatalf("notes picker input origin = %+v, want %+v", got, want)
 	}
 }
 
-func TestSearchCursorMatchesRenderedQuery(t *testing.T) {
+func TestPickerCursorMatchesRenderedQuery(t *testing.T) {
 	for _, logo := range []struct {
 		name  string
 		phase logoPhase
@@ -63,9 +52,11 @@ func TestSearchCursorMatchesRenderedQuery(t *testing.T) {
 		t.Run(logo.name, func(t *testing.T) {
 			m := modelFixture(t, "vim")
 			m.Config.Color = "always"
+			m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
 			m.Update(tea.ColorProfileMsg{Profile: colorprofile.ANSI256})
 			m.logoPhase = logo.phase
 			m.logoCols = logoColumns(fallbackCellWidth, fallbackCellHeight)
+			m.openNotebookPicker(allGroupKey)
 
 			assertCursor := func(text string, atEnd bool) {
 				t.Helper()
@@ -81,16 +72,14 @@ func TestSearchCursorMatchesRenderedQuery(t *testing.T) {
 					}
 					want := tea.Position{X: col, Y: row}
 					if view.Cursor == nil || view.Cursor.Position != want {
-						t.Fatalf("cursor = %+v, want %+v for search text %q", view.Cursor, want, text)
+						t.Fatalf("cursor = %+v, want %+v for picker text %q on row %d: %q", view.Cursor, want, text, row, line)
 					}
 					return
 				}
-				t.Fatalf("search text %q not found in the rendered frame", text)
+				t.Fatalf("picker text %q not found in the rendered frame", text)
 			}
 
-			press(m, tea.KeyEsc, "", 0)
-			assertCursor(m.Query.Placeholder, false)
-			press(m, 'i', "i", 0)
+			assertCursor(m.palettePlaceholder(), false)
 			press(m, '界', "界", 0)
 			assertCursor("界", true)
 		})
@@ -185,7 +174,7 @@ func TestCursorShapesFollowNeovimModesAndOperators(t *testing.T) {
 			}
 		})
 	}
-	for _, owner := range []cursorOwner{cursorOwnerSearch, cursorOwnerFooter, cursorOwnerPalette} {
+	for _, owner := range []cursorOwner{cursorOwnerFooter, cursorOwnerPalette} {
 		if got := cursorShapeForOwner(owner, "vim", "INSERT", ""); got != tea.CursorBlock {
 			t.Fatalf("owner %d shape = %v, want block", owner, got)
 		}
@@ -193,17 +182,7 @@ func TestCursorShapesFollowNeovimModesAndOperators(t *testing.T) {
 }
 
 func TestFrameCursorUsesFocusedInputAndEditorProjection(t *testing.T) {
-	m := &Model{Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Query: textinput.New()}
-	m.Query.Focus()
-	m.Query.SetValue("界")
-	m.Query.CursorEnd()
-	cursorWidgetCursor(&m.Query, true)
-	search := m.frameCursor(m.layout(), nil)
-	if search == nil || search.Position != (tea.Position{X: 8, Y: 4}) || search.Shape != tea.CursorBlock {
-		t.Fatalf("search frame cursor = %+v, want 8,4 block", search)
-	}
-
-	m.Focus = "editor"
+	m := &Model{Width: 100, Height: 30, Focus: "editor", Active: &notebook.Note{ID: "question.md"}}
 	m.Editor = ptrEditor(NewEditor("vim", "**界**"))
 	m.Editor.SetSize(30, 8)
 	m.Editor.Area.Focus()
@@ -220,8 +199,8 @@ func TestFrameCursorUsesFocusedInputAndEditorProjection(t *testing.T) {
 		}},
 	}
 	editor := m.frameCursor(m.layout(), &p)
-	if editor == nil || editor.Position != (tea.Position{X: 3, Y: 9}) || editor.Shape != tea.CursorBlock {
-		t.Fatalf("editor frame cursor = %+v, want projected 3,9 block", editor)
+	if editor == nil || editor.Position != (tea.Position{X: 3, Y: 4}) || editor.Shape != tea.CursorBlock {
+		t.Fatalf("editor frame cursor = %+v, want projected 3,4 block", editor)
 	}
 
 	m.Overlay = "help"

@@ -8,24 +8,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
 	"sync"
 )
 
-const (
-	paletteRecentLimit = 50
-	palettePickLimit   = 50
-)
+const paletteRecentLimit = 50
 
-// paletteRecentsState is intentionally small and JSON-friendly. Notes are
-// stored as notebook IDs; picks map a normalized query to the chosen item ID.
-// PickOrder makes pruning deterministic without relying on map iteration.
+// paletteRecentsState deliberately stores only opened note IDs. Search
+// queries, excerpts and source text never enter durable palette state.
 type paletteRecentsState struct {
-	Version   int               `json:"version"`
-	Notes     []string          `json:"notes"`
-	Picks     map[string]string `json:"picks"`
-	PickOrder []string          `json:"pick_order,omitempty"`
+	Version int      `json:"version"`
+	Notes   []string `json:"notes"`
 }
 
 type paletteRecentsStore struct {
@@ -100,68 +92,14 @@ func paletteRecentsPath(stateDir, notebook string) string {
 }
 
 func emptyPaletteRecentsState() paletteRecentsState {
-	return paletteRecentsState{Version: 1, Picks: make(map[string]string)}
+	return paletteRecentsState{Version: 1}
 }
 
 func normalizePaletteRecentsState(state paletteRecentsState) paletteRecentsState {
 	if state.Version <= 0 {
 		state.Version = 1
 	}
-	if state.Picks == nil {
-		state.Picks = make(map[string]string)
-	}
 	state.Notes = uniquePaletteIDs(state.Notes, paletteRecentLimit)
-	// Normalize keys into a fresh map. Besides avoiding mutation while ranging,
-	// this handles hand-written files whose query keys contain surrounding
-	// whitespace or use a different case.
-	normalizedPicks := make(map[string]string, len(state.Picks))
-	rawQueries := make([]string, 0, len(state.Picks))
-	for rawQuery := range state.Picks {
-		rawQueries = append(rawQueries, rawQuery)
-	}
-	slices.Sort(rawQueries)
-	for _, rawQuery := range rawQueries {
-		item := state.Picks[rawQuery]
-		query := normalizePaletteQuery(rawQuery)
-		item = strings.TrimSpace(item)
-		if query == "" || item == "" {
-			continue
-		}
-		normalizedPicks[query] = item
-	}
-	state.Picks = normalizedPicks
-	order := make([]string, 0, len(state.PickOrder))
-	seen := make(map[string]struct{}, len(state.PickOrder))
-	for _, query := range state.PickOrder {
-		query = normalizePaletteQuery(query)
-		if query == "" || state.Picks[query] == "" {
-			continue
-		}
-		if _, ok := seen[query]; ok {
-			continue
-		}
-		seen[query] = struct{}{}
-		order = append(order, query)
-	}
-	// Older or hand-written files may contain picks without pick_order.
-	missingOrder := make([]string, 0, len(state.Picks))
-	for query := range state.Picks {
-		missingOrder = append(missingOrder, query)
-	}
-	slices.Sort(missingOrder)
-	for _, query := range missingOrder {
-		if _, ok := seen[query]; !ok {
-			order = append(order, query)
-			seen[query] = struct{}{}
-		}
-	}
-	if len(order) > palettePickLimit {
-		for _, query := range order[palettePickLimit:] {
-			delete(state.Picks, query)
-		}
-		order = order[:palettePickLimit]
-	}
-	state.PickOrder = order
 	return state
 }
 
@@ -182,10 +120,6 @@ func uniquePaletteIDs(values []string, limit int) []string {
 		}
 	}
 	return result
-}
-
-func normalizePaletteQuery(query string) string {
-	return strings.ToLower(strings.TrimSpace(query))
 }
 
 // Load reads the state. Missing, unreadable and malformed files intentionally
@@ -220,11 +154,6 @@ func (s *paletteRecentsStore) ensureLoadedLocked() {
 func clonePaletteRecentsState(state paletteRecentsState) paletteRecentsState {
 	copyState := state
 	copyState.Notes = append([]string(nil), state.Notes...)
-	copyState.PickOrder = append([]string(nil), state.PickOrder...)
-	copyState.Picks = make(map[string]string, len(state.Picks))
-	for query, item := range state.Picks {
-		copyState.Picks[query] = item
-	}
 	return copyState
 }
 
@@ -239,12 +168,6 @@ func (s *paletteRecentsStore) RecentNotes() []string {
 	return s.Snapshot().Notes
 }
 
-func (s *paletteRecentsStore) RememberedPick(query string) (string, bool) {
-	state := s.Snapshot()
-	item, ok := state.Picks[normalizePaletteQuery(query)]
-	return item, ok && item != ""
-}
-
 func (s *paletteRecentsStore) Path() string { return s.path }
 
 func (s *paletteRecentsStore) RecordNote(id string) error {
@@ -257,26 +180,6 @@ func (s *paletteRecentsStore) RecordNote(id string) error {
 	previous := clonePaletteRecentsState(s.state)
 	s.state.Notes = append([]string{id}, s.state.Notes...)
 	s.state.Notes = uniquePaletteIDs(s.state.Notes, paletteRecentLimit)
-	if err := s.writeLocked(); err != nil {
-		s.state = previous
-		return err
-	}
-	return nil
-}
-
-func (s *paletteRecentsStore) RecordPick(query, item string) error {
-	query, item = normalizePaletteQuery(query), strings.TrimSpace(item)
-	if query == "" || item == "" {
-		return nil
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.ensureLoadedLocked()
-	previous := clonePaletteRecentsState(s.state)
-	delete(s.state.Picks, query)
-	s.state.PickOrder = append([]string{query}, s.state.PickOrder...)
-	s.state.Picks[query] = item
-	s.state = normalizePaletteRecentsState(s.state)
 	if err := s.writeLocked(); err != nil {
 		s.state = previous
 		return err
@@ -302,12 +205,6 @@ func (s *paletteRecentsStore) Prune(exists func(string) bool) error {
 		}
 	}
 	s.state.Notes = uniquePaletteIDs(notes, paletteRecentLimit)
-	for query, id := range s.state.Picks {
-		if !exists(id) {
-			delete(s.state.Picks, query)
-		}
-	}
-	s.state = normalizePaletteRecentsState(s.state)
 	if err := s.writeLocked(); err != nil {
 		s.state = previous
 		return err

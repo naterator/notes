@@ -12,7 +12,7 @@ import (
 )
 
 func TestTreeStateRestoresNestedExpansionAndSelection(t *testing.T) {
-	base := modelFixture(t, "vim")
+	base := plainModelFixture(t, "vim")
 	if _, err := base.Store.Create(context.Background(), notebook.NewOptions{
 		Title: "Project note", Path: "project.md", Tags: []string{"work/project"},
 	}); err != nil {
@@ -45,7 +45,7 @@ func TestTreeStateRestoresNestedExpansionAndSelection(t *testing.T) {
 }
 
 func TestTreeStateSeparatesSyntheticAndRealCollisions(t *testing.T) {
-	base := modelFixture(t, "vim")
+	base := plainModelFixture(t, "vim")
 	for _, note := range []notebook.NewOptions{
 		{Title: "Real all", Path: "real-all.md", Tags: []string{"all"}},
 		{Title: "Real untagged", Path: "real-untagged.md", Tags: []string{"untagged"}},
@@ -97,7 +97,7 @@ func TestTreeStateSeparatesSyntheticAndRealCollisions(t *testing.T) {
 }
 
 func TestTreeStateIgnoresStalePathsAndHonorsEmptyExpansion(t *testing.T) {
-	base := modelFixture(t, "vim")
+	base := plainModelFixture(t, "vim")
 	c := base.Config
 	c.TUI.TreeExpanded = ""
 	c.TUI.TreeSelected = "missing/path"
@@ -116,16 +116,16 @@ func TestTreeStateIgnoresStalePathsAndHonorsEmptyExpansion(t *testing.T) {
 	}
 }
 
-func TestFreshTreeStateKeepsSearchEnterOpeningFirstNote(t *testing.T) {
-	m := modelFixture(t, "vim")
+func TestFreshTreeStateEnterOpensFirstNote(t *testing.T) {
+	m := modelFixture(t, "vim") // keep the startup picker overlay for this check
 	press(m, tea.KeyEnter, "", 0)
 	if m.Active == nil || m.Active.ID != "question.md" {
-		t.Fatalf("fresh search Enter opened %v, want question.md", m.Active)
+		t.Fatalf("fresh Enter opened %v, want question.md", m.Active)
 	}
 }
 
 func TestTreeStateDropsSelectionWhenTagDisappears(t *testing.T) {
-	base := modelFixture(t, "vim")
+	base := plainModelFixture(t, "vim")
 	_, err := base.Store.Create(t.Context(), notebook.NewOptions{
 		Title: "Project", Path: "project.md", Tags: []string{"work/project"},
 	})
@@ -154,7 +154,7 @@ func TestTreeStateDropsSelectionWhenTagDisappears(t *testing.T) {
 }
 
 func TestTreeStateValuesAreStableAndFilterStaleEntries(t *testing.T) {
-	base := modelFixture(t, "vim")
+	base := plainModelFixture(t, "vim")
 	if _, err := base.Store.Create(context.Background(), notebook.NewOptions{
 		Title: "Work note", Path: "work.md", Tags: []string{"work"},
 	}); err != nil {

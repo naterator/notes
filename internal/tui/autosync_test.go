@@ -194,6 +194,9 @@ func TestLaunchSyncProtectsIgnoredPaths(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			m, remote := launchFixture(t)
+			// Dismiss the startup picker so the test opens and refreshes the
+			// active note through the normal editing layout.
+			press(m, tea.KeyEsc, "", 0)
 			repo := m.Store.Repo
 			appendTestExclude(t, repo, "local.md", "private/")
 			writeTestNote(t, repo, "local.md", "# Private local\n")
@@ -348,9 +351,9 @@ func TestAutosyncRunsBehindPassiveDialogs(t *testing.T) {
 
 func TestSyncKeepsPaletteSelection(t *testing.T) {
 	m := modelFixture(t, "vim")
-	m.openNotePalette()
+	m.openNotebookPicker(allGroupKey)
 	find := func(id string) int {
-		for i, item := range m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value()) {
+		for i, item := range m.pickerItems() {
 			if item.noteID == id {
 				return i
 			}

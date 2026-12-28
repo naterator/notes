@@ -25,7 +25,7 @@ func (m *Model) startTreeSelection() {
 }
 
 func (m *Model) treeSelectionRange() (first, last int, ok bool) {
-	if !m.treeSelection.active || len(m.Rows) == 0 {
+	if !m.treeSelection.active || len(m.Rows) == 0 || m.Selected < 0 || m.Selected >= len(m.Rows) {
 		return 0, 0, false
 	}
 	anchor := m.treeSelection.anchor
@@ -34,16 +34,20 @@ func (m *Model) treeSelectionRange() (first, last int, ok bool) {
 			return min(i, m.Selected), max(i, m.Selected), true
 		}
 	}
-	for i, row := range m.Rows {
-		if anchor.ID != "" && row.ID == anchor.ID {
-			return min(i, m.Selected), max(i, m.Selected), true
-		}
-	}
-	return m.Selected, m.Selected, true
+	// A missing anchor is never resolved by note ID: the same note can appear
+	// under several groups, and falling back to the first match could stretch
+	// the range across unrelated rows.
+	return 0, 0, false
 }
 
 func (m *Model) focusedNoteIDs() []string {
-	if first, last, ok := m.treeSelectionRange(); m.Focus == "tree" && ok {
+	if m.Focus == "tree" && m.treeSelection.active {
+		first, last, ok := m.treeSelectionRange()
+		if !ok {
+			// A visual selection with a missing anchor must refuse batch work
+			// rather than fall back to whatever row the cursor happens to be on.
+			return nil
+		}
 		var ids []string
 		seen := make(map[string]bool)
 		for _, row := range m.Rows[first : last+1] {
@@ -98,11 +102,6 @@ func (m *Model) revealOpenNote(note notebook.Note) {
 		m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
 	}
 	m.Expanded[m.selectedTagKey()] = true
-	query := strings.ToLower(m.Query.Value())
-	if query != "" && !strings.Contains(strings.ToLower(note.Title+"\n"+string(note.Content)), query) {
-		m.Query.SetValue("")
-		m.QueryVim = nil
-	}
 	m.rebuildRows()
 	selectRow(m.selectedTagKey())
 }

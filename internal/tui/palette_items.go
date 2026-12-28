@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/naterator/notes/pkg/notebook"
 )
@@ -22,19 +21,11 @@ const (
 )
 
 // paletteContentItems builds the notebook-backed rows from the model's
-// in-memory snapshot. It deliberately never scans note content beyond the
-// active note's headings; the all-notes search pane remains the full-text
-// search surface.
+// snapshot and the picker's stored match results. It never scans note bodies;
+// full-text matching runs in the picker worker.
 func (m *Model) paletteContentItems() []commandItem {
 	var items []commandItem
 	recentIDs := m.paletteRecentNoteIDs()
-	recentIndex := make(map[string]int, len(recentIDs))
-	for i, id := range recentIDs {
-		if i >= 5 {
-			break
-		}
-		recentIndex[id] = i
-	}
 	known := make(map[string]bool, len(m.Notes))
 	for _, note := range m.Notes {
 		known[note.ID] = true
@@ -52,35 +43,79 @@ func (m *Model) paletteContentItems() []commandItem {
 				_ = store.Prune(func(id string) bool { return known[id] })
 			}
 			recentIDs = storeRecentIDs(m.paletteRecents())
-			recentIndex = make(map[string]int, len(recentIDs))
-			for i, id := range recentIDs {
-				if i >= 5 {
-					break
-				}
-				recentIndex[id] = i
-			}
 		}
 	}
-	now := time.Now()
-	for order, note := range m.Notes {
-		item := commandItem{
+	recentIndex := make(map[string]int, len(recentIDs))
+	for i, id := range recentIDs {
+		if i >= 5 {
+			break
+		}
+		if _, seen := recentIndex[id]; !seen {
+			recentIndex[id] = i
+		}
+	}
+
+	p := &m.picker
+	_, promptQuery := pickerModeQuery(m.CommandPrompt.Value())
+	promptQuery = strings.TrimSpace(promptQuery)
+	matches := p.matches
+	if !p.active {
+		// Direct setOverlay("command") callers (tests and previews) still see
+		// a metadata-only note list without triggering a body scan.
+		order := normalizeTreeSort(m.Config.TUI.TreeSort)
+		if computed, _, err := matchNotebook(m.Context, m.Notes, allGroupKey, "", order); err == nil {
+			matches = computed
+		}
+	}
+	staleNotes := p.active && (p.kind != pickerGeneral || p.mode != 0 || !p.matched || p.matchedQuery != promptQuery || p.matchedScope != allGroupKey)
+	emptyQuery := promptQuery == ""
+	noteItem := func(index int, section string, order int) commandItem {
+		match := matches[index]
+		return commandItem{
 			kind:       paletteNoteItem,
-			label:      note.Title,
-			noteID:     note.ID,
-			secondary:  paletteNoteSecondary(note, now),
-			completion: note.ID,
+			label:      match.Note.Title,
+			noteID:     match.Note.ID,
+			secondary:  match.Snippet,
+			completion: match.Note.ID,
 			group:      paletteNotes,
 			order:      order,
+			rank:       match.Rank,
+			matchScore: len(matches) - index,
 			recent:     1,
+			section:    section,
+			notebook:   &matches[index],
+			stale:      staleNotes,
 		}
-		if recent, ok := recentIndex[note.ID]; ok {
-			item.section = "Recent"
-			item.recent = 0
-			item.order = recent
-		} else {
-			item.section = "Notes"
+	}
+	if emptyQuery {
+		seen := make(map[string]bool, len(matches))
+		byID := make(map[string]int, len(matches))
+		for i := range matches {
+			byID[matches[i].Note.ID] = i
 		}
-		items = append(items, item)
+		limit := min(5, len(recentIDs))
+		for _, id := range recentIDs[:limit] {
+			index, ok := byID[id]
+			if !ok || seen[id] {
+				continue
+			}
+			seen[id] = true
+			items = append(items, noteItem(index, "Recent", recentIndex[id]))
+		}
+		order := 0
+		for i := range matches {
+			id := matches[i].Note.ID
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			items = append(items, noteItem(i, "Notes", order))
+			order++
+		}
+	} else {
+		for i := range matches {
+			items = append(items, noteItem(i, "Notes", i))
+		}
 	}
 
 	counts, _ := notebook.TagTree(m.Notes)
@@ -102,8 +137,7 @@ func (m *Model) paletteContentItems() []commandItem {
 			recent:     1,
 		})
 	}
-	prefix, _ := palettePrefix(strings.TrimSpace(m.CommandPrompt.Value()))
-	if prefix == '@' && m.Active != nil {
+	if prefix, _ := palettePrefix(strings.TrimSpace(m.CommandPrompt.Value())); prefix == '@' && m.Active != nil {
 		note := *m.Active
 		if m.Editor != nil {
 			// The outline follows the live buffer, including unsaved headings,
@@ -124,39 +158,6 @@ func storeRecentIDs(store *paletteRecentsStore) []string {
 		return nil
 	}
 	return store.RecentNotes()
-}
-
-func paletteNoteSecondary(note notebook.Note, now time.Time) string {
-	parts := make([]string, 0, 2)
-	if note.Category != "" && note.Category != "." {
-		parts = append(parts, note.Category)
-	}
-	if !note.ModifiedAt.IsZero() {
-		parts = append(parts, paletteRelativeTime(now.Sub(note.ModifiedAt)))
-	}
-	return strings.Join(parts, " · ")
-}
-
-func paletteRelativeTime(age time.Duration) string {
-	if age < 0 {
-		age = 0
-	}
-	switch {
-	case age < time.Minute:
-		return "now"
-	case age < time.Hour:
-		return fmt.Sprintf("%dm ago", int(age/time.Minute))
-	case age < 24*time.Hour:
-		return fmt.Sprintf("%dh ago", int(age/time.Hour))
-	case age < 7*24*time.Hour:
-		return fmt.Sprintf("%dd ago", int(age/(24*time.Hour)))
-	case age < 30*24*time.Hour:
-		return fmt.Sprintf("%dw ago", int(age/(7*24*time.Hour)))
-	case age < 365*24*time.Hour:
-		return fmt.Sprintf("%dmo ago", int(age/(30*24*time.Hour)))
-	default:
-		return fmt.Sprintf("%dy ago", int(age/(365*24*time.Hour)))
-	}
 }
 
 func paletteHeadingItems(note notebook.Note) []commandItem {

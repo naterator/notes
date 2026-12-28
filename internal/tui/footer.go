@@ -66,15 +66,18 @@ func (m *Model) footerHints() []footerHint {
 				leaderActionHint(leader, ActionDeleteNoteID, "delete"+count), {"esc", "cancel"},
 			}
 		}
-		return []footerHint{
-			{"enter", "open"}, {"V", "select"}, leaderActionHint(leader, ActionNewID, "new"),
-			leaderActionHint(leader, ActionMoveNoteID, "move"), leaderActionHint(leader, ActionDeleteNoteID, "delete"),
-			leaderActionHint(leader, ActionTagsID, "tags"), {"/", "search"}, {"?", "help"},
+		// Search and the tree sort shortcut come early so they stay visible in
+		// compact terminals even with many contextual tree actions.
+		hints := []footerHint{{"enter", "open"}, {"/", "search"}, leaderActionHint(leader, ActionSortTreeID, "sort")}
+		if m.Active != nil && m.Editor != nil {
+			hints = append(hints, footerHint{"tab", "editor"})
 		}
-	case ContextSearchInput:
-		return []footerHint{{"enter", "open"}, {"↑↓", "results"}, {"esc", "navigate"}, actionHint(ActionNextFocusID, "", "editor")}
-	case ContextSearchNavigation:
-		return []footerHint{{"j/k", "results"}, {"enter", "open"}, {"i", "edit query"}, actionHint(ActionNextFocusID, "", "editor")}
+		return append(hints,
+			footerHint{"V", "select"}, leaderActionHint(leader, ActionNewID, "new"),
+			leaderActionHint(leader, ActionMoveNoteID, "move"), leaderActionHint(leader, ActionDeleteNoteID, "delete"),
+			leaderActionHint(leader, ActionTagsID, "tags"),
+			footerHint{"?", "help"},
+		)
 	default:
 		return nil
 	}
@@ -111,7 +114,7 @@ func (m *Model) drawFooterHints(hints []footerHint, width int) string {
 
 func (m *Model) modePill() string {
 	p := m.palette()
-	mode, color := "SEARCH", p.Muted
+	mode, color := "TREE", p.Muted
 	switch m.Focus {
 	case "tree":
 		mode = "TREE"
@@ -143,8 +146,44 @@ func (m *Model) modePill() string {
 	return m.textStyle(p.Base, color).Bold(true).Render(" " + mode + " ")
 }
 
+// treeFooterNotice lists the specific tree sort/selection notices that should
+// stay ahead of a long active path when the tree is focused.
+func treeFooterNotice(message string) bool {
+	return message == treeSortFinishSelection || message == treeSelectionCleared || strings.HasPrefix(message, "Sort change not saved:")
+}
+
 func (m *Model) footerStatus() string {
 	parts := []string{m.modePill()}
+	treeFocused := m.Focus == "tree"
+	if treeFocused {
+		// The active tree order stays immediately beside [TREE] so a long note
+		// path cannot hide it.
+		parts = append(parts, "sort: "+treeSortLabel(m.Config.TUI.TreeSort))
+	}
+	progress := ""
+	if status := m.notebookWriteStatus(); status != "" {
+		progress = termtext.Line(status)
+	}
+	scan := ""
+	if len(m.ScanIssues) > 0 {
+		scan = scanSummary(len(m.ScanIssues))
+	}
+	message := ""
+	if m.Message != "" && m.Message != scan {
+		message = termtext.Line(m.Message)
+		// While the tree is focused its order is already shown beside [TREE];
+		// skip the redundant successful-toggle announcement.
+		if treeFocused && message == "Tree sort: "+treeSortLabel(m.Config.TUI.TreeSort) {
+			message = ""
+		}
+	}
+	// Only the tree-specific order/selection notices move ahead of the path,
+	// and only while the tree is focused. Every other status keeps its normal
+	// mode · path · sync · scan · progress · message ordering.
+	priorityNotice := treeFocused && message != "" && treeFooterNotice(message)
+	if priorityNotice {
+		parts = append(parts, message)
+	}
 	if m.Active != nil {
 		note := termtext.Line(m.Active.ID)
 		if m.Dirty {
@@ -167,20 +206,14 @@ func (m *Model) footerStatus() string {
 		}
 		parts = append(parts, "synced "+duration+" ago")
 	}
-	if len(m.ScanIssues) > 0 {
-		parts = append(parts, scanSummary(len(m.ScanIssues)))
+	if scan != "" {
+		parts = append(parts, scan)
 	}
-	if m.Focus == "search" && m.Query.Value() != "" && m.Selected >= 0 && m.Selected < len(m.Rows) {
-		row := m.Rows[m.Selected]
-		if !row.Root && row.Snippet != "" {
-			parts = append(parts, "match: "+termtext.Line(row.Snippet))
-		}
+	if progress != "" {
+		parts = append(parts, progress)
 	}
-	if progress := m.notebookWriteStatus(); progress != "" {
-		parts = append(parts, termtext.Line(progress))
-	}
-	if m.Message != "" && m.Message != scanSummary(len(m.ScanIssues)) {
-		parts = append(parts, termtext.Line(m.Message))
+	if message != "" && !priorityNotice {
+		parts = append(parts, message)
 	}
 	return strings.Join(parts, " · ")
 }

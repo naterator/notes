@@ -24,7 +24,7 @@ func TestEditorFrameNativeCursorAcrossFocusAndModes(t *testing.T) {
 	m.focus("editor")
 	text := "# Test\r\n" + strings.Repeat("word ", 28) + "end\r\n"
 	m.Editor.replaceText(text, 0)
-	origin := m.layout().editorCursorOrigin(m.searchBarHeight())
+	origin := m.layout().editorCursorOrigin()
 	assertCursor(origin.X, origin.Y, tea.CursorBlock)
 	press(m, 'd', "d", 0)
 	assertCursor(origin.X, origin.Y, tea.CursorUnderline)
@@ -46,21 +46,23 @@ func TestEditorFrameNativeCursorAcrossFocusAndModes(t *testing.T) {
 	}
 	for _, key := range []rune{'/', '?'} {
 		press(m, key, string(key), 0)
-		footer := m.layout().footerCursorOrigin(m.searchBarHeight())
+		footer := m.layout().footerCursorOrigin()
 		assertCursor(footer.X+1, footer.Y, tea.CursorBlock)
 		press(m, tea.KeyEsc, "", 0)
 	}
 	press(m, ':', ":", 0)
-	palette := m.layout().paletteCursorOrigin(m.Width, m.Height, m.commandPaletteWidth(), m.commandPaletteHeight())
+	_ = m.View()
+	palette := m.layout().paletteCursorOrigin(m.pointerFrame.overlay, m.palettePromptRow())
 	assertCursor(palette.X+3, palette.Y, tea.CursorBlock)
 	press(m, tea.KeyEsc, "", 0)
 	m.focus("tree")
 	if cursor := m.View().Cursor; cursor != nil {
 		t.Fatalf("tree unexpectedly owns a cursor: %+v", cursor)
 	}
-	m.focus("search")
-	search := m.layout().searchCursorOrigin(m.searchBarHeight())
-	assertCursor(search.X+2, search.Y, tea.CursorBlock)
+	m.openNotebookPicker(allGroupKey)
+	_ = m.View()
+	picker := m.layout().paletteCursorOrigin(m.pointerFrame.overlay, m.palettePromptRow())
+	assertCursor(picker.X+2, picker.Y, tea.CursorBlock)
 }
 
 func TestVimReplaceRestoresOverwrittenCharactersAndUndoesAsOneEdit(t *testing.T) {

@@ -19,39 +19,31 @@ const (
 	minimumEditorWidth = 24
 )
 
-// The native image spans the four-row card and carries its own transparent
-// margins. The three-row text badge gets one blank row above and below it.
-func (m *Model) searchBarHeight() int {
-	if m.logoPhase == logoVisible && m.colored() {
-		return nativeLogoHeight
-	}
-	return textLogoHeight + 2
-}
-
 // All panes share this cell budget so padding cannot hide the status/footer.
 type screenLayout struct {
 	width, bodyHeight, editorWidth, sidebarWidth int
 }
 
-func layoutFor(width, height, searchHeight int) screenLayout {
+// layoutFor gives the editor and tree the rows the retired permanent search
+// bar used to reserve. The frame still has its top and bottom margins and the
+// two blank separator rows around the body and footer.
+func layoutFor(width, height int) screenLayout {
 	width, height = max(80, width), max(16, height)
 	inner := width - 4
 	sidebar := min(34, max(24, inner/4))
-	// Reserve the top and bottom frame margins, two blank separator rows,
-	// and the status and shortcut rows.
-	return screenLayout{inner, height - searchHeight - 6, inner - sidebar - 2, sidebar}
+	return screenLayout{inner, height - 6, inner - sidebar - 2, sidebar}
 }
 
 // paneAppearance describes the geometry and visual intensity of the two
-// secondary panes. Brightness is a multiplier: 1 is the normal appearance
-// and .5 is the inactive/dimmed appearance.
+// panes. Brightness is a multiplier: 1 is the normal appearance and .5 is the
+// inactive/dimmed appearance.
 type paneAppearance struct {
-	sidebarWidth                        int
-	searchBrightness, sidebarBrightness float64
+	sidebarWidth      int
+	sidebarBrightness float64
 }
 
 func (m *Model) baseLayout() screenLayout {
-	return layoutFor(m.Width, m.Height, m.searchBarHeight())
+	return layoutFor(m.Width, m.Height)
 }
 
 // treeViewport returns the rows visible in the tree for the given content
@@ -69,6 +61,12 @@ func (m *Model) treeViewport(height int) (start, end int) {
 	return start, end
 }
 
+func (m *Model) treePaneTitle() string {
+	// Keep the complete heading readable at the compact sidebar width. The
+	// active tree order is shown in the footer status while the tree is focused.
+	return "Tags / notes"
+}
+
 func (m *Model) desiredPaneAppearance() paneAppearance {
 	base := m.baseLayout()
 	sidebar := base.sidebarWidth
@@ -80,7 +78,7 @@ func (m *Model) desiredPaneAppearance() paneAppearance {
 		// marker. Add the same six cells here so an untruncated visible label
 		// remains untruncated after the row is rendered.
 		start, end := m.treeViewport(base.treeHeight())
-		maxLabel := lipgloss.Width("Tags / notes")
+		maxLabel := lipgloss.Width(m.treePaneTitle())
 		for _, row := range m.Rows[start:end] {
 			maxLabel = max(maxLabel, lipgloss.Width(termtext.Line(row.Label)))
 		}
@@ -90,14 +88,11 @@ func (m *Model) desiredPaneAppearance() paneAppearance {
 		// editor's width from the left.
 		sidebar = min(sidebar, base.width-2-minimumEditorWidth)
 	}
-	searchBrightness, sidebarBrightness := .5, .5
-	if m.Focus == "search" {
-		searchBrightness = 1
-	}
+	sidebarBrightness := .5
 	if m.Focus == "tree" {
 		sidebarBrightness = 1
 	}
-	return paneAppearance{sidebarWidth: sidebar, searchBrightness: searchBrightness, sidebarBrightness: sidebarBrightness}
+	return paneAppearance{sidebarWidth: sidebar, sidebarBrightness: sidebarBrightness}
 }
 
 // paneAppearance is deliberately the only read path for pane geometry. When
@@ -126,7 +121,6 @@ func (l screenLayout) editorSize() (int, int) { return l.editorWidth - 2, l.body
 func (l screenLayout) treeHeight() int { return l.bodyHeight - 4 }
 
 func (m *Model) sizeEditor() {
-	m.searchHeight = m.searchBarHeight()
 	if m.Editor != nil {
 		width, height := m.layout().editorSize()
 		compact := m.editorLayoutCompact()

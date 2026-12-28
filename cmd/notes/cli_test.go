@@ -512,7 +512,7 @@ func TestNewlineNamedExistingNotesRequireSafeOutput(t *testing.T) {
 		t.Fatalf("line output was partial or accepted newline path: %q, %v", out, err)
 	}
 	wantNUL := "a.md\x00" + unsafeCategoryName + "/nested.md\x00" + id + "\x00"
-	if out, err := run(t, "", append(args, "list", "--relative", "--print0")...); err != nil || out != wantNUL {
+	if out, err := run(t, "", append(args, "list", "--relative", "--print0", "--sort", "path")...); err != nil || out != wantNUL {
 		t.Fatalf("NUL output lost newline path: %q, %v", out, err)
 	}
 	if out, err := run(t, "", append(args, "categories")...); ExitCode(err) != 2 || out != "" {
@@ -802,7 +802,7 @@ func TestCLIScopedFiltersAndTagCounts(t *testing.T) {
 
 	list := func(extra ...string) []string {
 		t.Helper()
-		command := append(append([]string{}, args...), "list", "--relative")
+		command := append(append([]string{}, args...), "list", "--relative", "--sort", "path")
 		command = append(command, extra...)
 		out, err := run(t, "", command...)
 		if err != nil {

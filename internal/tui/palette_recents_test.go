@@ -9,10 +9,11 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 )
 
-func TestPaletteRecentsPersistPerNotebook(t *testing.T) {
+func TestPaletteRecentsPersistPerNotebookWithoutQueryHistory(t *testing.T) {
 	t.Parallel()
 
 	stateDir := t.TempDir()
@@ -32,16 +33,17 @@ func TestPaletteRecentsPersistPerNotebook(t *testing.T) {
 			t.Fatalf("RecordNote(%q): %v", id, err)
 		}
 	}
-	if err := a.RecordPick("  Open  ", "first"); err != nil {
-		t.Fatalf("RecordPick: %v", err)
-	}
 
 	restarted := newPaletteRecentsStore(stateDir, notebookA)
 	if got, want := restarted.RecentNotes(), []string{"first", "second"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("restarted notes = %v, want %v", got, want)
 	}
-	if got, ok := restarted.RememberedPick("OPEN"); !ok || got != "first" {
-		t.Fatalf("restarted pick = %q, %v; want first, true", got, ok)
+	raw, err := os.ReadFile(restarted.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "picks") || strings.Contains(string(raw), "pick_order") {
+		t.Fatalf("recents persisted query-to-pick history: %s", raw)
 	}
 
 	b := newPaletteRecentsStore(stateDir, notebookB)
@@ -79,7 +81,7 @@ func TestPaletteRecentsMissingAndCorruptAreEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := newPaletteRecentsStore(stateDir, notebook)
-	if got := missing.Snapshot(); len(got.Notes) != 0 || len(got.Picks) != 0 {
+	if got := missing.Snapshot(); len(got.Notes) != 0 {
 		t.Fatalf("missing state = %#v, want empty", got)
 	}
 
@@ -90,7 +92,7 @@ func TestPaletteRecentsMissingAndCorruptAreEmpty(t *testing.T) {
 		t.Fatal(err)
 	}
 	corrupt := newPaletteRecentsStore(stateDir, notebook)
-	if got := corrupt.Snapshot(); len(got.Notes) != 0 || len(got.Picks) != 0 {
+	if got := corrupt.Snapshot(); len(got.Notes) != 0 {
 		t.Fatalf("corrupt state = %#v, want empty", got)
 	}
 	if err := corrupt.Load(); err != nil {
@@ -98,7 +100,7 @@ func TestPaletteRecentsMissingAndCorruptAreEmpty(t *testing.T) {
 	}
 }
 
-func TestPaletteRecentsNormalizesHandWrittenState(t *testing.T) {
+func TestPaletteRecentsLoadsLegacyPicksWithoutKeepingThem(t *testing.T) {
 	t.Parallel()
 
 	stateDir := t.TempDir()
@@ -110,8 +112,8 @@ func TestPaletteRecentsNormalizesHandWrittenState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(store.Path()), 0700); err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"version":1,"notes":["a","a",""],"picks":{" Open ":" first ","bad":""},"pick_order":[" OPEN ","bad"]}`)
-	if err := os.WriteFile(store.Path(), raw, 0600); err != nil {
+	legacy := []byte(`{"version":1,"notes":["a","a",""],"picks":{"secret full-text query":"a"},"pick_order":["secret full-text query"]}`)
+	if err := os.WriteFile(store.Path(), legacy, 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Load(); err != nil {
@@ -120,11 +122,15 @@ func TestPaletteRecentsNormalizesHandWrittenState(t *testing.T) {
 	if got, want := store.RecentNotes(), []string{"a"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("normalized notes = %v, want %v", got, want)
 	}
-	if got, ok := store.RememberedPick("open"); !ok || got != "first" {
-		t.Fatalf("normalized pick = %q, %v; want first, true", got, ok)
+	if err := store.RecordNote("b"); err != nil {
+		t.Fatal(err)
 	}
-	if got, want := store.Snapshot().PickOrder, []string{"open"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("normalized pick order = %v, want %v", got, want)
+	raw, err := os.ReadFile(store.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "secret full-text query") || strings.Contains(string(raw), "picks") {
+		t.Fatalf("legacy query history survived rewrite: %s", raw)
 	}
 }
 
@@ -145,17 +151,8 @@ func TestPaletteRecentsCapsPrunesAndWritesAtomically(t *testing.T) {
 	if got := store.RecentNotes(); len(got) != paletteRecentLimit || got[0] != "54" || got[len(got)-1] != "5" {
 		t.Fatalf("capped recents = len %d, first %q, last %q; want len 50, first 54, last 5", len(got), got[0], got[len(got)-1])
 	}
-	if err := store.RecordPick("open", "54"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.RecordPick("edit", "missing"); err != nil {
-		t.Fatal(err)
-	}
 	if err := store.Prune(func(id string) bool { return id != "missing" && id != "7" }); err != nil {
 		t.Fatalf("Prune: %v", err)
-	}
-	if got, ok := store.RememberedPick("edit"); ok || got != "" {
-		t.Fatalf("pruned pick = %q, %v; want empty, false", got, ok)
 	}
 	for _, id := range store.RecentNotes() {
 		if id == "7" {

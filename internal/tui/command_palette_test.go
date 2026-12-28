@@ -30,16 +30,17 @@ func TestCommandPaletteFiltersAndRunsSelection(t *testing.T) {
 		}
 	}
 
-	for _, r := range "focus" {
+	for _, r := range "focus tag" {
 		press(m, r, string(r), 0)
 	}
+	settlePicker(t, m)
 	frame := ansi.Strip(m.View().Content)
-	if !strings.Contains(frame, "› Focus all-notes search") || strings.Contains(frame, "Save note") {
+	if !strings.Contains(frame, "› Focus tag tree") || strings.Contains(frame, "Save note") {
 		t.Fatalf("filter did not narrow or reset selection: %q", frame)
 	}
 	press(m, 'j', "", tea.ModCtrl)
 	if !strings.Contains(ansi.Strip(m.View().Content), "› Focus tag tree") {
-		t.Fatal("Ctrl+J did not select the next matching command")
+		t.Fatal("Ctrl+J did not keep the single matching command selected")
 	}
 	press(m, tea.KeyEnter, "", 0)
 	if m.Overlay != "" || m.Focus != "tree" {
@@ -76,7 +77,7 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 		}
 		return ""
 	}
-	search, tree := findLine("Focus all-notes search"), findLine("Focus tag tree")
+	search, tree := findLine("Search all notes"), findLine("Focus tag tree")
 	if search == "" || tree == "" {
 		t.Fatalf("palette omitted navigation rows: search=%q tree=%q", search, tree)
 	}
@@ -95,13 +96,13 @@ func TestCommandPaletteFillsHeightAndAlignsShortcutColumns(t *testing.T) {
 	if searchCommand < 0 || treeCommand < 0 || searchCommand != treeCommand {
 		t.Fatalf("command shortcuts are not aligned: search=%d tree=%d", searchCommand, treeCommand)
 	}
-	const footer = "↑/↓ Move · Enter Run · Esc Close"
+	const footer = "↑/↓ Move · Enter Run"
 	if !strings.Contains(lines[27], footer) {
 		t.Fatal("palette footer is not anchored near the bottom")
 	}
 	m.Update(tea.PasteMsg{Content: "search"})
 	lines = strings.Split(ansi.Strip(m.View().Content), "\n")
-	filteredSearch := findLine("Focus all-notes search")
+	filteredSearch := findLine("Search all notes")
 	if column(filteredSearch, "Ctrl+G a") != searchKey || column(filteredSearch, ":search") != searchCommand {
 		t.Fatal("filtering moved the shortcut columns")
 	}
@@ -126,12 +127,12 @@ func TestCommandPaletteSizesColumnsToContent(t *testing.T) {
 		}
 		return ""
 	}
-	search := findLine("Focus all-notes search")
+	search := findLine("Search all notes")
 	if search == "" {
 		t.Fatal("palette omitted the search command")
 	}
 	key := strings.Index(search, "Ctrl+G a")
-	descriptionEnd := strings.Index(search, "Focus all-notes search") + len("Focus all-notes search")
+	descriptionEnd := strings.Index(search, "Search all notes") + len("Search all notes")
 	if key < 0 || key-descriptionEnd > 14 {
 		t.Fatalf("shortcut column left an excessive gap: %q", search)
 	}
@@ -223,8 +224,12 @@ func TestCommandPaletteCancelPreservesEntry(t *testing.T) {
 				t.Fatal("Palette shortcut did not open the palette from text entry")
 			}
 			m.Update(tea.PasteMsg{Content: "no-such-command"})
+			if !strings.Contains(ansi.Strip(m.View().Content), "Updating…") {
+				t.Fatalf("pending palette did not mark results as updating: %q", ansi.Strip(m.View().Content))
+			}
+			settlePicker(t, m)
 			if !strings.Contains(ansi.Strip(m.View().Content), "No matching commands") {
-				t.Fatal("pasting a filter did not update the command list")
+				t.Fatalf("pasting a filter did not update the command list: %q", ansi.Strip(m.View().Content))
 			}
 			press(m, tea.KeyEsc, "", 0)
 			if m.Overlay != "" || m.Focus != "editor" || m.Editor.Mode != mode || !strings.HasPrefix(m.Editor.Value(), ":") {
@@ -277,7 +282,7 @@ func choosePaletteShortcut(t *testing.T, m *Model, keys string) tea.Cmd {
 	if m.Overlay != "command" {
 		t.Fatalf("palette did not open in this context: %q", m.Overlay)
 	}
-	items := m.matchingCommands(m.paletteCommands(), "")
+	items := m.pickerItems()
 	for i, item := range items {
 		if item.keys == keys {
 			for j := 0; j < i; j++ {
@@ -292,15 +297,6 @@ func choosePaletteShortcut(t *testing.T, m *Model, keys string) tea.Cmd {
 }
 
 func TestCommandPaletteRunsContextualActions(t *testing.T) {
-	t.Run("search", func(t *testing.T) {
-		m := modelFixture(t, "vim")
-		m.Query.SetValue("first second")
-		m.Query.CursorEnd()
-		choosePaletteShortcut(t, m, "ctrl+w")
-		if m.Overlay != "" || m.SearchMode != "INPUT" || strings.TrimSpace(m.Query.Value()) != "first" {
-			t.Fatalf("palette did not edit the search field: %q, %q", m.Overlay, m.Query.Value())
-		}
-	})
 	t.Run("tree", func(t *testing.T) {
 		m := modelFixture(t, "vim")
 		m.focus("tree")
@@ -312,7 +308,7 @@ func TestCommandPaletteRunsContextualActions(t *testing.T) {
 		if !m.highlightTreeRoot(allGroupKey) {
 			t.Fatal("All notes is missing")
 		}
-		choosePaletteShortcut(t, m, "enter")
+		choosePaletteShortcut(t, m, "right")
 		if m.Overlay != "" || !m.Expanded[allGroupKey] || m.Focus != "tree" {
 			t.Fatalf("palette did not expand All notes: %q, %v", m.Overlay, m.Expanded)
 		}

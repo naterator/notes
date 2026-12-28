@@ -9,55 +9,70 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-func TestSearchEditorKeepsUndoAndRejectsNewlines(t *testing.T) {
+func TestPickerPromptIsTemporaryPlainEntry(t *testing.T) {
 	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	m.openNotebookPicker(allGroupKey)
 	for _, r := range "alpha" {
 		press(m, r, string(r), 0)
 	}
-	press(m, tea.KeyEsc, "", 0)
-	if m.QueryVim == nil || m.QueryVim.Value() != "alpha" {
-		t.Fatalf("search editor was not initialized from the field: %#v", m.QueryVim)
+	if m.CommandPrompt.Value() != "alpha" || m.picker.query != "alpha" {
+		t.Fatalf("picker query = %q / %q", m.CommandPrompt.Value(), m.picker.query)
 	}
-	e := m.QueryVim
-
+	// 'i' is ordinary query text while the picker prompt owns input; there is
+	// no separate Vim navigation mode after Esc.
 	press(m, 'i', "i", 0)
-	press(m, 'x', "x", 0)
+	if m.CommandPrompt.Value() != "alphai" {
+		t.Fatalf("letter key was not text in the picker: %q", m.CommandPrompt.Value())
+	}
 	press(m, tea.KeyEsc, "", 0)
-	if got := m.Query.Value(); got != "alphax" {
-		t.Fatalf("search insert was not committed: %q", got)
+	if m.Overlay != "" || m.Focus != "editor" {
+		t.Fatalf("Esc did not dismiss the whole picker: overlay=%q focus=%q", m.Overlay, m.Focus)
 	}
-	press(m, 'u', "u", 0)
-	if got := m.Query.Value(); got != "alpha" {
-		t.Fatalf("search undo lost its preserved history: %q", got)
-	}
-	if m.QueryVim != e {
-		t.Fatal("Esc rebuilt the search editor and discarded its history")
-	}
-
-	press(m, 'o', "o", 0)
-	if strings.ContainsRune(m.Query.Value(), '\n') || strings.ContainsRune(m.QueryVim.Value(), '\n') {
-		t.Fatalf("single-line search accepted a newline: field=%q editor=%q", m.Query.Value(), m.QueryVim.Value())
-	}
-	press(m, 'i', "i", 0)
-	m.Query.SetCursor(len([]rune(m.Query.Value())))
-	m.Update(tea.PasteMsg{Content: "left\nright"})
-	if got := m.Query.Value(); got != "alphaleft right" {
-		t.Fatalf("multiline search paste was not flattened: %q", got)
-	}
-	if strings.ContainsRune(m.QueryVim.Value(), '\n') {
-		t.Fatalf("search editor contains a hidden newline after paste: %q", m.QueryVim.Value())
+	m.openNotebookPicker(allGroupKey)
+	if m.CommandPrompt.Value() != "" || m.picker.query != "" {
+		t.Fatalf("picker query survived across invocations: %q", m.CommandPrompt.Value())
 	}
 }
 
-func TestTraditionalSearchDoesNotEnterVimCommandMode(t *testing.T) {
-	m := modelFixture(t, "traditional")
-	press(m, 'a', "a", 0)
-	press(m, tea.KeyEsc, "", 0)
-	if m.QueryVim == nil || m.QueryVim.Flavor != "traditional" || m.QueryVim.Mode != "ENTRY" {
-		t.Fatalf("traditional search escaped into Vim mode: editor=%#v", m.QueryVim)
+func TestPickerPromptFlattensPastedNewlines(t *testing.T) {
+	m := modelFixture(t, "vim")
+	m.openNotebookPicker(allGroupKey)
+	m.Update(tea.PasteMsg{Content: "left\nright"})
+	if strings.ContainsRune(m.CommandPrompt.Value(), '\n') {
+		t.Fatalf("picker query accepted a newline: %q", m.CommandPrompt.Value())
 	}
-	press(m, 'u', "u", 0)
-	if got := m.Query.Value(); got != "au" {
-		t.Fatalf("traditional search key became undo: %q", got)
+}
+
+func TestEditorSearchHistorySurvivesPickerDismissal(t *testing.T) {
+	m := modelFixture(t, "vim")
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
+	m.focus("editor")
+	press(m, '/', "/", 0)
+	for _, r := range "Question" {
+		press(m, r, string(r), 0)
+	}
+	press(m, tea.KeyEnter, "", 0)
+	if m.Overlay != "" || m.NoteSearch != "Question" {
+		t.Fatalf("in-note search did not accept: overlay=%q pattern=%q", m.Overlay, m.NoteSearch)
+	}
+	press(m, 'g', "", tea.ModCtrl)
+	press(m, 'a', "a", 0)
+	if m.Overlay != "command" || m.picker.kind != pickerNotebook {
+		t.Fatal("all-notes picker did not open over the editor")
+	}
+	press(m, tea.KeyEsc, "", 0)
+	press(m, '/', "/", 0)
+	if m.Overlay != "find" || len(m.noteSearchHistory) != 1 || m.noteSearchHistory[0] != "Question" {
+		t.Fatalf("editor search history lost: overlay=%q history=%v", m.Overlay, m.noteSearchHistory)
+	}
+	press(m, tea.KeyUp, "", 0)
+	if m.noteSearchInput == nil || m.noteSearchInput.field.Value() != "Question" {
+		t.Fatal("up arrow did not recall the editor search")
 	}
 }

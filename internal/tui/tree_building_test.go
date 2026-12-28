@@ -17,6 +17,7 @@ import (
 func treeTestModel(t *testing.T, files map[string]string) *Model {
 	t.Helper()
 	m := modelFixture(t, "vim")
+	dismissStartupPicker(m)
 	m.Config.Color = "never"
 	m.Width, m.Height = 120, 80
 	if err := os.Remove(filepath.Join(m.Store.Repo, "question.md")); err != nil {
@@ -135,8 +136,7 @@ func assertTreeLabels(t *testing.T, rows []treeRow, want map[string]string) {
 }
 
 // assertExpandedSectionCounts verifies that every expanded root lists exactly
-// as many children as its displayed count reports. With a query, the first
-// number in "(matches/total)" is the one that must match.
+// as many children as its displayed total count reports.
 func assertExpandedSectionCounts(t *testing.T, rows []treeRow) {
 	t.Helper()
 	shown, counts, expanded := make(map[string]int), make(map[string]int), make(map[string]bool)
@@ -207,11 +207,21 @@ func TestExpandedUnrelatedTagsKeepChildrenWithSelectedTag(t *testing.T) {
 	selectTreeRoot(t, m, allGroupKey)
 	pressTreeKeys(m, "z", "c")
 	selectTreeRoot(t, m, "alpha")
-	pressTreeKey(m, "enter")
+	pressTreeKey(m, "l")
 	selectTreeRoot(t, m, "bravo")
+	pressTreeKey(m, "l")
+	if !m.Expanded["alpha"] || !m.Expanded["bravo"] {
+		t.Fatalf("l expansion: expanded=%v", m.Expanded)
+	}
+	// Enter on a group opens its scoped picker list; Esc returns to the tree
+	// with the group still selected and every expanded branch intact.
 	pressTreeKey(m, "enter")
-	if !m.Expanded["alpha"] || !m.Expanded["bravo"] || m.SelectedTagKey != "bravo" {
-		t.Fatalf("expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
+	if m.Overlay != "command" || !m.picker.active || m.picker.scope != "bravo" || m.SelectedTagKey != "bravo" {
+		t.Fatalf("group Enter state: overlay=%q picker=%+v selected=%q", m.Overlay, m.picker, m.SelectedTagKey)
+	}
+	pressTreeKey(m, "esc")
+	if m.Overlay != "" || m.SelectedTagKey != "bravo" || m.Focus != "tree" {
+		t.Fatalf("selected tag: overlay=%q selected=%q focus=%q", m.Overlay, m.SelectedTagKey, m.Focus)
 	}
 	wantOpen := []string{
 		"▸ All notes (3)", "▸ Untagged (0)", "▾ #alpha (1)", "Alpha only",
@@ -220,38 +230,41 @@ func TestExpandedUnrelatedTagsKeepChildrenWithSelectedTag(t *testing.T) {
 	assertRenderedTree(t, m, wantOpen...)
 	assertExpandedSectionCounts(t, m.Rows)
 
-	// Enter collapses bravo and clears the selected tag; alpha keeps its note.
-	pressTreeKey(m, "enter")
-	if m.Expanded["bravo"] || m.SelectedTagKey != allGroupKey {
-		t.Fatalf("enter collapse: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
+	// h collapses bravo while the selected tag and alpha's children remain.
+	pressTreeKey(m, "h")
+	if m.Expanded["bravo"] || !m.Expanded["alpha"] || m.SelectedTagKey != "bravo" {
+		t.Fatalf("h collapse: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
 	wantCollapsed := []string{
 		"▸ All notes (3)", "▸ Untagged (0)", "▾ #alpha (1)", "Alpha only", "› ▸ #bravo (2)",
 	}
 	assertRenderedTree(t, m, wantCollapsed...)
-	// Reopen bravo, then h collapses it without clearing the selected tag.
-	pressTreeKey(m, "enter")
-	pressTreeKey(m, "h")
-	if m.Expanded["bravo"] || m.SelectedTagKey != "bravo" {
-		t.Fatalf("h collapse: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
-	}
-	assertRenderedTree(t, m, wantCollapsed...)
+	assertExpandedSectionCounts(t, m.Rows)
 
-	// Switching back to alpha closes it while bravo's branch remains complete.
-	pressTreeKey(m, "enter")
+	// l reopens bravo; collapsing alpha with h leaves bravo's branch complete.
+	pressTreeKey(m, "l")
 	selectTreeRoot(t, m, "alpha")
-	pressTreeKey(m, "enter")
+	pressTreeKey(m, "h")
+	if m.Expanded["alpha"] || !m.Expanded["bravo"] {
+		t.Fatalf("independent folds: expanded=%v", m.Expanded)
+	}
 	assertRenderedTree(t, m,
 		"▸ All notes (3)", "▸ Untagged (0)", "› ▸ #alpha (1)", "▾ #bravo (2)", "Bravo One", "Bravo Two",
 	)
-	pressTreeKey(m, "enter")
+	assertExpandedSectionCounts(t, m.Rows)
+
+	// Reopening alpha with l keeps bravo's children too.
+	pressTreeKey(m, "l")
+	if !m.Expanded["alpha"] || !m.Expanded["bravo"] {
+		t.Fatalf("reopen alpha lost bravo: expanded=%v", m.Expanded)
+	}
 	assertRenderedTree(t, m,
 		"▸ All notes (3)", "▸ Untagged (0)", "› ▾ #alpha (1)", "Alpha only", "▾ #bravo (2)", "Bravo One", "Bravo Two",
 	)
 	assertExpandedSectionCounts(t, m.Rows)
 }
 
-func TestTreeSearchKeepsPerGroupOrderingCountsAndActiveNote(t *testing.T) {
+func TestTreeGroupsKeepPerGroupOrderCountsAndActiveNote(t *testing.T) {
 	m := treeTestModel(t, map[string]string{
 		"a-title.md": treeNote("Needle alpha", "#alpha", "calm body"),
 		"a-body.md":  treeNote("Alpha body", "#alpha", "needle here"),
@@ -265,84 +278,61 @@ func TestTreeSearchKeepsPerGroupOrderingCountsAndActiveNote(t *testing.T) {
 	selectTreeRow(t, m, func(row treeRow) bool { return !row.Root && row.ID == "a-none.md" && row.Key == allGroupKey })
 	pressTreeKey(m, "enter")
 	activeBody := m.Editor.Value()
+	if m.Active == nil || m.Active.ID != "a-none.md" || !strings.Contains(activeBody, "plain body") {
+		t.Fatalf("opening a-none.md = %+v with %q", m.Active, activeBody)
+	}
 	focusTreeWithTab(t, m)
-	// Select bravo, then reopen every branch while bravo stays selected.
+	// Select bravo, expand it with l, then reopen every branch while bravo
+	// stays selected.
 	pressTreeKeys(m, "z", "M")
 	selectTreeRoot(t, m, "bravo")
-	pressTreeKey(m, "enter")
+	pressTreeKey(m, "l")
 	pressTreeKeys(m, "z", "R")
 	wantAll := map[string][]string{
-		allGroupKey:      {"a-body.md", "a-none.md", "a-title.md", "b-body.md", "b-title.md", "both.md", "u.md"},
+		allGroupKey:      {"a-body.md", "a-none.md", "b-body.md", "a-title.md", "both.md", "b-title.md", "u.md"},
 		untaggedGroupKey: {"u.md"},
 		"alpha":          {"a-body.md", "a-none.md", "a-title.md", "both.md"},
-		"bravo":          {"b-body.md", "b-title.md", "both.md"},
+		"bravo":          {"b-body.md", "both.md", "b-title.md"},
 	}
 	assertTreeChildren(t, m.Rows, wantAll)
 	assertExpandedSectionCounts(t, m.Rows)
-
-	// Type the query through search input and let the debounce rebuild rows.
-	press(m, tea.KeyTab, "", 0)
-	for _, r := range "needle" {
-		press(m, r, string(r), 0)
-	}
-	m.Update(searchDueMsg{Generation: m.SearchGeneration})
-	wantSearch := map[string][]string{
-		allGroupKey:      {"a-title.md", "b-title.md", "both.md", "u.md", "a-body.md", "b-body.md"},
-		untaggedGroupKey: {"u.md"},
-		"alpha":          {"a-title.md", "both.md", "a-body.md"},
-		"bravo":          {"b-title.md", "both.md", "b-body.md"},
-	}
-	assertTreeChildren(t, m.Rows, wantSearch)
-	assertTreeLabels(t, m.Rows, map[string]string{
-		allGroupKey: "▾ All notes (6/7)", untaggedGroupKey: "▾ Untagged (1/1)",
-		"alpha": "▾ #alpha (3/4)", "bravo": "▾ #bravo (3/3)",
-	})
-	assertExpandedSectionCounts(t, m.Rows)
-	if row := selectedTreeRow(t, m); row.Root || row.ID != "a-title.md" || row.Key != allGroupKey {
-		t.Fatalf("first search selection = %+v", row)
-	}
-	if m.Active == nil || m.Active.ID != "a-none.md" || m.Editor.Value() != activeBody {
-		t.Fatal("typing a query changed the active note")
-	}
-	if status := m.footerStatus(); !strings.Contains(status, "match: Needle alpha") {
-		t.Fatalf("selected result snippet missing: %q", status)
-	}
-	rendered := renderedTree(m)
-	alphaAt := strings.Index(rendered, "▾ #alpha (3/4)")
-	bravoAt := strings.Index(rendered, "▾ #bravo (3/3)")
-	if alphaAt < 0 || bravoAt <= alphaAt {
-		t.Fatalf("alpha/bravo search sections missing:\n%s", rendered)
-	}
-	alphaSection := rendered[alphaAt:bravoAt]
-	if a, b, c := strings.Index(alphaSection, "Needle alpha"), strings.Index(alphaSection, "Needle both"), strings.Index(alphaSection, "Alpha body"); a < 0 || a >= b || b >= c {
-		t.Fatalf("alpha search results not ranked in render: %q", alphaSection)
-	}
-
-	// Opening the selected result keeps the query, counts, and per-group order.
-	pressTreeKey(m, "enter")
-	if m.Active == nil || m.Active.ID != "a-title.md" || m.Query.Value() != "needle" || m.SelectedTagKey != "bravo" {
-		t.Fatalf("open result changed state: active=%+v query=%q selected=%q", m.Active, m.Query.Value(), m.SelectedTagKey)
-	}
-	assertTreeChildren(t, m.Rows, wantSearch)
-
-	// Clearing the query restores full counts and keeps the selected group.
-	press(m, tea.KeyTab, "", tea.ModShift)
-	for range "needle" {
-		press(m, tea.KeyBackspace, "", 0)
-	}
-	m.Update(searchDueMsg{Generation: m.SearchGeneration})
-	if m.Query.Value() != "" || m.Active == nil || m.Active.ID != "a-title.md" {
-		t.Fatalf("clearing query state: query=%q active=%+v", m.Query.Value(), m.Active)
-	}
-	assertTreeChildren(t, m.Rows, wantAll)
 	assertTreeLabels(t, m.Rows, map[string]string{
 		allGroupKey: "▾ All notes (7)", untaggedGroupKey: "▾ Untagged (1)",
 		"alpha": "▾ #alpha (4)", "bravo": "▾ #bravo (3)",
 	})
-	if row := selectedTreeRow(t, m); row.Root || row.ID != "a-title.md" || row.Key != allGroupKey {
-		t.Fatalf("selection after clearing = %+v", row)
+
+	// Opening a row under another expanded group keeps the selected tag,
+	// counts, title order and the active note snapshot intact.
+	selectTreeRow(t, m, func(row treeRow) bool { return !row.Root && row.ID == "a-title.md" && row.Key == "alpha" })
+	pressTreeKey(m, "enter")
+	if m.Active == nil || m.Active.ID != "a-title.md" || m.SelectedTagKey != "bravo" {
+		t.Fatalf("open result changed state: active=%+v selected=%q", m.Active, m.SelectedTagKey)
 	}
+	assertTreeChildren(t, m.Rows, wantAll)
 	assertExpandedSectionCounts(t, m.Rows)
+	focusTreeWithTab(t, m)
+	if row := selectedTreeRow(t, m); row.Root || row.ID != "a-title.md" || row.Key != "alpha" {
+		t.Fatalf("opened row selection = %+v", row)
+	}
+
+	// Collapsing alpha never consumes the shared note from bravo's branch.
+	selectTreeRoot(t, m, "alpha")
+	pressTreeKey(m, "h")
+	if m.Expanded["alpha"] || !m.Expanded["bravo"] {
+		t.Fatalf("fold state after h: %#v", m.Expanded)
+	}
+	wantFolded := map[string][]string{
+		allGroupKey:      {"a-body.md", "a-none.md", "b-body.md", "a-title.md", "both.md", "b-title.md", "u.md"},
+		untaggedGroupKey: {"u.md"},
+		"alpha":          {},
+		"bravo":          {"b-body.md", "both.md", "b-title.md"},
+	}
+	assertTreeChildren(t, m.Rows, wantFolded)
+	assertExpandedSectionCounts(t, m.Rows)
+	assertTreeLabels(t, m.Rows, map[string]string{
+		allGroupKey: "▾ All notes (7)", untaggedGroupKey: "▾ Untagged (1)",
+		"alpha": "▸ #alpha (4)", "bravo": "▾ #bravo (3)",
+	})
 }
 
 func TestTreeSelectionKeepsGroupAndActiveNoteForRepeatedTitles(t *testing.T) {
@@ -355,7 +345,7 @@ func TestTreeSelectionKeepsGroupAndActiveNoteForRepeatedTitles(t *testing.T) {
 	focusTreeWithTab(t, m)
 	pressTreeKeys(m, "z", "M")
 	selectTreeRoot(t, m, "alpha")
-	pressTreeKey(m, "enter")
+	pressTreeKey(m, "l")
 	pressTreeKeys(m, "z", "R")
 	assertTreeChildren(t, m.Rows, map[string][]string{
 		allGroupKey:      {"a.md", "b.md", "both.md", "u.md"},
@@ -395,91 +385,111 @@ func TestTreeSelectionKeepsGroupAndActiveNoteForRepeatedTitles(t *testing.T) {
 	assertExpandedSectionCounts(t, m.Rows)
 }
 
-func TestNestedAndSyntheticGroupChildrenMatchSearchCounts(t *testing.T) {
+func TestNestedAndSyntheticGroupChildrenCountsWithoutFilter(t *testing.T) {
 	notes := []notebook.Note{
-		{ID: "d.md", Title: "Deep", Tags: []string{"work/project/deep"}, Content: []byte("needle deep")},
-		{ID: "l.md", Title: "Loose", Content: []byte("needle loose")},
+		{ID: "d.md", Title: "Deep", Tags: []string{"work/project/deep"}, Content: []byte("deep body")},
+		{ID: "l.md", Title: "Loose", Content: []byte("loose body")},
 		{ID: "o.md", Title: "Other", Tags: []string{"work/other"}, Content: []byte("plain other")},
-		{ID: "ra.md", Title: "Real all", Tags: []string{"all"}, Content: []byte("needle real all")},
-		{ID: "ru.md", Title: "Real untagged", Tags: []string{"untagged"}, Content: []byte("needle real untagged")},
+		{ID: "ra.md", Title: "Real all", Tags: []string{"all"}, Content: []byte("real all body")},
+		{ID: "ru.md", Title: "Real untagged", Tags: []string{"untagged"}, Content: []byte("real untagged body")},
 	}
 	expanded := map[string]bool{
 		allGroupKey: true, untaggedGroupKey: true,
 		actualTagKey("all"): true, actualTagKey("untagged"): true,
 		"work": true, "work/project": true, "work/project/deep": true, "work/other": true,
 	}
-	rows := buildRowsForSelection(notes, "needle", expanded)
+	rows := buildSortedTreeRows(notes, expanded, "title")
 	assertTreeChildren(t, rows, map[string][]string{
-		allGroupKey:              {"d.md", "l.md", "ra.md", "ru.md"},
+		allGroupKey:              {"d.md", "l.md", "o.md", "ra.md", "ru.md"},
 		untaggedGroupKey:         {"l.md"},
 		actualTagKey("all"):      {"ra.md"},
 		actualTagKey("untagged"): {"ru.md"},
-		"work":                   {"d.md"},
+		"work":                   {"d.md", "o.md"},
 		"work/project":           {"d.md"},
 		"work/project/deep":      {"d.md"},
-		"work/other":             {},
+		"work/other":             {"o.md"},
 	})
 	for key, suffix := range map[string]string{
-		allGroupKey:              "All notes (4/5)",
-		untaggedGroupKey:         "Untagged (1/1)",
-		actualTagKey("all"):      "#all (1/1)",
-		actualTagKey("untagged"): "#untagged (1/1)",
-		"work":                   "#work (1/2)",
-		"work/project":           "#work/project (1/1)",
-		"work/project/deep":      "#work/project/deep (1/1)",
-		"work/other":             "#work/other (0/1)",
+		allGroupKey:              "All notes (5)",
+		untaggedGroupKey:         "Untagged (1)",
+		actualTagKey("all"):      "#all (1)",
+		actualTagKey("untagged"): "#untagged (1)",
+		"work":                   "#work (2)",
+		"work/project":           "#work/project (1)",
+		"work/project/deep":      "#work/project/deep (1)",
+		"work/other":             "#work/other (1)",
 	} {
 		if row := treeRootRow(t, rows, key); !strings.HasSuffix(row.Label, suffix) {
 			t.Fatalf("%q label = %q, want suffix %q", key, row.Label, suffix)
 		}
 	}
 	assertExpandedSectionCounts(t, rows)
+	// A literal #all and #untagged remain distinct from the built-in groups
+	// even when every group is open.
+	distinct := map[string]bool{}
+	for _, row := range rows {
+		if row.Root {
+			if distinct[row.Key] {
+				t.Fatalf("duplicate root key %q in %+v", row.Key, rows)
+			}
+			distinct[row.Key] = true
+		}
+	}
+	for _, key := range []string{allGroupKey, actualTagKey("all"), untaggedGroupKey, actualTagKey("untagged")} {
+		if !distinct[key] {
+			t.Fatalf("missing distinct root key %q in %+v", key, rows)
+		}
+	}
 }
 
-func TestPaletteTagSelectionRevealsExpandedTag(t *testing.T) {
+func TestTreeGroupPickerKeepsExpandedBranches(t *testing.T) {
 	m := treeTestModel(t, map[string]string{
 		"a.md":  treeNote("Alpha only", "#alpha", "alpha body"),
 		"b1.md": treeNote("Bravo One", "#bravo", "bravo body one"),
 		"b2.md": treeNote("Bravo Two", "#bravo", "bravo body two"),
 	})
 	focusTreeWithTab(t, m)
-	selectTreeRoot(t, m, allGroupKey)
-	m.openCommandPalette("# bravo")
-	press(m, tea.KeyEnter, "", 0)
-	if m.Overlay != "" || m.Focus != "tree" || m.SelectedTagKey != "bravo" || !m.Expanded["bravo"] {
-		t.Fatalf("palette selection: overlay=%q focus=%q key=%q expanded=%v", m.Overlay, m.Focus, m.SelectedTagKey, m.Expanded)
+	selectTreeRoot(t, m, "bravo")
+	// Enter on a collapsed group opens its scoped picker list without folding
+	// or consuming any other branch.
+	pressTreeKey(m, "enter")
+	if m.Overlay != "command" || !m.picker.active || m.picker.scope != "bravo" || m.SelectedTagKey != "bravo" {
+		t.Fatalf("group Enter state: overlay=%q picker=%+v selected=%q", m.Overlay, m.picker, m.SelectedTagKey)
+	}
+	if m.Expanded["bravo"] {
+		t.Fatal("group Enter expanded the branch inline")
+	}
+	pressTreeKey(m, "esc")
+	if m.Overlay != "" || m.Focus != "tree" || m.SelectedTagKey != "bravo" {
+		t.Fatalf("picker Esc state: overlay=%q focus=%q key=%q", m.Overlay, m.Focus, m.SelectedTagKey)
 	}
 	if row := selectedTreeRow(t, m); !row.Root || row.Key != "bravo" {
-		t.Fatalf("palette selection did not highlight bravo row: %+v", row)
+		t.Fatalf("group Enter did not keep the bravo row selected: %+v", row)
 	}
 	assertTreeChildren(t, m.Rows, map[string][]string{
-		allGroupKey: {"a.md", "b1.md", "b2.md"}, untaggedGroupKey: {}, "alpha": {}, "bravo": {"b1.md", "b2.md"},
+		allGroupKey: {"a.md", "b1.md", "b2.md"}, untaggedGroupKey: {}, "alpha": {}, "bravo": {},
 	})
-	assertExpandedSectionCounts(t, m.Rows)
-	if got := renderedTree(m); !strings.Contains(got, "› ▾ #bravo (2)") {
-		t.Fatalf("palette selection not visible in rendered tree:\n%s", got)
-	}
 
-	// Picking a tag while searching keeps the query and reports zero matches.
-	press(m, tea.KeyTab, "", 0)
-	for _, r := range "two" {
-		press(m, r, string(r), 0)
+	// Inline expansion stays on l. Expanding bravo and then alpha keeps both
+	// branches complete and every count as its total.
+	pressTreeKey(m, "l")
+	if !m.Expanded["bravo"] || m.SelectedTagKey != "bravo" {
+		t.Fatalf("l expansion: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
-	m.Update(searchDueMsg{Generation: m.SearchGeneration})
-	m.openCommandPalette("# alpha")
-	press(m, tea.KeyEnter, "", 0)
-	if m.SelectedTagKey != "alpha" || !m.Expanded["alpha"] || m.Query.Value() != "two" || m.Focus != "tree" {
-		t.Fatalf("palette search selection: key=%q expanded=%v query=%q focus=%q", m.SelectedTagKey, m.Expanded, m.Query.Value(), m.Focus)
+	if got := renderedTree(m); !strings.Contains(got, "› ▾ #bravo (2)") {
+		t.Fatalf("expanded bravo not visible in rendered tree:\n%s", got)
 	}
-	if row := selectedTreeRow(t, m); !row.Root || row.Key != "alpha" {
-		t.Fatalf("palette search selection did not highlight alpha row: %+v", row)
+	selectTreeRoot(t, m, "alpha")
+	pressTreeKey(m, "l")
+	if m.SelectedTagKey != "alpha" || !m.Expanded["alpha"] || !m.Expanded["bravo"] {
+		t.Fatalf("alpha expansion: key=%q expanded=%v", m.SelectedTagKey, m.Expanded)
 	}
 	assertTreeChildren(t, m.Rows, map[string][]string{
-		allGroupKey: {"b2.md"}, untaggedGroupKey: {}, "alpha": {}, "bravo": {"b2.md"},
+		allGroupKey: {"a.md", "b1.md", "b2.md"}, untaggedGroupKey: {}, "alpha": {"a.md"}, "bravo": {"b1.md", "b2.md"},
 	})
 	assertTreeLabels(t, m.Rows, map[string]string{
-		allGroupKey: "▾ All notes (1/3)", untaggedGroupKey: "▸ Untagged (0/0)",
-		"alpha": "▾ #alpha (0/1)", "bravo": "▾ #bravo (1/2)",
+		allGroupKey: "▾ All notes (3)", untaggedGroupKey: "▸ Untagged (0)",
+		"alpha": "▾ #alpha (1)", "bravo": "▾ #bravo (2)",
 	})
 	assertExpandedSectionCounts(t, m.Rows)
 }

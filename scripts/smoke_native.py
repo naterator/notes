@@ -145,7 +145,9 @@ def drive_tui(
                 raise RuntimeError("TUI initialized Git before receiving an answer")
             os.write(master, setup_answer)
         if setup_answer is None or setup_answer == b"y\n":
-            wait_for(focus_markers(start_note or "Search all notes"))
+            # Without an explicit note the startup picker opens immediately
+            # with its query focused; an explicit note starts in the editor.
+            wait_for(focus_markers(start_note) if start_note else b"Search notes")
         if probe_resize:
             fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 10, 70, 0, 0))
             os.kill(proc.pid, signal.SIGWINCH)
@@ -386,10 +388,11 @@ def check_tree_memory(binary: str, base: Path, env: dict) -> None:
     (repo / "project.md").write_text("# Project\n\nTags: #work/dev\n")
     (repo / "inbox.md").write_text("# Inbox\n")
 
-    # Select the parent, then the child, and leave both expanded.
+    # Dismiss the startup picker into the tree, select the parent and expand
+    # it with l, then select and expand the nested child the same way.
     drive_tui(binary, config, repo, env, (
-        b"\x07", (b"b", b"[TREE]"), b"G", b"k", b"\r",
-        b"G", b"\r", b"\x07", b"q",
+        b"\x07", (b"b", b"[TREE]"), b"G", b"k", b"l",
+        b"G", b"l", b"\x07", b"q",
     ), start_note=None)
     selected = subprocess.check_output([*argv, "config", "get", "tui.tree_selected"], env=env, text=True)
     expanded = subprocess.check_output([*argv, "config", "get", "tui.tree_expanded"], env=env, text=True)

@@ -28,6 +28,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// settings as a side effect of painting.
 	m.refreshStyles()
 	m.syncEditorLayout()
+	cmd = tea.Batch(cmd, m.takeQueuedPickerCmds(), m.logoMaintenanceCmd(msg))
 	return model, tea.Batch(cmd, m.updatePaneTransition(msg), m.queueMarkdownCompile())
 }
 
@@ -89,6 +90,15 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.settingsLoaded(v)
 	case settingsSavedMsg:
 		return m, m.settingsSaved(v)
+	case treeSortSavedMsg:
+		return m, m.treeSortSaved(v)
+	case logoRepaintMsg:
+		return m, nil
+	case pickerDueMsg:
+		return m, m.pickerDue(v)
+	case pickerMatchMsg:
+		m.pickerReply(v)
+		return m, nil
 	case clipboardCopyDone:
 		if v.err != nil {
 			m.Message = "Clipboard: " + termtext.Line(v.err.Error())
@@ -164,19 +174,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		return m, m.advanceNotebookWrite(time.Now())
-	case searchDueMsg:
-		if v.Generation == m.SearchGeneration {
-			rows := buildRowsForSelection(m.Notes, m.Query.Value(), m.Expanded)
-			m.applyRows(rows)
-			m.SearchApplied = v.Generation
-		}
-		return m, nil
-	case searchMsg:
-		if v.Generation == m.SearchGeneration {
-			m.applyRows(v.Rows)
-			m.SearchApplied = v.Generation
-		}
-		return m, nil
 	case tea.PasteMsg:
 		if m.afterWriteDiscard != nil || m.notebookWriteOwnsDialog() {
 			return m, nil
@@ -227,17 +224,6 @@ func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.Editor.lastEdit = ""
 				m.Dirty = true
 				m.LastEdit = time.Now()
-			}
-		} else if m.Focus == "search" && m.SearchMode == "INPUT" {
-			query, cmd := m.Query.Update(v)
-			m.Query = query
-			m.normalizeQueryInput()
-			return m, tea.Batch(cmd, m.scheduleSearch())
-		} else if m.Focus == "search" && m.QueryVim != nil && (m.QueryVim.Mode == "INSERT" || m.QueryVim.Mode == "ENTRY") {
-			e := m.ensureQueryEditor()
-			if e.Paste(v.Content) {
-				m.syncQueryInput()
-				return m, m.scheduleSearch()
 			}
 		}
 		return m, nil
@@ -310,11 +296,9 @@ func (m *Model) finishSync(v syncMsg) tea.Cmd {
 		if m.SyncPending {
 			m.Message += "; local edits pending"
 		}
-		selected := m.paletteSelectionKey()
 		if e := m.refresh(); e != nil {
 			m.Message = e.Error()
 		}
-		m.restorePaletteSelection(selected)
 		if exitAfterSync {
 			if m.SyncPending {
 				m.ExitMessage = "Saved locally; newer edits remain pending sync"
@@ -353,12 +337,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if !vimLiteral && (key == "esc" || key == "ctrl+c") {
 			return m, nil
 		}
-		if m.Focus == "search" && m.Overlay == "" {
-			q, _ := m.Query.Update(k)
-			m.Query = q
-			m.normalizeQueryInput()
-			return m, m.scheduleSearch()
-		} else if m.Focus == "editor" && m.Editor != nil && m.Overlay == "" {
+		if m.Focus == "editor" && m.Editor != nil && m.Overlay == "" {
 			text := k.Text
 			if vimLiteral {
 				text = vimLiteralText(k)
@@ -389,7 +368,7 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.resolveLeaderKey(key)
 	}
 	if key == "ctrl+_" {
-		if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "traditional" && m.Editor.Mode == "ENTRY" {
+		if m.Overlay == "" && m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "traditional" && m.Editor.Mode == "ENTRY" {
 			revision := m.Editor.Revision()
 			if m.Editor.undoEntry() && m.Editor.Revision() != revision {
 				m.Dirty = true
@@ -428,17 +407,12 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.NavCount = 0
 		if m.Focus == "editor" && m.Editor != nil {
 			m.escapeEditor()
-		} else if m.Focus == "search" {
-			m.leaveSearchInput()
 		}
 		return m, nil
 	}
-	entry := m.Focus == "search" && m.SearchMode == "INPUT" || m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE")
+	entry := m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY" || m.Editor.Mode == "REPLACE")
 	// After r, f, F, t or T the next key is a literal character, even / or :.
 	replacing := m.Focus == "editor" && m.Editor != nil && (m.Editor.AwaitingChar() || m.Editor.registers.selecting)
-	if m.Focus == "search" && !entry && m.QueryVim != nil {
-		replacing = m.QueryVim.AwaitingChar()
-	}
 	if m.Focus == "editor" && m.Editor != nil && m.Editor.Flavor == "vim" && m.Editor.Mode == "NORMAL" {
 		if m.Editor.Prefix == "g" && (key == "*" || key == "#") {
 			m.Editor.Prefix, m.Editor.Count, m.Editor.PendingCount = "", 0, 0
@@ -502,8 +476,6 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.NavCount = 0
 		if m.Focus == "editor" && m.Editor != nil {
 			m.escapeEditor()
-		} else if m.Focus == "search" {
-			m.leaveSearchInput()
 		} else if m.Focus == "tree" && m.treeSelection.active {
 			m.treeSelection = treeSelection{}
 		} else {
@@ -538,49 +510,6 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch m.Focus {
-	case "search":
-		if m.SearchMode == "INPUT" {
-			if key == "up" || key == "down" {
-				m.stepResult(key == "down", 1)
-				return m, nil
-			}
-			if key == "enter" {
-				if m.SearchApplied != m.SearchGeneration {
-					m.rebuildRows()
-				}
-				return m, m.openSelected()
-			}
-			q, cmd := m.Query.Update(k)
-			m.Query = q
-			m.normalizeQueryInput()
-			return m, tea.Batch(cmd, m.scheduleSearch())
-		}
-		if m.listKey(key) {
-			return m, nil
-		}
-		if key == "enter" {
-			if m.SearchApplied != m.SearchGeneration {
-				m.rebuildRows()
-			}
-			return m, m.openSelected()
-		} else {
-			m.syncQueryEditor()
-			if m.QueryVim.Flavor == "vim" && (key == "o" || key == "O") {
-				// A global search is intentionally one line.  These Vim commands
-				// would otherwise create a hidden newline in QueryVim.
-				return m, nil
-			}
-			if m.NavCount > 0 {
-				m.QueryVim.Count = m.NavCount
-				m.NavCount = 0
-			}
-			m.QueryVim.Handle(k)
-			m.syncQueryInput()
-			if m.QueryVim.Mode == "INSERT" {
-				m.SearchMode = "INPUT"
-			}
-			return m, m.scheduleSearch()
-		}
 	case "tree":
 		if key == "v" || key == "V" {
 			m.startTreeSelection()
@@ -599,11 +528,31 @@ func (m *Model) handleKey(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.listKey(key) {
 			return m, nil
 		}
-		if key == "enter" || key == "l" || key == "o" || key == "right" {
+		row, ok := m.currentTreeRow()
+		switch key {
+		case "enter", "o":
+			if !ok {
+				return m, nil
+			}
+			if row.Root {
+				m.openGroupPicker(row)
+				return m, nil
+			}
 			return m, m.openSelected()
-		} else if key == "h" || key == "left" {
-			m.collapseSelected()
-		} else if key == "/" {
+		case "l", "right":
+			if !ok {
+				return m, nil
+			}
+			if row.Root {
+				m.expandTreeGroupRow(row)
+				return m, nil
+			}
+			return m, m.openSelected()
+		case "h", "left":
+			if ok {
+				m.collapseTreeGroupRow(row)
+			}
+		case "/":
 			return m, m.action("search")
 		}
 	case "editor":
@@ -672,52 +621,11 @@ func (m *Model) showEditorNotice() {
 	}
 }
 
-func (m *Model) stepResult(down bool, count int) {
-	for count > 0 {
-		next := m.Selected
-		for {
-			if down {
-				next++
-			} else {
-				next--
-			}
-			if next < 0 || next >= len(m.Rows) {
-				return
-			}
-			if !m.Rows[next].Root {
-				m.Selected = next
-				break
-			}
-		}
-		count--
-	}
-}
-func (m *Model) jumpResult(last bool) {
-	if last {
-		for i := len(m.Rows) - 1; i >= 0; i-- {
-			if !m.Rows[i].Root {
-				m.Selected = i
-				return
-			}
-		}
-		return
-	}
-	for i, row := range m.Rows {
-		if !row.Root {
-			m.Selected = i
-			return
-		}
-	}
-}
 func (m *Model) listKey(key string) bool {
 	if m.NavPrefix == "g" {
 		m.NavPrefix = ""
 		if key == "g" {
-			if m.Focus == "search" {
-				m.jumpResult(false)
-			} else {
-				m.Selected = 0
-			}
+			m.Selected = 0
 			m.NavCount = 0
 			return true
 		}
@@ -730,7 +638,6 @@ func (m *Model) listKey(key string) bool {
 		m.NavCount = min(9999, m.NavCount*10+int(key[0]-'0'))
 		return true
 	}
-	hadCount := m.NavCount > 0
 	count := max(1, m.NavCount)
 	m.NavCount = 0
 	switch key {
@@ -740,11 +647,7 @@ func (m *Model) listKey(key string) bool {
 		} else if key == "ctrl+d" {
 			count *= max(1, (m.Height-10)/2)
 		}
-		if m.Focus == "search" {
-			m.stepResult(true, count)
-		} else {
-			m.Selected = min(max(0, len(m.Rows)-1), m.Selected+count)
-		}
+		m.Selected = min(max(0, len(m.Rows)-1), m.Selected+count)
 		return true
 	case "k", "up", "ctrl+b", "ctrl+u", "ctrl+p":
 		if key == "ctrl+b" {
@@ -752,61 +655,87 @@ func (m *Model) listKey(key string) bool {
 		} else if key == "ctrl+u" {
 			count *= max(1, (m.Height-10)/2)
 		}
-		if m.Focus == "search" {
-			m.stepResult(false, count)
-		} else {
-			m.Selected = max(0, m.Selected-count)
-		}
+		m.Selected = max(0, m.Selected-count)
 		return true
 	case "G":
-		if m.Focus == "search" {
-			m.jumpResult(true)
-		} else {
-			m.Selected = max(0, len(m.Rows)-1)
-		}
+		m.Selected = max(0, len(m.Rows)-1)
 		return true
-	}
-	if m.Focus == "search" && hadCount {
-		m.NavCount = count
 	}
 	return false
 }
+
+// openSelected opens the highlighted tree note through the shared save path.
+// Group rows use their own inline-expand or picker entry handlers instead.
 func (m *Model) openSelected() tea.Cmd {
 	r, ok := m.currentTreeRow()
-	if !ok {
-		return nil
-	}
-	if r.Root {
-		if !m.Expanded[r.Key] {
-			m.SelectedTag, m.SelectedTagKey = r.Tag, r.Key
-		} else if m.selectedTagKey() == r.Key {
-			m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
-		}
-		m.treeFold("a")
+	if !ok || r.Root {
 		return nil
 	}
 	return m.openAfterSave(r.ID)
 }
-func (m *Model) collapseSelected() {
-	if len(m.Rows) == 0 {
+
+// toggleTreeGroupRow folds or unfolds a group inline, preserving the existing
+// selected-tag state rules.
+func (m *Model) toggleTreeGroupRow(row treeRow) {
+	if !row.Root {
 		return
 	}
-	r := m.Rows[m.Selected]
-	if !r.Root {
-		for i, row := range m.Rows {
-			if row.Root && row.Key == r.Key {
+	if !m.Expanded[row.Key] {
+		m.SelectedTag, m.SelectedTagKey = row.Tag, row.Key
+	} else if m.selectedTagKey() == row.Key {
+		m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
+	}
+	m.Expanded[row.Key] = !m.Expanded[row.Key]
+	m.rebuildRows()
+	if !m.Expanded[row.Key] {
+		m.highlightTreeRoot(row.Key)
+	}
+}
+
+// expandTreeGroupRow implements l / → on a group: expand inline, or move to
+// the first child when the group is already open.
+func (m *Model) expandTreeGroupRow(row treeRow) {
+	if !row.Root {
+		return
+	}
+	if !m.Expanded[row.Key] {
+		m.SelectedTag, m.SelectedTagKey = row.Tag, row.Key
+		m.Expanded[row.Key] = true
+		m.rebuildRows()
+		m.highlightTreeRoot(row.Key)
+		return
+	}
+	if m.Selected+1 < len(m.Rows) {
+		next := m.Rows[m.Selected+1]
+		if !next.Root && next.Key == row.Key {
+			m.Selected++
+		}
+	}
+}
+
+// collapseTreeGroupRow implements h / ←: move from a child to its parent
+// group, fold an open group, or return to All notes from a folded group.
+func (m *Model) collapseTreeGroupRow(row treeRow) {
+	if !row.Root {
+		for i, candidate := range m.Rows {
+			if candidate.Root && candidate.Key == row.Key {
 				m.Selected = i
 				return
 			}
 		}
+		return
 	}
-	if m.Expanded[r.Key] {
-		m.Expanded[r.Key] = false
+	if m.Expanded[row.Key] {
+		m.Expanded[row.Key] = false
 		m.rebuildRows()
-	} else {
+		m.highlightTreeRoot(row.Key)
+		return
+	}
+	if row.Key != allGroupKey {
 		m.SelectedTag = "all"
 		m.SelectedTagKey = allGroupKey
 		m.rebuildRows()
+		m.highlightTreeRoot(allGroupKey)
 	}
 }
 func (m *Model) handleOverlay(k tea.KeyPressMsg) (tea.Model, tea.Cmd) {

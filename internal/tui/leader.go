@@ -45,11 +45,6 @@ func (m *Model) actionContext() ActionContext {
 	switch m.Focus {
 	case "tree":
 		return ContextTree
-	case "search":
-		if m.SearchMode == "INPUT" {
-			return ContextSearchInput
-		}
-		return ContextSearchNavigation
 	}
 	if m.Editor != nil {
 		switch m.Editor.Mode {
@@ -77,8 +72,8 @@ func (m *Model) leaderForKey(key string) bool {
 		return false
 	}
 	switch m.actionContext() {
-	case ContextTree, ContextSearchNavigation:
-		return m.NavCount == 0 && m.NavPrefix == "" && !editorHasPendingGrammar(m.QueryVim, m.Focus == "search")
+	case ContextTree:
+		return m.NavCount == 0 && m.NavPrefix == ""
 	case ContextNormal, ContextCommand:
 		return !editorHasPendingGrammar(m.Editor, true)
 	}
@@ -113,9 +108,40 @@ func (m *Model) resolveLeaderKey(key string) tea.Cmd {
 	if key == "esc" || key == "ctrl+c" {
 		return nil
 	}
-	if m.leaderKey == "space" && key == "space" {
-		m.openNotePalette()
+	if key == "space" && m.Overlay == "" && (m.leaderKey == "space" || m.leaderKey == `\`) {
+		m.commitVisualBlockInput()
+		m.openNotebookPicker(allGroupKey)
 		return nil
+	}
+	// A standalone notes picker (not opened over another dialog) keeps the
+	// explicit leader shortcuts available. Close the picker through the normal
+	// overlay path before dispatching so the origin pane, draft, cursor and
+	// undo state are restored exactly as for Esc.
+	standalonePicker := m.Overlay == "command" && m.paletteOrigin() == "" && m.picker.active && !m.picker.dialog
+	if standalonePicker {
+		action, ok := ActionForSequence("ctrl+g "+key, 0, m.Flavor)
+		if !ok || action.Run == nil {
+			m.Message = "Unknown " + keyLabel(m.leaderKey) + " shortcut"
+			return nil
+		}
+		if pickerLeaderNeedsVisibleTarget(action.ID) {
+			// The picker highlight is not the tree selection or the open
+			// editor. Destructive or note-target shortcuts must not act on the
+			// hidden target behind the overlay.
+			m.Message = pickerLeaderTargetHint
+			m.DialogMessage = m.Message
+			return nil
+		}
+		if action.LegacyID == "command" {
+			if m.picker.kind == pickerGeneral {
+				m.closeOverlay()
+				return nil
+			}
+			m.closeOverlay()
+			return action.Run(m)
+		}
+		m.closeOverlay()
+		return action.Run(m)
 	}
 	action, _ := ActionForSequence("ctrl+g "+key, m.actionContext(), m.Flavor)
 	if action.LegacyID == "command" && m.Overlay == "command" {
@@ -135,6 +161,16 @@ func (m *Model) resolveLeaderKey(key string) tea.Cmd {
 	}
 	m.Message = "Unknown " + keyLabel(m.leaderKey) + " shortcut"
 	return nil
+}
+
+// pickerLeaderNeedsVisibleTarget lists note-target actions that operate on the
+// open note or tree selection rather than on the picker highlight.
+func pickerLeaderNeedsVisibleTarget(actionID string) bool {
+	switch actionID {
+	case ActionDeleteNoteID, ActionMoveNoteID, ActionTagsID, ActionCopyLinkID, ActionDuplicateID:
+		return true
+	}
+	return false
 }
 
 func (m *Model) leaderFilePosition() string {
@@ -171,15 +207,12 @@ func (m *Model) resolveWindowKey(key string) tea.Cmd {
 			target = "tree"
 		}
 	case "k", "up":
-		if m.Focus != "search" {
-			target = "search"
+		if m.Overlay == "" {
+			return m.action("search")
 		}
 	case "j", "down", "enter":
-		if m.Focus == "search" {
+		if m.lastBodyFocus != "" && m.lastBodyFocus != m.Focus {
 			target = m.lastBodyFocus
-			if target == "" {
-				target = "editor"
-			}
 		}
 	}
 	if target != "" && target != m.Focus {
@@ -190,8 +223,8 @@ func (m *Model) resolveWindowKey(key string) tea.Cmd {
 
 func (m *Model) canStartWindowCommand() bool {
 	switch m.actionContext() {
-	case ContextTree, ContextSearchNavigation, ContextNormal, ContextVisual, ContextCommand:
-		return !editorHasPendingGrammar(m.Editor, m.Focus == "editor") && !editorHasPendingGrammar(m.QueryVim, m.Focus == "search")
+	case ContextTree, ContextNormal, ContextVisual, ContextCommand:
+		return !editorHasPendingGrammar(m.Editor, m.Focus == "editor")
 	}
 	return false
 }

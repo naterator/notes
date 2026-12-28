@@ -24,7 +24,8 @@ type commandItem struct {
 	secondary, detail, tag, searchText, section           string
 	matchPositions                                        []int
 	matchScore, recent, order, suggested                  int
-	remembered                                            bool
+	notebook                                              *notebookMatch
+	stale                                                 bool
 }
 
 func (item commandItem) vimHint() string {
@@ -39,21 +40,32 @@ func primaryHint(hint string) string {
 	return primary
 }
 
+func textinputPrompt(prompt, placeholder string) textinput.Model {
+	input := textinput.New()
+	input.Prompt = prompt
+	input.Placeholder = placeholder
+	input.Focus()
+	return input
+}
+
 func (m *Model) openCommandPalette(initial string) {
+	origin := m.paletteOrigin()
+	dialog := origin != ""
 	m.setOverlay("command")
 	m.CommandSelection = 0
-	m.commandNotesOnly = false
-	m.CommandPrompt = textinput.New()
-	m.CommandPrompt.Prompt = "› "
-	m.CommandPrompt.Placeholder = "Find a command"
+	m.DialogMessage = ""
+	m.CommandPrompt = textinputPrompt("› ", "Find a command")
 	m.CommandPrompt.SetValue(initial)
 	m.CommandPrompt.CursorEnd()
 	m.CommandPrompt.Focus()
-}
-
-func (m *Model) openNotePalette() {
-	m.openCommandPalette("")
-	m.commandNotesOnly = true
+	m.initPicker(pickerGeneral, allGroupKey, dialog)
+	if !dialog {
+		mode, _ := pickerModeQuery(initial)
+		m.picker.mode = mode
+		if mode == 0 {
+			m.queuePickerCmd(m.requestPickerMatch(false, true, pickerCauseQuery))
+		}
+	}
 }
 
 func (m *Model) parsePaletteEx(filter string) ExParseResult {
@@ -83,16 +95,10 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 		// their existing behavior and ignore the content prefixes.
 		prefix = 0
 	}
-	remembered := ""
 	queryRunes := foldedRunes(query)
-	if query != "" {
-		if store := m.paletteRecents(); store != nil {
-			remembered, _ = store.RememberedPick(raw)
-		}
-	}
 	matches := make([]commandItem, 0, len(items))
 	for _, item := range items {
-		if !palettePrefixAllows(item, prefix) {
+		if item.stale || !palettePrefixAllows(item, prefix) {
 			continue
 		}
 		if query == "" {
@@ -101,20 +107,23 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 			matches = append(matches, item)
 			continue
 		}
+		if item.kind == paletteNoteItem {
+			// Note rows were already matched by matchNotebook. Keep their
+			// relevance tier and order instead of running the command matcher
+			// over titles a second time.
+			item.recent = max(1, item.recent)
+			matches = append(matches, item)
+			continue
+		}
 		if matched, ok := matchPaletteItemFast(item, query, queryRunes, explicitVim || prefix == 0); ok {
 			item = matched
-			if remembered != "" && remembered == paletteItemKey(item) {
-				item.remembered = true
-				item.recent = 0
-			} else {
-				item.recent = max(1, item.recent)
-			}
+			item.recent = max(1, item.recent)
 			matches = append(matches, item)
 		}
 	}
 	slices.SortStableFunc(matches, func(a, b commandItem) int {
 		if query == "" {
-			if ar, br := paletteSectionRank(a, m.commandNotesOnly), paletteSectionRank(b, m.commandNotesOnly); ar != br {
+			if ar, br := paletteSectionRank(a, m.picker.kind == pickerNotebook), paletteSectionRank(b, m.picker.kind == pickerNotebook); ar != br {
 				return ar - br
 			}
 			if a.suggested != b.suggested && a.suggested > 0 && b.suggested > 0 {
@@ -123,12 +132,6 @@ func (m *Model) matchingCommands(items []commandItem, filter string) []commandIt
 		}
 		if a.rank != b.rank {
 			return a.rank - b.rank
-		}
-		if query != "" && a.remembered != b.remembered {
-			if a.remembered {
-				return -1
-			}
-			return 1
 		}
 		if query != "" && a.matchScore != b.matchScore {
 			return b.matchScore - a.matchScore
@@ -154,6 +157,9 @@ func palettePrefix(raw string) (rune, string) {
 	runes := []rune(raw)
 	if len(runes) == 0 {
 		return 0, ""
+	}
+	if runes[0] == '"' {
+		return 0, strings.TrimSpace(raw)
 	}
 	switch runes[0] {
 	case '>', '#', ':', '@':
@@ -309,44 +315,101 @@ func (m *Model) updateCommandFilter(msg tea.Msg) tea.Cmd {
 	before := m.CommandPrompt.Value()
 	prompt, cmd := m.CommandPrompt.Update(msg)
 	m.CommandPrompt = prompt
+	var pickerCmd tea.Cmd
 	if m.CommandPrompt.Value() != before {
 		m.CommandSelection = 0
 		m.DialogMessage = ""
+		pickerCmd = m.pickerPromptChanged(true)
 	}
-	return cmd
-}
-
-// paletteSelectionKey identifies the selected palette row so a background
-// refresh that adds or removes notes does not move the selection.
-func (m *Model) paletteSelectionKey() string {
-	if m.Overlay != "command" {
-		return ""
-	}
-	items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value())
-	if len(items) == 0 {
-		return ""
-	}
-	return paletteItemKey(items[min(m.CommandSelection, len(items)-1)])
-}
-
-func (m *Model) restorePaletteSelection(key string) {
-	if key == "" {
-		return
-	}
-	for i, item := range m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value()) {
-		if paletteItemKey(item) == key {
-			m.CommandSelection = i
-			return
-		}
-	}
+	return tea.Batch(cmd, pickerCmd)
 }
 
 func (m *Model) commandPaletteHeight() int {
 	return max(8, m.Height-2)
 }
 
-func (m *Model) commandPaletteWidth() int {
+// palettePanelWidth is the overlay width used by the active picker layout.
+func (m *Model) palettePanelWidth() int {
+	p := &m.picker
+	if p.active && p.kind == pickerNotebook && !p.dialog && p.mode == 0 {
+		return min(max(40, m.Width-4), 120)
+	}
 	return measurePaletteColumns(m.paletteCommands()).width(m.Width)
+}
+
+func (m *Model) commandPaletteWidth() int {
+	return m.palettePanelWidth()
+}
+
+// palettePromptRow is the overlay-local row of the query input.
+func (m *Model) palettePromptRow() int {
+	p := &m.picker
+	if p.active && p.kind == pickerNotebook && !p.dialog && p.mode == 0 {
+		return 2
+	}
+	return 3
+}
+
+// palettePromptWidth is the render width of the query input inside the panel.
+func (m *Model) palettePromptWidth() int {
+	inner := m.palettePanelWidth() - 4
+	if _, logoWidth, ok := m.paletteLogoLayout(inner, m.commandPaletteHeight()); ok {
+		inner = max(12, inner-logoWidth)
+	}
+	return inner
+}
+
+// paletteFooter describes only the actions allowed by the current picker
+// mode. Prefix modes (#, >, :, @) do not advertise note sort or reveal keys.
+func (m *Model) paletteFooter(inner int) string {
+	p := &m.picker
+	if p.active && !p.dialog {
+		if p.kind == pickerNotebook && p.mode == 0 {
+			return clipText(pickerFooterText(), inner)
+		}
+		if p.mode == '#' {
+			return clipText("↑/↓ Move · Enter Filter · Esc Close", inner)
+		}
+		if p.kind == pickerGeneral && p.mode == 0 {
+			full := "↑/↓ Move · Enter Run · Ctrl+R Sort · Ctrl+T Reveal · Esc Close"
+			if ansi.StringWidth(full) <= inner {
+				return full
+			}
+		}
+	}
+	return clipText("↑/↓ Move · Enter Run · Esc Close", inner)
+}
+
+func (m *Model) palettePlaceholder() string {
+	p := &m.picker
+	if p.dialog {
+		return "Find a command"
+	}
+	if p.kind == pickerNotebook && p.mode == 0 {
+		return "Search notes"
+	}
+	return "Find a command"
+}
+
+func (m *Model) paletteTitle() string {
+	p := &m.picker
+	if p.dialog || !p.active {
+		return "Command palette"
+	}
+	switch p.mode {
+	case '#':
+		return "Tags"
+	case '>':
+		return "Commands"
+	case '@':
+		return "Headings"
+	case ':':
+		return "Ex command"
+	}
+	if p.kind == pickerNotebook {
+		return "Notes"
+	}
+	return "Command palette"
 }
 
 const (
@@ -388,67 +451,43 @@ func (c paletteColumns) width(screenWidth int) int {
 
 func (m *Model) commandPaletteKey(k tea.KeyPressMsg) tea.Cmd {
 	key := keyName(k)
-	if key != "up" && key != "ctrl+k" && key != "ctrl+p" &&
-		key != "down" && key != "ctrl+j" && key != "ctrl+n" &&
-		key != "pgup" && key != "ctrl+u" && key != "pgdown" && key != "ctrl+d" &&
-		key != "tab" && key != "ctrl+t" && key != "enter" && key != "ctrl+enter" {
-		// Text editing only changes the filter. Avoid rebuilding and matching
-		// the full notebook against the pre-edit value first.
+	p := &m.picker
+	if !p.active {
 		return m.updateCommandFilter(k)
-	}
-	filter := m.CommandPrompt.Value()
-	parsed := m.parsePaletteEx(filter)
-	items := m.matchingCommands(m.paletteCommands(), filter)
-	if len(items) > 0 {
-		m.CommandSelection = min(m.CommandSelection, len(items)-1)
 	}
 	switch key {
 	case "up", "ctrl+k", "ctrl+p":
-		if len(items) > 0 {
-			m.CommandSelection = (m.CommandSelection + len(items) - 1) % len(items)
-		}
+		m.movePickerSelection(-1, true)
+		return nil
 	case "down", "ctrl+j", "ctrl+n":
-		if len(items) > 0 {
-			m.CommandSelection = (m.CommandSelection + 1) % len(items)
-		}
+		m.movePickerSelection(1, true)
+		return nil
 	case "pgup", "ctrl+u":
-		m.CommandSelection = max(0, m.CommandSelection-max(1, m.commandPaletteHeight()-7))
+		m.pickerMovePage(-1)
+		return nil
 	case "pgdown", "ctrl+d":
-		if len(items) > 0 {
-			m.CommandSelection = min(len(items)-1, m.CommandSelection+max(1, m.commandPaletteHeight()-7))
-		}
+		m.pickerMovePage(1)
+		return nil
 	case "tab":
-		if completion := m.paletteCompletion(parsed, items); completion != "" {
-			m.CommandPrompt.SetValue(completion)
-			m.CommandPrompt.CursorEnd()
-			m.CommandSelection = 0
-			m.DialogMessage = ""
-		}
+		return m.pickerComplete()
+	case "ctrl+r":
+		return m.cyclePickerSort()
 	case "ctrl+t":
-		if len(items) > 0 {
-			return m.revealPaletteItem(items[min(m.CommandSelection, len(items)-1)])
-		}
+		return m.pickerActivateReveal()
 	case "enter", "ctrl+enter":
-		if parsed.Kind != ExParsePlain {
-			return m.runEx(parsed)
-		}
-		if len(items) == 0 {
-			m.DialogMessage = "E492: Not an editor command: " + termtext.Line(strings.TrimPrefix(filter, ":"))
-			return nil
-		}
-		item := items[m.CommandSelection]
-		if store := m.paletteRecents(); store != nil {
-			_ = store.RecordPick(filter, paletteItemKey(item))
-		}
-		return m.runPaletteCommand(item)
+		return m.pickerActivateEnter()
 	}
-	return nil
+	if (key == "backspace" || key == "ctrl+h") && strings.TrimSpace(m.CommandPrompt.Value()) == "" &&
+		p.kind == pickerNotebook && !p.dialog && p.scope != "" && p.scope != allGroupKey {
+		return m.removePickerScope()
+	}
+	return m.updateCommandFilter(k)
 }
 
-func (m *Model) paletteCompletion(ex ExParseResult, items []commandItem) string {
-	if ex.Kind == ExParseCommand {
+func (m *Model) pickerCompletion(parsed ExParseResult, items []commandItem) string {
+	if parsed.Kind == ExParseCommand {
 		var options []string
-		switch ex.Command {
+		switch parsed.Command {
 		case "edit", "find":
 			for _, note := range m.Notes {
 				options = append(options, note.ID)
@@ -457,15 +496,15 @@ func (m *Model) paletteCompletion(ex ExParseResult, items []commandItem) string 
 			options = theme.Names()
 		}
 		for _, option := range options {
-			if strings.HasPrefix(option, ex.Args) {
-				return ":" + ex.Alias + " " + option
+			if strings.HasPrefix(option, parsed.Args) {
+				return ":" + parsed.Alias + " " + option
 			}
 		}
 	}
 	if len(items) == 0 {
 		return ""
 	}
-	item := items[min(m.CommandSelection, len(items)-1)]
+	item := items[min(max(m.CommandSelection, 0), len(items)-1)]
 	completion := item.completion
 	if completion == "" && len(item.aliases) > 0 {
 		completion = item.aliases[0]
@@ -473,12 +512,183 @@ func (m *Model) paletteCompletion(ex ExParseResult, items []commandItem) string 
 	if completion == "" {
 		return ""
 	}
-	if completion != "" && strings.HasPrefix(m.CommandPrompt.Value(), ":") && !strings.HasPrefix(completion, ":") {
+	raw := m.CommandPrompt.Value()
+	if strings.HasPrefix(raw, ":") && !strings.HasPrefix(completion, ":") {
 		completion = ":" + completion
-	} else if prefix, _ := palettePrefix(m.CommandPrompt.Value()); prefix != 0 && prefix != ':' && !strings.HasPrefix(completion, string(prefix)) {
+	} else if prefix, _ := palettePrefix(raw); prefix != 0 && prefix != ':' && !strings.HasPrefix(completion, string(prefix)) {
 		completion = string(prefix) + completion
 	}
 	return completion
+}
+
+func (m *Model) pickerComplete() tea.Cmd {
+	p := &m.picker
+	if p.pending || p.stale || m.CommandSelection < 0 {
+		// Completion must never act on pending results, a stale highlight, or
+		// an earlier query's note rows/commands.
+		return nil
+	}
+	raw := m.CommandPrompt.Value()
+	items := m.pickerItems()
+	parsed := m.parsePaletteEx(raw)
+	completion := ""
+	if p.dialog {
+		completion = m.pickerCompletion(parsed, items)
+	} else {
+		mode, _ := pickerModeQuery(raw)
+		if p.kind == pickerNotebook && mode == 0 {
+			if len(items) > 0 {
+				index := min(max(m.CommandSelection, 0), len(items)-1)
+				completion = items[index].completion
+			}
+		} else if mode == ':' {
+			completion = m.pickerCompletion(ParseEx(raw), items)
+		} else {
+			if m.CommandSelection < 0 || m.CommandSelection >= len(items) {
+				return nil
+			}
+			item := items[m.CommandSelection]
+			candidate := item.completion
+			if candidate == "" && len(item.aliases) > 0 {
+				candidate = item.aliases[0]
+			}
+			if candidate != "" {
+				switch {
+				case mode == 0:
+					completion = candidate
+				case strings.HasPrefix(candidate, string(mode)):
+					// Tag completions already carry their leading '#'; keep a
+					// single marker prefix.
+					completion = candidate
+				default:
+					completion = string(mode) + candidate
+				}
+			}
+		}
+	}
+	if completion == "" || completion == raw {
+		return nil
+	}
+	m.CommandPrompt.SetValue(completion)
+	m.CommandPrompt.CursorEnd()
+	m.CommandSelection = 0
+	m.DialogMessage = ""
+	return m.pickerPromptChanged(true)
+}
+
+// enterPickerScope switches the open overlay to the tag picker for key with a
+// fresh empty query.
+func (m *Model) enterPickerScope(key string) tea.Cmd {
+	p := &m.picker
+	if !p.active || p.dialog {
+		return nil
+	}
+	m.cancelPickerWork()
+	p.kind = pickerNotebook
+	p.scope = key
+	p.mode = 0
+	p.typed = notebookOrderBest
+	if key == allGroupKey {
+		p.empty = notebookOrderModified
+	} else {
+		p.empty = normalizeTreeSort(m.Config.TUI.TreeSort)
+	}
+	p.order = p.empty
+	p.matches = nil
+	p.total = 0
+	p.matched = false
+	p.matchedQuery = ""
+	p.matchedScope = ""
+	p.refreshKey = ""
+	p.refreshKeyValid = false
+	p.refreshKeyPending = false
+	m.CommandPrompt.SetValue("")
+	m.CommandPrompt.CursorEnd()
+	m.CommandSelection = 0
+	p.explicit = false
+	p.stale = false
+	m.DialogMessage = ""
+	return m.requestPickerMatch(false, true, pickerCauseQuery)
+}
+
+// pickerActivateEnter opens the highlighted note or runs the highlighted
+// command/tag/heading, depending on the current palette mode.
+func (m *Model) pickerActivateEnter() tea.Cmd {
+	p := &m.picker
+	if !p.active {
+		return nil
+	}
+	if p.dialog || m.paletteOrigin() != "" {
+		items := m.pickerItems()
+		if len(items) == 0 {
+			m.DialogMessage = "No matching commands"
+			return nil
+		}
+		index := min(max(m.CommandSelection, 0), len(items)-1)
+		return m.runPaletteCommand(items[index])
+	}
+	raw := strings.TrimSpace(m.CommandPrompt.Value())
+	mode, _ := pickerModeQuery(raw)
+	if mode == ':' {
+		parsed := ParseEx(raw)
+		if parsed.Kind != ExParsePlain {
+			return m.runEx(parsed)
+		}
+	}
+	items := m.pickerItems()
+	if len(items) == 0 {
+		if mode == 0 && p.kind == pickerNotebook && !p.pending && !p.stale && len(m.Notes) == 0 && strings.TrimSpace(raw) == "" && p.scope == allGroupKey {
+			m.closeOverlay()
+			return m.action("new")
+		}
+		if p.pending || m.CommandSelection < 0 {
+			return nil
+		}
+		if mode == ':' || p.kind == pickerGeneral {
+			if mode == 0 && p.kind == pickerNotebook {
+				return nil
+			}
+			m.DialogMessage = "E492: Not an editor command: " + termtext.Line(strings.TrimPrefix(raw, ":"))
+		}
+		return nil
+	}
+	if p.stale || m.CommandSelection < 0 || m.CommandSelection >= len(items) {
+		return nil
+	}
+	item := items[m.CommandSelection]
+	switch item.kind {
+	case paletteNoteItem:
+		if p.pending {
+			return nil
+		}
+		return m.pickerOpenNote(item.noteID)
+	case paletteTagItem:
+		return m.enterPickerScope(actualTagKey(item.tag))
+	case paletteHeadingItem:
+		m.closeOverlay()
+		m.gotoLine(item.line)
+		return nil
+	}
+	return m.runPaletteCommand(item)
+}
+
+func (m *Model) pickerActivateReveal() tea.Cmd {
+	p := &m.picker
+	if !p.active || p.pending || p.stale || m.CommandSelection < 0 {
+		return nil
+	}
+	if p.dialog || m.paletteOrigin() != "" {
+		return nil
+	}
+	items := m.pickerItems()
+	if m.CommandSelection >= len(items) {
+		return nil
+	}
+	item := items[m.CommandSelection]
+	if item.kind != paletteNoteItem || item.noteID == "" {
+		return nil
+	}
+	return m.pickerRevealNote(item.noteID)
 }
 
 func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
@@ -498,6 +708,9 @@ func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
 		return m.openAfterSave(item.noteID)
 	}
 	if item.kind == paletteTagItem {
+		// Tag selection normally happens before reaching this helper; keep a
+		// safe fallback that reveals the tag in the tree after the overlay
+		// has closed.
 		key := actualTagKey(item.tag)
 		m.SelectedTag = item.tag
 		m.SelectedTagKey = key
@@ -531,27 +744,6 @@ func (m *Model) runPaletteCommand(item commandItem) tea.Cmd {
 	return tea.Batch(commands...)
 }
 
-func (m *Model) revealPaletteItem(item commandItem) tea.Cmd {
-	if item.kind != paletteNoteItem || item.noteID == "" {
-		return nil
-	}
-	m.closeOverlay()
-	m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
-	if m.Expanded == nil {
-		m.Expanded = make(map[string]bool)
-	}
-	m.Expanded[allGroupKey] = true
-	m.rebuildRows()
-	for i, row := range m.Rows {
-		if row.ID == item.noteID {
-			m.Selected = i
-			break
-		}
-	}
-	m.focus("tree")
-	return nil
-}
-
 type paletteDisplayRow struct {
 	itemIndex int
 	section   string
@@ -559,32 +751,49 @@ type paletteDisplayRow struct {
 }
 
 func (m *Model) commandPaletteView() string {
+	p := &m.picker
+	if p.active && p.kind == pickerNotebook && !p.dialog && p.mode == 0 {
+		return m.notebookPickerView()
+	}
 	catalog := m.paletteCommands()
 	columns := measurePaletteColumns(catalog)
 	width, height := columns.width(m.Width), m.commandPaletteHeight()
 	inner := width - 4
 	prompt := m.CommandPrompt
 	prompt.Prompt = "› "
-	prompt.Placeholder = "Find a command"
+	prompt.Placeholder = m.palettePlaceholder()
 	prompt.SetVirtualCursor(!m.realCursor)
 	m.styleInput(&prompt, m.panelBackground())
 	filterValue := strings.TrimSpace(prompt.Value())
 	filterPrefix, filterQuery := palettePrefix(filterValue)
-	filter := m.block(inputView(&prompt, inner), inner, 1, m.panelBackground())
+	if m.paletteOrigin() != "" {
+		filterPrefix = 0
+	}
+	logoLines, logoWidth, showLogo := m.paletteLogoLayout(inner, height)
+	m.logoOnScreen = showLogo && m.nativeLogo() != ""
+	topWidth := inner
+	if showLogo {
+		topWidth = inner - logoWidth
+	}
+	filter := m.block(inputView(&prompt, topWidth), topWidth, 1, m.fieldBackground())
 	keyWidth, commandWidth := columns.key, columns.alias
-	items := m.matchingCommands(catalog, prompt.Value())
+	items := m.pickerItems()
+	if !p.active {
+		items = m.matchingCommands(catalog, prompt.Value())
+	}
 	suffixWidth := columns.suffixWidth()
 	labelWidth := min(columns.label, max(8, inner-suffixWidth-1))
 	selectedIndex := -1
-	if len(items) > 0 {
+	if len(items) > 0 && m.CommandSelection >= 0 {
 		selectedIndex = min(m.CommandSelection, len(items)-1)
 	}
 	emptyQuery := filterQuery == ""
+	showSections := emptyQuery || !p.active || p.kind == pickerGeneral
 	rows := make([]paletteDisplayRow, 0, len(items)+4)
 	lastSection := ""
 	selectedRow := 0
 	for i, item := range items {
-		if emptyQuery {
+		if showSections && p.kind == pickerGeneral {
 			section := paletteItemSectionLabel(item)
 			if section != "" && section != lastSection {
 				lastSection = section
@@ -607,36 +816,84 @@ func (m *Model) commandPaletteView() string {
 	warning := m.textStyle(m.palette().Warning, background).Bold(true)
 	m.paletteMouseRows = make(map[int]int)
 
-	// Estimate the selected detail before choosing the window. Only the
-	// selected row's text participates in this calculation; matching and
-	// styling the remaining rows is deferred until they are visible.
 	details := []string(nil)
 	if selectedIndex >= 0 {
 		item := items[selectedIndex]
-		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
-		command := paletteCell(item.vimHint(), commandWidth)
-		details = paletteDetails(item, "› "+item.label, keys, command, inner)
+		if item.kind == paletteNoteItem && item.notebook != nil {
+			// A note row's path distinguishes duplicate titles, so it comes
+			// first with a generous height-based ceiling, followed by excerpt
+			// and full title when the row title was clipped.
+			details = append(details, wrapPickerDetail(termtext.Line(item.notebook.Note.ID), inner, max(1, height))...)
+			snippet := strings.TrimSpace(termtext.Line(item.notebook.Snippet))
+			if snippet != "" && snippet != filepathSlash(item.notebook.Note.ID) {
+				details = append(details, wrapPickerDetail(snippet, inner, 2)...)
+			}
+			if noteTitleWidth := max(8, inner-2-1-paletteDateWidth); ansi.StringWidth(termtext.Line(item.label)) > noteTitleWidth {
+				details = append(details, wrapPickerDetail(termtext.Line(item.label), inner, 2)...)
+			}
+		} else {
+			keys := paletteCell(primaryHint(item.keyHint), keyWidth)
+			command := paletteCell(item.vimHint(), commandWidth)
+			details = paletteDetails(item, "› "+item.label, keys, command, inner, labelWidth)
+		}
 	}
 	if m.DialogMessage != "" {
-		details = []string{termtext.Line(m.DialogMessage)}
+		details = strings.Split(ansi.Wrap(termtext.Line(m.DialogMessage), inner, ""), "\n")
 	} else if selectedIndex >= 0 && filterPrefix == ':' && m.paletteOrigin() == "" {
 		details = append([]string{"Enter: " + items[selectedIndex].label}, details...)
 	}
-	visible := max(1, height-7-len(details))
+	// Build the panel line by line so mouse rows and footer stay anchored.
+	titleText := m.paletteTitle()
+	if p.active && !p.dialog && p.kind == pickerGeneral && p.mode == 0 {
+		titleText += " · " + pickerOrderLabel(p.order)
+	}
+	renderedTitle := clipText(text.Render(titleText), topWidth)
+	headerLines := []string{"", renderedTitle, "", filter, ""}
+	if height < 12 {
+		// Tiny frames fold the decorative blank rows so the active row and at
+		// least the first detail line still fit above the footer.
+		headerLines = []string{renderedTitle, filter}
+	}
+	// Reserve header, at least one list/active row, and the two footer rows.
+	// Details are already ordered with the note ID first, so a tight budget
+	// keeps its leading lines and drops trailing extras.
+	avail := max(1, height-len(headerLines)-2)
+	detailBudget := max(0, avail-1)
+	if len(details) > detailBudget {
+		details = details[:detailBudget]
+	}
+	visible := max(1, avail-len(details))
 	start := min(max(0, selectedRow-visible/2), max(0, len(rows)-visible))
 	end := min(len(rows), start+visible)
-	bodyLines := []string{filter, ""}
-	for display, row := range rows[start:end] {
+
+	lines := make([]string, 0, height)
+	lines = append(lines, headerLines...)
+	for _, row := range rows[start:end] {
 		if row.section != "" {
-			bodyLines = append(bodyLines, accent.Bold(true).Render("  "+row.section))
+			label := clipText("  "+row.section, inner)
+			if (row.section == "Recent" || row.section == "Notes") && inner >= 24 {
+				// Put the Modified heading on the section row directly above
+				// its date column; always a 10-cell right-aligned block.
+				label = clipText("  "+row.section, max(1, inner-paletteDateWidth-1))
+				pad := max(1, inner-paletteDateWidth-lipgloss.Width(label))
+				lines = append(lines, accent.Bold(true).Render(label)+strings.Repeat(" ", pad)+muted.Render(paletteRightCell("Modified", paletteDateWidth)))
+			} else {
+				lines = append(lines, accent.Bold(true).Render(label))
+			}
 			continue
 		}
 		if row.empty {
-			bodyLines = append(bodyLines, "No matching commands")
+			message := "No matching commands"
+			if p.active && p.pending {
+				message = pickerPendingNotice
+			} else if p.active && p.kind == pickerNotebook && p.mode == 0 {
+				message = "No matching notes"
+			}
+			lines = append(lines, muted.Render(message))
 			continue
 		}
 		item := items[row.itemIndex]
-		if filterQuery != "" {
+		if filterQuery != "" && item.kind != paletteNoteItem {
 			item = highlightPaletteLabel(item, filterQuery)
 		}
 		selected := row.itemIndex == selectedIndex
@@ -644,33 +901,56 @@ func (m *Model) commandPaletteView() string {
 		if selected {
 			mark = "› "
 		}
-		label := paletteLabelCell(item, mark, labelWidth, text, warning)
-		keys := paletteCell(primaryHint(item.keyHint), keyWidth)
-		command := paletteCell(item.vimHint(), commandWidth)
-		hints := keys + " " + command
-		if item.secondary != "" {
-			hints = paletteRightCell(item.secondary, suffixWidth)
+		var line string
+		if item.kind == paletteNoteItem && item.notebook != nil {
+			noteTitleWidth := max(8, inner-2-1-paletteDateWidth)
+			label := paletteCell(mark+clipText(termtext.Line(item.notebook.Note.Title), noteTitleWidth), 2+noteTitleWidth)
+			date := paletteDateCell(item.notebook.Note.ModifiedAt, paletteDateWidth)
+			line = label + " " + date
+		} else {
+			label := paletteLabelCell(item, mark, labelWidth, text, warning)
+			keys := paletteCell(primaryHint(item.keyHint), keyWidth)
+			command := paletteCell(item.vimHint(), commandWidth)
+			hints := keys + " " + command
+			if item.secondary != "" {
+				hints = paletteRightCell(item.secondary, suffixWidth)
+			}
+			line = label + " " + hints
 		}
 		if selected {
-			bodyLines = append(bodyLines, m.selectedStyle().Width(inner).Render(label+" "+hints))
+			lines = append(lines, m.selectedStyle().Width(inner).Render(line))
 		} else {
-			bodyLines = append(bodyLines, label+" "+muted.Render(hints))
+			lines = append(lines, line)
 		}
-		// The palette panel's first line is the leading top margin, then
-		// title, spacer, filter and spacer. Result rows begin at row 5.
-		m.paletteMouseRows[5+display] = row.itemIndex
+		m.paletteMouseRows[len(lines)-1] = row.itemIndex
 	}
-	for len(bodyLines)+len(details) < height-5 {
-		bodyLines = append(bodyLines, "")
+	// Pad the list area so details and the footer stay anchored at the bottom.
+	footerRow := height - 2
+	detailsStart := footerRow - len(details)
+	for len(lines) < detailsStart {
+		lines = append(lines, "")
+	}
+	if len(lines) > detailsStart {
+		lines = lines[:detailsStart]
 	}
 	for _, detail := range details {
-		bodyLines = append(bodyLines, muted.Render(detail))
+		lines = append(lines, muted.Render(detail))
 	}
-	bodyLines = append(bodyLines, "↑/↓ Move · Enter Run · Esc Close", "")
-	if m.colored() {
-		text = text.Bold(true)
+	lines = append(lines, muted.Render(m.paletteFooter(inner)))
+	if len(lines) < height {
+		lines = append(lines, "")
 	}
-	content := "\n" + text.Render("Command palette") + "\n\n" + strings.Join(bodyLines, "\n")
+	lines = lines[:height]
+	if showLogo {
+		for i := 0; i < len(logoLines) && i < len(lines); i++ {
+			base := clipText(lines[i], topWidth)
+			if pad := topWidth - lipgloss.Width(ansi.Strip(base)); pad > 0 {
+				base += strings.Repeat(" ", pad)
+			}
+			lines[i] = base + logoLines[i]
+		}
+	}
+	content := strings.Join(lines, "\n")
 	return m.paddedBlock(content, width, height, background)
 }
 
@@ -713,12 +993,14 @@ func paletteCell(value string, width int) string {
 	return value + strings.Repeat(" ", max(0, width-lipgloss.Width(value)))
 }
 
-func paletteDetails(item commandItem, label, keys, command string, width int) []string {
+func paletteDetails(item commandItem, label, keys, command string, width, labelWidth int) []string {
 	var parts []string
 	if detail := paletteItemDetail(item); detail != "" {
 		parts = append(parts, detail)
 	}
 	if strings.TrimSpace(strings.TrimPrefix(label, "› ")) != item.label {
+		parts = append(parts, item.label)
+	} else if item.kind == paletteNoteItem && ansi.StringWidth(item.label)+2 > labelWidth+2 && labelWidth > 0 {
 		parts = append(parts, item.label)
 	}
 	if strings.TrimSpace(keys) != item.keyHint {
@@ -739,12 +1021,20 @@ func paletteItemDetail(item commandItem) string {
 	}
 	switch item.kind {
 	case paletteNoteItem:
+		if item.notebook != nil {
+			parts := []string{termtext.Line(item.notebook.Note.ID)}
+			snippet := strings.TrimSpace(termtext.Line(item.notebook.Snippet))
+			if snippet != "" && snippet != filepathSlash(item.notebook.Note.ID) {
+				parts = append(parts, snippet)
+			}
+			return strings.Join(parts, " · ")
+		}
 		if item.noteID != "" {
 			return fmt.Sprintf("Open %s · Enter open · Ctrl+T show in tree", item.noteID)
 		}
 	case paletteTagItem:
 		if item.tag != "" {
-			return fmt.Sprintf("Show #%s in the tree · Enter show", item.tag)
+			return fmt.Sprintf("Show #%s in the picker · Enter filter", item.tag)
 		}
 	case paletteHeadingItem:
 		if item.noteID != "" {
@@ -752,4 +1042,8 @@ func paletteItemDetail(item commandItem) string {
 		}
 	}
 	return ""
+}
+
+func filepathSlash(path string) string {
+	return strings.ReplaceAll(path, "\\", "/")
 }

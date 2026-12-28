@@ -40,11 +40,11 @@ func TestSyntheticSidebarGroupsDoNotCollideWithActualTags(t *testing.T) {
 	}
 
 	m.Selected = allGroup
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if m.Expanded[allGroupKey] || m.SelectedTagKey != allGroupKey || m.Expanded[actualTagKey("all")] {
 		t.Fatalf("closing the All notes group affected the #all group: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if !m.Expanded[allGroupKey] || m.SelectedTagKey != allGroupKey {
 		t.Fatalf("all group selection: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
@@ -55,7 +55,7 @@ func TestSyntheticSidebarGroupsDoNotCollideWithActualTags(t *testing.T) {
 			break
 		}
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if !m.Expanded[actualTagKey("all")] || m.SelectedTagKey != actualTagKey("all") {
 		t.Fatalf("actual all selection: expanded=%v selected=%q", m.Expanded, m.SelectedTagKey)
 	}
@@ -74,7 +74,7 @@ func TestSyntheticSidebarGroupsDoNotCollideWithActualTags(t *testing.T) {
 	if !haveSyntheticUntagged {
 		t.Fatal("synthetic Untagged sidebar row missing")
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if m.SelectedTagKey != untaggedGroupKey || len(m.Rows) < 2 || m.Rows[m.Selected+1].ID != "question.md" {
 		t.Fatalf("untagged group selection: selected=%q rows=%#v", m.SelectedTagKey, m.Rows)
 	}
@@ -90,7 +90,7 @@ func TestSyntheticSidebarGroupsDoNotCollideWithActualTags(t *testing.T) {
 	if !haveActualUntagged {
 		t.Fatal("actual #untagged sidebar row missing")
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if m.SelectedTagKey != actualTagKey("untagged") || len(m.Rows) < 2 || m.Rows[m.Selected+1].ID != "untagged-tag.md" {
 		t.Fatalf("actual #untagged selection: selected=%q rows=%#v", m.SelectedTagKey, m.Rows)
 	}

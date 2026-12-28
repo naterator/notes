@@ -80,7 +80,7 @@ func TestLeaderFilePositionAndStalePopup(t *testing.T) {
 	}
 }
 
-func TestWindowMotionAndCtrlWInSearchInput(t *testing.T) {
+func TestWindowMotionAndCtrlWInPickerPrompt(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
@@ -89,24 +89,38 @@ func TestWindowMotionAndCtrlWInSearchInput(t *testing.T) {
 	for _, move := range []struct {
 		key    rune
 		target string
-	}{{'l', "tree"}, {'h', "editor"}, {'k', "search"}} {
+	}{{'l', "tree"}, {'h', "editor"}} {
 		press(m, 'w', "", tea.ModCtrl)
 		press(m, move.key, string(move.key), 0)
 		if m.Focus != move.target {
 			t.Fatalf("Ctrl+W %c focused %q, want %q", move.key, m.Focus, move.target)
 		}
 	}
-	m.Query.SetValue("one two")
-	m.Query.CursorEnd()
 	press(m, 'w', "", tea.ModCtrl)
-	if m.Focus != "search" || m.windowPending || strings.TrimSpace(m.Query.Value()) != "one" {
-		t.Fatal("Ctrl+W did not delete a word in the search field")
+	press(m, 'k', "", tea.ModCtrl)
+	if m.Overlay != "command" || m.picker.kind != pickerNotebook || m.picker.scope != allGroupKey || m.Focus != "editor" {
+		t.Fatalf("Ctrl+W k opened overlay=%q kind=%v scope=%q focus=%q", m.Overlay, m.picker.kind, m.picker.scope, m.Focus)
+	}
+	for _, r := range "one two" {
+		press(m, r, string(r), 0)
+	}
+	press(m, 'w', "", tea.ModCtrl)
+	if m.windowPending || strings.TrimSpace(m.CommandPrompt.Value()) != "one" || m.Overlay != "command" {
+		t.Fatalf("Ctrl+W did not delete a word in the picker prompt: %q overlay=%q", m.CommandPrompt.Value(), m.Overlay)
 	}
 	press(m, tea.KeyEsc, "", 0)
+	if m.Overlay != "" || m.Focus != "editor" {
+		t.Fatalf("dismissing picker: overlay=%q focus=%q", m.Overlay, m.Focus)
+	}
 	press(m, 'w', "", tea.ModCtrl)
-	press(m, 'j', "", tea.ModCtrl)
+	press(m, 'w', "", 0)
+	if m.Focus != "tree" {
+		t.Fatalf("Ctrl+W w focused %q, want tree", m.Focus)
+	}
+	press(m, 'w', "", tea.ModCtrl)
+	press(m, 'W', "W", 0)
 	if m.Focus != "editor" {
-		t.Fatalf("Ctrl+W Ctrl+J focused %q", m.Focus)
+		t.Fatalf("Ctrl+W W focused %q, want editor", m.Focus)
 	}
 }
 

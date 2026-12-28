@@ -183,7 +183,7 @@ func shortcutHelpContext(m *Model) (ActionContext, string) {
 	if m == nil {
 		return ContextNormal, FlavorVim
 	}
-	focus, searchMode, flavor := m.Focus, m.SearchMode, m.Flavor
+	focus, flavor := m.Focus, m.Flavor
 	mode := ""
 	if m.Editor != nil {
 		mode = m.Editor.Mode
@@ -193,7 +193,7 @@ func shortcutHelpContext(m *Model) (ActionContext, string) {
 	if m.Overlay == "help" && len(m.OverlayStack) > 0 {
 		frame := m.OverlayStack[len(m.OverlayStack)-1]
 		if frame.Overlay == "" || frame.Overlay == "help" {
-			focus, searchMode, flavor, mode = frame.Focus, frame.SearchMode, frame.Flavor, frame.EditorMode
+			focus, flavor, mode = frame.Focus, frame.Flavor, frame.EditorMode
 		} else {
 			return ContextDialog, frame.Flavor
 		}
@@ -201,11 +201,6 @@ func shortcutHelpContext(m *Model) (ActionContext, string) {
 	switch focus {
 	case "tree":
 		return ContextTree, flavor
-	case "search":
-		if searchMode == "INPUT" {
-			return ContextSearchInput, flavor
-		}
-		return ContextSearchNavigation, flavor
 	case "editor":
 		switch mode {
 		case "INSERT":
@@ -431,7 +426,7 @@ func shortcutHelpDifferences() shortcutHelpSection {
 	rows := []shortcutHelpRow{
 		{Keys: keyLabel("ctrl+g"), Label: "Leader in every mode", Description: "Vim uses Ctrl+G for position and undo commands; Notes keeps one leader key everywhere", Available: true},
 		{Keys: keyLabel("ctrl+s"), Label: "Save", Description: "Vim leaves this key unused or reserves it for LSP signature help", Available: true},
-		{Keys: helpKeyAlternatives("tab", "shift+tab"), Label: "Pane focus", Description: "Move between search, the note editor and the Tags / notes pane.", Available: true},
+		{Keys: helpKeyAlternatives("tab", "shift+tab"), Label: "Pane focus", Description: "Move between the note editor and the Tags / notes pane.", Available: true},
 		{Keys: helpKeyAlternatives(":new", ":tags", ":find"), Label: "Notes actions", Description: "These commands are useful Notes actions instead of Vim's new window, tag stack and error", Available: true},
 	}
 	return shortcutHelpSection{Title: "Differences from Vim", Rows: rows}

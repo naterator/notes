@@ -15,6 +15,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/naterator/notes/internal/config"
 	"github.com/naterator/notes/internal/syncgit"
 	"github.com/naterator/notes/pkg/notebook"
@@ -40,6 +41,11 @@ func modelFixture(t *testing.T, mode string) *Model {
 	m, e := NewModel(context.Background(), c, s, "")
 	if e != nil {
 		t.Fatal(e)
+	}
+	// Tests that exercise the editing panes start on the tree, as if Esc had
+	// dismissed the startup all-notes picker. Picker tests open it explicitly.
+	if m.Overlay == "command" {
+		m.closeOverlay()
 	}
 	return m
 }
@@ -98,6 +104,24 @@ func TestLargeNoteUsesExternalEditor(t *testing.T) {
 		t.Fatalf("large note entered TUI editor: %v", err)
 	}
 }
+
+// settlePicker delivers the pending debounce wake-up and its background
+// result for tests that type into the picker without a Bubble Tea runtime.
+func settlePicker(t *testing.T, m *Model) {
+	t.Helper()
+	for range 4 {
+		p := &m.picker
+		if !p.active || !p.pending {
+			return
+		}
+		worker := m.pickerDue(pickerDueMsg{Instance: p.instance, Generation: p.generation})
+		if worker == nil {
+			return
+		}
+		m.Update(worker())
+	}
+}
+
 func press(m *Model, code rune, text string, mod tea.KeyMod) {
 	wasWriting := m.notebookWrite != nil && m.notebookWrite.cancel != nil
 	_, cmd := m.Update(tea.KeyPressMsg{Code: code, Text: text, Mod: mod})
@@ -105,68 +129,61 @@ func press(m *Model, code rune, text string, mod tea.KeyMod) {
 		finishNoteWrites(m, cmd)
 	}
 }
-func TestFocusHelpAndLiteralEntry(t *testing.T) {
+func TestFocusHelpAndPaneCycleWithoutSearchPane(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Color = "never"
-	if m.Focus != "search" || m.SearchMode != "INPUT" {
-		t.Fatalf("startup: %s %s", m.Focus, m.SearchMode)
+	if m.Focus != "tree" {
+		t.Fatalf("startup focus = %q, want tree", m.Focus)
 	}
 	view := m.View().Content
-	if !strings.Contains(view, "{Search all notes}") {
-		t.Fatal("no visible focus")
+	if !strings.Contains(view, "{Tags / notes}") || !strings.Contains(view, "No note open") || !strings.Contains(view, "Space n to create a note") {
+		t.Fatalf("startup tree lacks its visible focus or new-note hint: %q", view)
 	}
-	if !strings.Contains(view, "Type to search") {
-		t.Fatal("empty search lacks its input prompt")
-	}
-	press(m, '?', "?", 0)
-	if m.Overlay != "" || m.Query.Value() != "?" {
-		t.Fatalf("? in entry: overlay %q query %q", m.Overlay, m.Query.Value())
-	}
-	if strings.Contains(m.View().Content, "Type to search") {
-		t.Fatal("search placeholder remained after typing")
-	}
-	press(m, tea.KeyEsc, "", 0)
-	press(m, '?', "?", 0)
-	if m.Overlay != "help" {
-		t.Fatalf("? in navigation: %q", m.Overlay)
-	}
-	press(m, tea.KeyEsc, "", 0)
-	press(m, tea.KeyTab, "", 0)
-	if m.Focus != "editor" {
-		t.Fatal(m.Focus)
-	}
-	if !strings.Contains(m.View().Content, "{Note editor}") {
-		t.Fatal("Tab did not move the visible marker to the editor")
-	}
+	// Tab with no active note must not strand focus in a nil editor.
 	press(m, tea.KeyTab, "", 0)
 	if m.Focus != "tree" {
-		t.Fatal(m.Focus)
+		t.Fatalf("Tab without an active note focused %q", m.Focus)
 	}
-	if !strings.Contains(m.View().Content, "{Tags / notes}") {
-		t.Fatal("Tab did not move the visible marker to the tree")
+	press(m, '?', "?", 0)
+	if m.Overlay != "help" {
+		t.Fatalf("? in tree navigation: %q", m.Overlay)
 	}
-	m.focus("editor")
+	press(m, tea.KeyEsc, "", 0)
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
 	}
+	m.focus("editor")
+	if !strings.Contains(m.View().Content, "{question.md}") {
+		t.Fatal("explicit open did not move the visible focus to the editor")
+	}
 	press(m, 'i', "i", 0)
+	press(m, '?', "?", 0)
+	if m.Overlay != "" || !strings.Contains(m.Editor.Value(), "?") {
+		t.Fatalf("? in insert was not literal text: overlay=%q", m.Overlay)
+	}
 	press(m, tea.KeyTab, "", 0)
-	if m.Focus != "editor" || !strings.HasPrefix(m.Editor.Value(), "\t") {
-		t.Fatalf("tab in insert: %q, %s", m.Editor.Value(), m.Focus)
+	if m.Focus != "editor" || !strings.Contains(m.Editor.Value(), "\t") {
+		t.Fatalf("tab in insert did not insert a tab: %q, %s", m.Editor.Value(), m.Focus)
 	}
 	press(m, tea.KeyEsc, "", 0)
 	press(m, tea.KeyTab, "", 0)
 	if m.Focus != "tree" {
-		t.Fatalf("Tab in Vim Normal did not move to tree: %s", m.Focus)
+		t.Fatalf("Tab in Vim Normal focused %q, want tree", m.Focus)
 	}
 	press(m, 'w', "", tea.ModCtrl)
 	press(m, 'w', "w", 0)
-	if m.Focus != "search" {
-		t.Fatal(m.Focus)
+	if m.Focus != "editor" {
+		t.Fatalf("Ctrl+W w focused %q, want editor", m.Focus)
 	}
+	press(m, 'w', "", tea.ModCtrl)
+	press(m, 'k', "", tea.ModCtrl)
+	if m.Overlay != "command" || m.picker.kind != pickerNotebook || m.Focus != "editor" {
+		t.Fatalf("Ctrl+W k did not open notebook search: overlay=%q kind=%v focus=%q", m.Overlay, m.picker.kind, m.Focus)
+	}
+	press(m, tea.KeyEsc, "", 0)
 	press(m, '/', "/", 0)
 	if m.Overlay != "find" {
-		t.Fatalf("slash search scope: %q", m.Overlay)
+		t.Fatalf("slash in editor did not open current-note search: %q", m.Overlay)
 	}
 }
 
@@ -199,8 +216,12 @@ func TestFirstRunChoicePersists(t *testing.T) {
 		t.Fatalf("choose: %q %q", m.Overlay, m.Flavor)
 	}
 	press(m, tea.KeyEnter, "", 0)
-	if m.Overlay != "" || m.Focus != "search" {
-		t.Fatalf("after choice: %q %q", m.Overlay, m.Focus)
+	if m.Overlay != "command" || m.picker.kind != pickerNotebook || m.picker.scope != allGroupKey || m.Focus != "tree" {
+		t.Fatalf("after choice: overlay=%q kind=%v scope=%q focus=%q", m.Overlay, m.picker.kind, m.picker.scope, m.Focus)
+	}
+	press(m, tea.KeyEsc, "", 0)
+	if m.Overlay != "" || m.Focus != "tree" {
+		t.Fatalf("Esc after startup choice: overlay=%q focus=%q", m.Overlay, m.Focus)
 	}
 	c, e := config.Load(m.Config.Path)
 	if e != nil {
@@ -334,17 +355,16 @@ func TestHelpRestoresFirstRunChoiceAndCommandCompletion(t *testing.T) {
 }
 func TestNavigationUsesSharedListMotions(t *testing.T) {
 	m := modelFixture(t, "vim")
-	press(m, tea.KeyEsc, "", 0)
+	m.focus("tree")
 	press(m, 'G', "G", 0)
-	if m.Rows[m.Selected].ID != "question.md" {
+	if m.Selected != len(m.Rows)-1 {
 		t.Fatalf("G selected %d of %d", m.Selected, len(m.Rows))
 	}
 	press(m, 'g', "g", 0)
 	press(m, 'g', "g", 0)
-	if m.Rows[m.Selected].ID != "question.md" {
+	if m.Selected != 0 {
 		t.Fatalf("gg selected %d", m.Selected)
 	}
-	press(m, tea.KeyTab, "", 0)
 	press(m, 'G', "G", 0)
 	press(m, 'k', "k", 0)
 	if m.Selected != len(m.Rows)-2 {
@@ -543,29 +563,44 @@ func TestRecoveryOverlayShowsExitHotkeyAtMinimumSize(t *testing.T) {
 		t.Fatalf("recovery controls clipped at minimum size: %q", content)
 	}
 }
-func TestQuotedSlashStaysInGlobalQuery(t *testing.T) {
+func TestQuotedLeadingMarkerStaysLiteralInPicker(t *testing.T) {
 	m := modelFixture(t, "vim")
-	press(m, 'v', "", tea.ModCtrl)
-	press(m, '/', "/", 0)
-	if m.Overlay != "" || m.Query.Value() != "/" {
-		t.Fatalf("quoted slash changed scope: overlay=%q query=%q", m.Overlay, m.Query.Value())
+	m.openNotebookPicker(allGroupKey)
+	for _, r := range `"#work` {
+		press(m, r, string(r), 0)
+	}
+	if m.picker.mode != 0 || m.picker.query != `"#work` {
+		t.Fatalf("quoted marker switched mode: mode=%q query=%q", m.picker.mode, m.picker.query)
+	}
+	if m.picker.scope != allGroupKey {
+		t.Fatalf("quoted marker changed scope: %q", m.picker.scope)
+	}
+	m.CommandPrompt.SetValue("")
+	m.CommandPrompt.CursorEnd()
+	m.pickerPromptChanged(true)
+	for _, r := range "#work" {
+		press(m, r, string(r), 0)
+	}
+	if m.picker.mode != '#' {
+		t.Fatalf("unquoted marker did not open tag mode: %q", m.picker.mode)
 	}
 }
-func TestCurrentNoteSearchCancelKeepsGlobalState(t *testing.T) {
+func TestCurrentNoteSearchCancelKeepsEditorState(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
 	}
-	m.Query.SetValue("question")
-	m.SelectedTag = "all"
-	selected := m.Selected
+	m.focus("editor")
+	m.Editor.Pos = 3
+	m.Editor.render()
+	selected, tag := m.Selected, m.SelectedTag
 	press(m, '/', "/", 0)
 	if m.Overlay != "find" {
 		t.Fatalf("slash did not open current-note search: %q", m.Overlay)
 	}
 	press(m, tea.KeyEsc, "", 0)
-	if m.Overlay != "" || m.Focus != "search" || m.SearchMode != "INPUT" || m.Query.Value() != "question" || m.Selected != selected || m.SelectedTag != "all" {
-		t.Fatalf("cancel lost global state: overlay=%q focus=%q mode=%q query=%q selected=%d tag=%q", m.Overlay, m.Focus, m.SearchMode, m.Query.Value(), m.Selected, m.SelectedTag)
+	if m.Overlay != "" || m.Focus != "editor" || m.Editor.Pos != 3 || m.Selected != selected || m.SelectedTag != tag {
+		t.Fatalf("cancel lost editor state: overlay=%q focus=%q pos=%d selected=%d tag=%q", m.Overlay, m.Focus, m.Editor.Pos, m.Selected, m.SelectedTag)
 	}
 }
 func TestPasteAndUnfocusedVisualSelection(t *testing.T) {
@@ -597,13 +632,14 @@ func TestPasteAndUnfocusedVisualSelection(t *testing.T) {
 		t.Fatalf("pasted bytes changed on save: %q, %v", n.Content, e)
 	}
 }
-func TestPastedQueryInsertsAtCursorWithoutShortcuts(t *testing.T) {
+func TestPastedPickerQueryInsertsAtCursorWithoutShortcuts(t *testing.T) {
 	m := modelFixture(t, "vim")
-	m.Query.SetValue("ac")
-	m.Query.SetCursor(1)
+	m.openNotebookPicker(allGroupKey)
+	m.CommandPrompt.SetValue("ac")
+	m.CommandPrompt.SetCursor(1)
 	m.Update(tea.PasteMsg{Content: "b?/"})
-	if m.Query.Value() != "ab?/c" || m.Overlay != "" {
-		t.Fatalf("query paste lost position or triggered shortcut: %q, overlay=%q", m.Query.Value(), m.Overlay)
+	if m.CommandPrompt.Value() != "ab?/c" || m.Overlay != "command" || m.picker.mode != 0 || m.Focus != "tree" {
+		t.Fatalf("picker paste lost position or triggered shortcut: %q, overlay=%q mode=%q focus=%q", m.CommandPrompt.Value(), m.Overlay, m.picker.mode, m.Focus)
 	}
 }
 func TestSyncKeepsEditorResponsive(t *testing.T) {
@@ -701,11 +737,6 @@ func TestIgnoredResultDoesNotClearAnotherPendingWrite(t *testing.T) {
 func TestShiftedPrintableTerminalKeys(t *testing.T) {
 	m := modelFixture(t, "vim")
 	press(m, '/', "?", tea.ModShift)
-	if m.Query.Value() != "?" || m.Overlay != "" {
-		t.Fatalf("shifted question mark in entry: %q %q", m.Query.Value(), m.Overlay)
-	}
-	press(m, tea.KeyEsc, "", 0)
-	press(m, '/', "?", tea.ModShift)
 	if m.Overlay != "help" {
 		t.Fatalf("shifted question mark did not open help: %q", m.Overlay)
 	}
@@ -717,6 +748,11 @@ func TestShiftedPrintableTerminalKeys(t *testing.T) {
 	press(m, 'a', "A", tea.ModShift)
 	if m.Editor.Mode != "INSERT" || m.Editor.Pos != len([]rune("# Question?")) {
 		t.Fatalf("shifted A did not enter insert at line end: %s %d", m.Editor.Mode, m.Editor.Pos)
+	}
+	press(m, tea.KeyEsc, "", 0)
+	press(m, '/', "/", 0)
+	if m.Overlay != "find" {
+		t.Fatalf("/ in Vim Normal did not open in-note search: %q", m.Overlay)
 	}
 }
 func TestCurrentNoteSearchWrapsBothWays(t *testing.T) {
@@ -796,7 +832,7 @@ func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 			break
 		}
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	if !m.Expanded["work"] || m.SelectedTag != "work" {
 		t.Fatalf("parent tag did not expand: %v %q", m.Expanded, m.SelectedTag)
 	}
@@ -806,7 +842,7 @@ func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 			break
 		}
 	}
-	m.openSelected()
+	m.toggleTreeGroupRow(m.Rows[m.Selected])
 	wantChildren := map[string][]string{
 		allGroupKey:      {"alpha.md", "question.md"},
 		untaggedGroupKey: {},
@@ -822,46 +858,50 @@ func TestTagTreeExpansionAndParentFilter(t *testing.T) {
 	assertTreeChildren(t, m.Rows, wantChildren)
 }
 
-func TestSidebarSearchTermsRankTitlesAndShowIndependentMatches(t *testing.T) {
+func TestNotebookSearchTermsRankTitlesAndShowExcerpts(t *testing.T) {
 	notes := []notebook.Note{
 		{ID: "body.md", Title: "A note", Content: []byte("pick a trail for lunch")},
 		{ID: "title.md", Title: "Lunch plans", Content: []byte("pick a trail")},
 		{ID: "phrase.md", Title: "Other", Content: []byte("pick a trail")},
 	}
-	rows := buildRowsForSelection(notes, `lunch "pick a trail"`, map[string]bool{allGroupKey: true})
-	var results []treeRow
-	for _, row := range rows {
-		if !row.Root {
-			results = append(results, row)
-		}
+	matches, total, err := matchNotebook(context.Background(), notes, allGroupKey, "lunch", notebookOrderBest)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(results) != 2 {
-		t.Fatalf("search results = %#v, want two independent matches", results)
+	if total != 3 || len(matches) != 2 {
+		t.Fatalf("search results = %#v total=%d, want two independent matches out of three", matches, total)
 	}
-	if results[0].ID != "title.md" {
-		t.Fatalf("title match did not rank first: %#v", results)
+	if matches[0].Note.ID != "title.md" || matches[1].Note.ID != "body.md" {
+		t.Fatalf("result order = %q, %q; want metadata match first", matches[0].Note.ID, matches[1].Note.ID)
 	}
-	if results[0].Snippet == "" || !strings.Contains(strings.ToLower(results[0].Snippet), "lunch") {
-		t.Fatalf("title match has no explanatory snippet: %#v", results[0])
+	if matches[0].Snippet != "title.md" {
+		t.Fatalf("metadata-only hit excerpt = %q, want relative path", matches[0].Snippet)
+	}
+	if !strings.Contains(strings.ToLower(matches[1].Snippet), "lunch") {
+		t.Fatalf("body hit has no explanatory excerpt: %q", matches[1].Snippet)
+	}
+	phrase, _, err := matchNotebook(context.Background(), notes, allGroupKey, `lunch "pick a trail"`, notebookOrderBest)
+	if err != nil || len(phrase) != 2 || phrase[0].Note.ID != "body.md" || phrase[1].Note.ID != "title.md" {
+		t.Fatalf("quoted phrase matches = %#v err=%v; both body matches stay ordered by title", phrase, err)
 	}
 }
 
-func TestSidebarFilteredCountsAndNestedDepth(t *testing.T) {
+func TestSidebarNestedDepthAndFullCountsWithoutQueryFiltering(t *testing.T) {
 	notes := []notebook.Note{
 		{ID: "one.md", Title: "One", Tags: []string{"work/project/deep"}, Content: []byte("needle")},
 		{ID: "two.md", Title: "Two", Tags: []string{"work/project"}, Content: []byte("other")},
 		{ID: "three.md", Title: "Three", Tags: []string{"work"}, Content: []byte("other")},
 		{ID: "four.md", Title: "Four", Content: []byte("other")},
 	}
-	rows := buildRowsForSelection(notes, "needle", map[string]bool{allGroupKey: true})
+	rows := buildSortedTreeRows(notes, map[string]bool{allGroupKey: true}, treeSortTitle)
 	var labels = make(map[string]string)
 	for _, row := range rows {
 		if row.Root {
 			labels[row.Tag] = row.Label
 		}
 	}
-	if !strings.Contains(labels["all"], "(1/4)") || !strings.Contains(labels["work"], "(1/3)") {
-		t.Fatalf("filtered counts = %#v", labels)
+	if !strings.Contains(labels["all"], "(4)") || !strings.Contains(labels["work"], "(3)") {
+		t.Fatalf("full sidebar counts = %#v", labels)
 	}
 	var project, deep string
 	for _, row := range rows {
@@ -879,21 +919,26 @@ func TestSidebarFilteredCountsAndNestedDepth(t *testing.T) {
 	}
 }
 
-func TestSearchStatusShowsSelectedMatchSnippet(t *testing.T) {
+func TestFooterStatusShowsTreeSortOrder(t *testing.T) {
 	m := modelFixture(t, "vim")
-	m.Query.SetValue("lunch")
-	m.Rows = []treeRow{{Root: true, Tag: "all"}, {ID: "pack.md", Label: "  Pack lunch", Snippet: "Pack lunch for the trail"}}
-	m.Selected = 1
-	if got := m.footerStatus(); !strings.Contains(got, "match: Pack lunch for the trail") {
-		t.Fatalf("footer omitted selected search snippet: %q", got)
+	m.focus("tree")
+	if got := m.footerStatus(); !strings.Contains(got, "sort: Title A–Z") {
+		t.Fatalf("footer omitted title sort order: %q", got)
+	}
+	m.Config.TUI.TreeSort = "modified"
+	if got := m.footerStatus(); !strings.Contains(got, "sort: Newest") {
+		t.Fatalf("footer omitted modified sort order: %q", got)
 	}
 }
 
 func TestSearchSnippetKeepsMatchNearEndOfLongUnicodeLine(t *testing.T) {
-	note := notebook.Note{Content: []byte("Title\n" + strings.Repeat("Ⱥ", 500) + " Pack lunch\nTail")}
-	candidate, ok := searchCandidateForNote(note, []string{"lunch"})
-	if !ok || !strings.Contains(candidate.snippet, "Pack lunch") || !strings.HasPrefix(candidate.snippet, "…") {
-		t.Fatalf("long Unicode line yielded snippet %q, matched %t", candidate.snippet, ok)
+	note := notebook.Note{ID: "long.md", Content: []byte("Title\n" + strings.Repeat("Ⱥ", 500) + " Pack lunch\nTail")}
+	matches, _, err := matchNotebook(context.Background(), []notebook.Note{note}, allGroupKey, "lunch", notebookOrderBest)
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("matches=%d err=%v", len(matches), err)
+	}
+	if snippet := matches[0].Snippet; !strings.Contains(snippet, "Pack lunch") || !strings.HasPrefix(snippet, "…") {
+		t.Fatalf("long Unicode line yielded snippet %q", snippet)
 	}
 }
 
@@ -914,24 +959,29 @@ func TestCompactSidebarKeepsTagCountsVisible(t *testing.T) {
 	}
 }
 
-func TestSearchDebounceDropsStaleResults(t *testing.T) {
+func TestPickerGenerationDropsStaleResults(t *testing.T) {
 	m := modelFixture(t, "vim")
-	m.Query.SetValue("question")
-	stale := m.scheduleSearch()
-	m.Query.SetValue("not present")
-	latest := m.scheduleSearch()
-	m.Update(stale())
-	if m.SearchApplied == m.SearchGeneration {
-		t.Fatal("stale search applied")
+	m.openNotebookPicker(allGroupKey)
+	m.CommandPrompt.SetValue("question")
+	m.CommandPrompt.CursorEnd()
+	m.pickerPromptChanged(true)
+	staleWorker := m.pickerDue(pickerDueMsg{Instance: m.picker.instance, Generation: m.picker.generation})
+	if staleWorker == nil {
+		t.Fatal("typed query did not schedule background work")
 	}
-	m.Update(latest())
-	if m.SearchApplied != m.SearchGeneration {
-		t.Fatal("latest search was not applied")
+	m.CommandPrompt.SetValue("not present")
+	m.CommandPrompt.CursorEnd()
+	m.pickerPromptChanged(true)
+	m.Update(staleWorker())
+	if !m.picker.pending {
+		t.Fatal("stale result was accepted for a newer query")
 	}
-	for _, row := range m.Rows {
-		if !row.Root {
-			t.Fatalf("stale note result remained: %+v", row)
-		}
+	settlePicker(t, m)
+	if m.picker.pending || len(m.picker.matches) != 0 {
+		t.Fatalf("latest query was not applied: pending=%t matches=%d", m.picker.pending, len(m.picker.matches))
+	}
+	if m.Overlay != "command" || !strings.Contains(ansi.Strip(m.View().Content), "No matching notes") {
+		t.Fatal("zero-result query did not display No matching notes")
 	}
 }
 
@@ -1110,7 +1160,7 @@ func TestAutosyncNoOriginProbeIsQuietAndRetainsPendingWrite(t *testing.T) {
 	}
 }
 
-func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
+func TestOpeningPickerKeepsDirtyDraftMountedWithoutSaving(t *testing.T) {
 	m := modelFixture(t, "vim")
 	if e := m.open("question.md"); e != nil {
 		t.Fatal(e)
@@ -1120,18 +1170,26 @@ func TestMovingToGlobalSearchFlushesEditor(t *testing.T) {
 	m.Dirty = true
 	press(m, 'w', "", tea.ModCtrl)
 	press(m, 'w', "w", 0)
+	if m.Focus != "tree" || !m.Dirty {
+		t.Fatalf("dirty editor cycle: focus=%q dirty=%t", m.Focus, m.Dirty)
+	}
 	press(m, 'w', "", tea.ModCtrl)
-	press(m, 'w', "w", 0)
-	if m.Focus != "search" || m.Dirty {
-		t.Fatalf("dirty editor entered search: %q dirty=%t", m.Focus, m.Dirty)
+	press(m, 'k', "", tea.ModCtrl)
+	if m.Overlay != "command" || m.picker.kind != pickerNotebook || !m.Dirty || !strings.HasPrefix(m.Editor.Value(), "freshword ") {
+		t.Fatalf("picker did not keep draft mounted: overlay=%q kind=%v dirty=%t value=%q", m.Overlay, m.picker.kind, m.Dirty, m.Editor.Value())
 	}
-	if b, e := os.ReadFile(m.Active.Path); e != nil || !strings.Contains(string(b), "freshword") {
-		t.Fatalf("buffer not flushed: %q %v", b, e)
+	if b, e := os.ReadFile(m.Active.Path); e != nil || strings.Contains(string(b), "freshword") {
+		t.Fatalf("opening picker forced a save: %q %v", b, e)
 	}
-	m.Query.SetValue("freshword")
-	m.rebuildRows()
-	if m.Rows[m.Selected].ID != "question.md" {
-		t.Fatalf("saved note absent from search: %+v", m.Rows)
+	press(m, tea.KeyEsc, "", 0)
+	if m.Overlay != "" || m.Focus != "tree" || !m.Dirty || !strings.HasPrefix(m.Editor.Value(), "freshword ") {
+		t.Fatalf("Esc lost draft or origin: overlay=%q focus=%q dirty=%t", m.Overlay, m.Focus, m.Dirty)
+	}
+	if e := m.save(); e != nil {
+		t.Fatal(e)
+	}
+	if m.Rows[m.Selected].ID != "question.md" && m.Rows[m.Selected].Key != allGroupKey {
+		t.Fatalf("saved note absent from tree selection: %+v", m.Rows[m.Selected])
 	}
 }
 
@@ -1148,12 +1206,12 @@ func benchmarkLargeTUISnapshot() ([]notebook.Note, map[string]bool) {
 	return notes, map[string]bool{allGroupKey: true}
 }
 
-func BenchmarkSearchRowsLargeNotebook(b *testing.B) {
+func BenchmarkSortedTreeRowsLargeNotebook(b *testing.B) {
 	notes, expanded := benchmarkLargeTUISnapshot()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		_ = buildRowsForSelection(notes, "release", expanded)
+		_ = buildSortedTreeRows(notes, expanded, treeSortTitle)
 	}
 }
 

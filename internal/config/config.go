@@ -61,6 +61,9 @@ type TUI struct {
 	MarkdownView       string `toml:"markdown_view" json:"markdown_view"`
 	CodeHighlighting   bool   `toml:"code_highlighting" json:"code_highlighting"`
 	markdownViewSet    bool
+	// TreeSort is the saved sidebar order for notes inside expanded groups:
+	// "title" (A–Z, the default) or "modified" (newest first).
+	TreeSort string `toml:"tree_sort" json:"tree_sort"`
 	// TreeExpanded and TreeSelected are maintained by the TUI when it exits.
 	// They remain part of the effective configuration so CLI inspection can
 	// report the last tree state without making them editable preferences.
@@ -122,7 +125,7 @@ func Defaults(path string) Config {
 	return Config{
 		Repo: filepath.Join(filepath.Dir(DefaultPath()), "repo"), Editor: []string{}, DefaultCategory: "misc", Theme: theme.Default, Color: "auto",
 		Journal: Journal{Timezone: "local"}, Git: Git{AutoSync: true, MaxInterval: "5m", Timeout: "30s"},
-		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", Mouse: true, Leader: "space", LeaderDelay: "300ms", MarkdownFormatting: true, MarkdownView: "rendered", CodeHighlighting: true, TreeExpanded: "group:all", TreeSelected: "group:all"},
+		TUI:  TUI{AutosaveDelay: "5s", EditorMode: "ask", SearchCase: "smart", Clipboard: "auto", Mouse: true, Leader: "space", LeaderDelay: "300ms", MarkdownFormatting: true, MarkdownView: "rendered", CodeHighlighting: true, TreeSort: "title", TreeExpanded: "group:all", TreeSelected: "group:all"},
 		Path: path, StateDir: DefaultStateDir(),
 	}
 }
@@ -294,6 +297,13 @@ func (c *Config) apply(k string, value any, base string) error {
 			c.TUI.MarkdownView, c.TUI.markdownViewSet = str, true
 		default:
 			return fmt.Errorf("invalid tui.markdown_view %q (choose rendered, highlighted, or source)", str)
+		}
+	case "tui.tree_sort":
+		switch str {
+		case "title", "modified":
+			c.TUI.TreeSort = str
+		default:
+			return fmt.Errorf("invalid tui.tree_sort %q (choose title or modified)", str)
 		}
 	case "tui.tree_expanded":
 		str, ok := value.(string)
@@ -522,6 +532,8 @@ func defaultValue(c Config, key string) any {
 		return c.TUI.MarkdownFormatting
 	case "tui.markdown_view":
 		return c.TUI.EffectiveMarkdownView()
+	case "tui.tree_sort":
+		return c.TUI.TreeSort
 	}
 	return nil
 }

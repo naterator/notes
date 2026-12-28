@@ -22,8 +22,6 @@ type Context = ActionContext
 
 const (
 	ContextTree ActionContext = 1 << iota
-	ContextSearchInput
-	ContextSearchNavigation
 	ContextNormal
 	ContextInsert
 	ContextVisual
@@ -32,7 +30,7 @@ const (
 	ContextDialog
 )
 
-const ContextAll = ContextTree | ContextSearchInput | ContextSearchNavigation | ContextNormal | ContextInsert | ContextVisual | ContextEntry | ContextCommand | ContextDialog
+const ContextAll = ContextTree | ContextNormal | ContextInsert | ContextVisual | ContextEntry | ContextCommand | ContextDialog
 
 const (
 	FlavorAny         = ""
@@ -85,8 +83,7 @@ const (
 	ActionRestoreNoteID = "note.restore"
 	ActionSaveID        = "note.save"
 	ActionFindID        = "search.note"
-	ActionOpenNoteID    = "note.open"
-	ActionSearchID      = "pane.search"
+	ActionSearchID      = "search.notebook"
 	ActionTreeID        = "pane.tree"
 	ActionEditorID      = "pane.editor"
 	ActionNextFocusID   = "pane.next"
@@ -96,6 +93,8 @@ const (
 	ActionWarningsID    = "notebook.warnings"
 	ActionMarkdownID    = "view.markdown"
 	ActionThemesID      = "view.themes"
+	ActionSortTreeID    = "tree.sort"
+	ActionExID          = "app.ex"
 )
 
 type actionSpec struct {
@@ -142,19 +141,19 @@ func footer(contexts ...ActionContext) map[ActionContext]int {
 
 func allActionSpecs() []actionSpec {
 	all := ContextAll
-	navigation := ContextTree | ContextSearchNavigation | ContextNormal | ContextVisual
+	navigation := ContextTree | ContextNormal | ContextVisual
 	return []actionSpec{
 		{id: ActionHelpID, legacy: "help", label: "Show all shortcuts", description: "Show all shortcuts", group: "App", keys: []ActionBinding{
-			{Keys: "?", Contexts: ContextTree | ContextSearchNavigation | ContextCommand | ContextDialog, Scope: "navigation", Priority: 0},
+			{Keys: "?", Contexts: ContextTree | ContextCommand | ContextDialog, Scope: "navigation", Priority: 0},
 			{Keys: "ctrl+g h", Contexts: all, Scope: "all", Priority: 0},
 			{Keys: "ctrl+g ?", Contexts: all, Scope: "all", Priority: 0},
 		}, commands: []string{"help"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
 		{id: ActionNextFocusID, legacy: "next-focus", label: "Next pane", description: "Move focus to the next pane", group: "Go to", keys: []ActionBinding{
-			{Keys: "tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
-		}, footer: footer(ContextTree, ContextSearchNavigation, ContextNormal), available: actionAlways},
+			{Keys: "tab", Contexts: navigation | ContextCommand, Scope: "navigation", Priority: 1},
+		}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
 		{id: ActionPrevFocusID, legacy: "previous-focus", label: "Previous pane", description: "Move focus to the previous pane", group: "Go to", keys: []ActionBinding{
-			{Keys: "shift+tab", Contexts: navigation | ContextSearchInput | ContextCommand, Scope: "navigation", Priority: 1},
-		}, footer: footer(ContextTree, ContextSearchNavigation, ContextNormal), available: actionAlways},
+			{Keys: "shift+tab", Contexts: navigation | ContextCommand, Scope: "navigation", Priority: 1},
+		}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
 		{id: ActionSettingsID, legacy: "settings", label: "Configure Notes", description: "Open Notes settings", group: "App", keys: []ActionBinding{
 			{Keys: "ctrl+g c", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"settings", "config"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
@@ -165,6 +164,9 @@ func allActionSpecs() []actionSpec {
 		{id: ActionThemesID, legacy: "themes", label: "Choose a theme", description: "Choose a theme", group: "View", keys: []ActionBinding{
 			{Keys: "themes", Contexts: ContextCommand, Scope: "command", Priority: 3},
 		}, commands: []string{"themes"}, footer: footer(ContextNormal), available: actionAlways},
+		{id: ActionSortTreeID, legacy: "sort-tree", label: "Sort notes in tree", description: "Switch tree note order between title A–Z and newest modified", group: "View", keys: []ActionBinding{
+			{Keys: "ctrl+g z", Contexts: all, Scope: "all", Priority: 3},
+		}, footer: footer(ContextTree), available: actionAlways},
 		{id: ActionNewID, legacy: "new", label: "Create a note", description: "Create a note", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+g n", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"new"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
@@ -189,24 +191,23 @@ func allActionSpecs() []actionSpec {
 		{id: ActionRestoreNoteID, legacy: "restore-note", label: "Restore notes", description: "Restore a deleted note or editor draft from a recovery bundle", group: "Note", commands: []string{"restorenote"}, available: actionAlways},
 		{id: ActionFindID, legacy: "find", label: "Find within the active note", description: "Find within the active note", group: "Search", keys: []ActionBinding{
 			{Keys: "ctrl+g f", Contexts: all, Scope: "all", Priority: 3},
-			{Keys: "/", Contexts: ContextSearchInput | ContextSearchNavigation | ContextCommand, Scope: "search/command", Priority: 3},
-		}, commands: []string{"find"}, footer: footer(ContextNormal, ContextSearchInput), available: actionNeedsEditor},
-		{id: ActionSearchID, legacy: "search", label: "Focus all-notes search", description: "Focus the all-notes search", group: "Go to", keys: []ActionBinding{
+			{Keys: "/", Contexts: ContextNormal | ContextVisual | ContextCommand, Scope: "editor", Priority: 3},
+		}, commands: []string{"find"}, footer: footer(ContextNormal), available: actionNeedsEditor},
+		{id: ActionSearchID, legacy: "search", label: "Search all notes", description: "Open the all-notes picker, scoped to a tag from its group", group: "Go to", keys: []ActionBinding{
 			{Keys: "ctrl+g a", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g /", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g 1", Contexts: all, Scope: "all", Priority: 3},
-		}, commands: []string{"search"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
-		{id: ActionOpenNoteID, legacy: "open-note", label: "Open a note", description: "Find a note by title or path", group: "Go to", keys: []ActionBinding{
 			{Keys: "ctrl+g o", Contexts: all, Scope: "all", Priority: 3},
-		}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
+			{Keys: "/", Contexts: ContextTree, Scope: "tree", Priority: 3},
+		}, commands: []string{"search"}, footer: footer(ContextTree, ContextNormal), available: actionAlways},
 		{id: ActionTreeID, legacy: "tree", label: "Focus tag tree", description: "Focus the tag tree", group: "Go to", keys: []ActionBinding{
 			{Keys: "ctrl+g b", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g 2", Contexts: all, Scope: "all", Priority: 3},
-		}, commands: []string{"tree"}, footer: footer(ContextSearchInput, ContextNormal), available: actionAlways},
+		}, commands: []string{"tree"}, footer: footer(ContextNormal), available: actionAlways},
 		{id: ActionEditorID, legacy: "editor", label: "Focus note editor", description: "Focus the note editor", group: "Go to", keys: []ActionBinding{
 			{Keys: "ctrl+g e", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g 3", Contexts: all, Scope: "all", Priority: 3},
-		}, commands: []string{"editor"}, footer: footer(ContextTree, ContextSearchInput), available: actionAlways},
+		}, commands: []string{"editor"}, footer: footer(ContextTree), available: actionAlways},
 		{id: ActionSaveID, legacy: "save", label: "Save note", description: "Save the active note", group: "Note", keys: []ActionBinding{
 			{Keys: "ctrl+s", Contexts: all, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g s", Contexts: all, Scope: "all", Priority: 3},
@@ -225,10 +226,12 @@ func allActionSpecs() []actionSpec {
 			{Keys: "ctrl+q", Contexts: all, Flavor: FlavorTraditional, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g q", Contexts: all, Scope: "all", Priority: 3},
 		}, commands: []string{"q", "quit"}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
-		{id: ActionPaletteID, legacy: "command", label: "Open the command palette", description: "Open the command palette", group: "App", keys: []ActionBinding{
+		{id: ActionPaletteID, legacy: "command", label: "Open the command palette", description: "Open the general palette with commands, notes, tags and recent notes", group: "App", keys: []ActionBinding{
 			{Keys: "ctrl+p", Contexts: all &^ ContextTree, Flavor: FlavorTraditional, Scope: "all", Priority: 3},
 			{Keys: "ctrl+g p", Contexts: all, Scope: "all", Priority: 3},
-			{Keys: ":", Contexts: navigation, Scope: "navigation", Priority: 3},
+		}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
+		{id: ActionExID, legacy: "ex", label: "Run an Ex command", description: "Open the command line for Ex commands, addresses and substitutions", group: "App", keys: []ActionBinding{
+			{Keys: ":", Contexts: navigation | ContextCommand, Scope: "navigation", Priority: 3},
 		}, footer: footer(ContextNormal, ContextTree), available: actionAlways},
 		{id: ActionSaveQuitID, legacy: "save-quit", label: "Save and quit", description: "Save the note, then quit", group: "App", keys: []ActionBinding{
 			{Keys: "wq", Contexts: ContextCommand, Scope: "command", Priority: 3},
@@ -236,7 +239,9 @@ func allActionSpecs() []actionSpec {
 	}
 }
 
-var actionRegistry = buildActionRegistry()
+var actionRegistry []Action
+
+func init() { actionRegistry = buildActionRegistry() }
 
 func buildActionRegistry() []Action {
 	specs := allActionSpecs()

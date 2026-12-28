@@ -65,7 +65,6 @@ func interpolatePaneAppearance(from, to paneAppearance, progress float64) paneAp
 	}
 	return paneAppearance{
 		sidebarWidth:      int(float64(from.sidebarWidth) + float64(to.sidebarWidth-from.sidebarWidth)*progress + .5),
-		searchBrightness:  from.searchBrightness + (to.searchBrightness-from.searchBrightness)*progress,
 		sidebarBrightness: from.sidebarBrightness + (to.sidebarBrightness-from.sidebarBrightness)*progress,
 	}
 }

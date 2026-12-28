@@ -365,18 +365,24 @@ func TestVisualBlockInsertFocusAndExplicitActionsCommitWholeBlock(t *testing.T) 
 			t.Fatalf("tree click: value=%q dirty=%t block=%v undo=%d", got, m.Dirty, m.Editor.blockInput != nil, len(m.Editor.Undo))
 		}
 	})
-	t.Run("mouse search click saves whole block", func(t *testing.T) {
+	t.Run("opening the all-notes picker commits the whole block without saving", func(t *testing.T) {
 		m := savedVisualBlockModel(t, "a\nb\n")
 		startTwoRowVisualBlockInsert(t, m)
 		press(m, 'z', "z", 0)
-		_ = m.View()
-		frame := m.pointerFrame.search
-		_, cmd := m.Update(tea.MouseClickMsg{X: frame.Min.X + 1, Y: frame.Min.Y, Button: tea.MouseLeft})
-		finishNoteWrites(m, cmd)
-		if got := m.Editor.Value(); got != "za\nzb\n" || m.Dirty || m.Editor.blockInput != nil || m.Focus != "search" {
-			t.Fatalf("search click: value=%q dirty=%t block=%v focus=%s", got, m.Dirty, m.Editor.blockInput != nil, m.Focus)
+		if m.Editor.blockInput == nil {
+			t.Fatal("fixture did not stage a visual block insert")
 		}
-		assertNoteBytes(t, m, "question.md", "za\nzb\n")
+		pressLeaderKey(m, 'a')
+		if m.Overlay != "command" || m.picker.kind != pickerNotebook {
+			t.Fatalf("leader a opened overlay=%q kind=%v", m.Overlay, m.picker.kind)
+		}
+		if got := m.Editor.Value(); got != "za\nzb\n" || !m.Dirty || m.Editor.blockInput != nil || len(m.Editor.Undo) != 1 {
+			t.Fatalf("picker open: value=%q dirty=%t block=%v undo=%d", got, m.Dirty, m.Editor.blockInput != nil, len(m.Editor.Undo))
+		}
+		press(m, tea.KeyEsc, "", 0)
+		if m.Overlay != "" || m.Focus != "editor" || m.Editor.Value() != "za\nzb\n" || !m.Dirty {
+			t.Fatalf("dismiss picker: overlay=%q focus=%q value=%q dirty=%t", m.Overlay, m.Focus, m.Editor.Value(), m.Dirty)
+		}
 	})
 	t.Run("mouse double click and drag", func(t *testing.T) {
 		m := savedVisualBlockModel(t, "a\nb\n")

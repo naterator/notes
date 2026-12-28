@@ -9,6 +9,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/naterator/notes/internal/termtext"
 )
 
 const (
@@ -19,8 +21,8 @@ const (
 // Mouse events refer to the last frame, which may have a different editor
 // width or visible source from the frame drawn after changing focus.
 type pointerFrame struct {
-	search, editor, tree, overlay image.Rectangle
-	treeStart                     int
+	editor, tree, overlay image.Rectangle
+	treeStart             int
 }
 
 func centeredPointerOverlay(screenWidth, screenHeight, width, height int) image.Rectangle {
@@ -28,12 +30,11 @@ func centeredPointerOverlay(screenWidth, screenHeight, width, height int) image.
 	return image.Rect(x, y, x+width, y+height)
 }
 
-func (l screenLayout) pointerFrame(searchHeight, first, last int) pointerFrame {
-	editor := l.editorCursorOrigin(searchHeight)
+func (l screenLayout) pointerFrame(first, last int) pointerFrame {
+	editor := l.editorCursorOrigin()
 	width, height := l.editorSize()
 	treeX, treeY := editor.X+l.editorWidth+2, editor.Y+1
 	return pointerFrame{
-		search:    image.Rect(2, 1, 2+l.width, 1+searchHeight),
 		editor:    image.Rect(editor.X, editor.Y, editor.X+width, editor.Y+height),
 		tree:      image.Rect(treeX, treeY, treeX+l.sidebarWidth, treeY+last-first),
 		treeStart: first,
@@ -108,7 +109,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 		if !point.In(m.pointerFrame.overlay) {
 			return nil
 		}
-		return m.overlayMouse(msg, point.Y-m.pointerFrame.overlay.Min.Y)
+		return m.overlayMouse(msg, point)
 	}
 	switch msg.(type) {
 	case tea.MouseClickMsg:
@@ -128,19 +129,50 @@ func (m *Model) handleMouse(msg tea.MouseMsg) tea.Cmd {
 	return nil
 }
 
+// treeDisclosureColumn returns the cell offset, relative to the tree content
+// start, of a group row's disclosure arrow (▾ or ▸). Rows without an arrow
+// return -1.
+func treeDisclosureColumn(row treeRow) int {
+	if !row.Root {
+		return -1
+	}
+	column := 0
+	for _, r := range termtext.Line(row.Label) {
+		if r == '▾' || r == '▸' {
+			return column
+		}
+		column += lipgloss.Width(string(r))
+	}
+	return -1
+}
+
 func (m *Model) clickFrame(point image.Point) tea.Cmd {
 	frame := m.pointerFrame
 	switch {
-	case point.In(frame.search):
-		return m.action("search")
 	case point.In(frame.tree):
-		row := frame.treeStart + point.Y - frame.tree.Min.Y
-		if row >= len(m.Rows) {
+		rowIndex := frame.treeStart + point.Y - frame.tree.Min.Y
+		if rowIndex < 0 || rowIndex >= len(m.Rows) {
 			return nil
 		}
+		row := m.Rows[rowIndex]
 		m.focus("tree")
-		m.Selected = row
-		if m.registerClick("tree", point, row) == 2 {
+		m.Selected = rowIndex
+		if row.Root {
+			// Two content cells precede the label: the selection marker and a
+			// space. A click on the disclosure arrow folds inline; any click on
+			// the label opens the picker scoped to that group.
+			relative := point.X - (frame.tree.Min.X + 2)
+			if arrow := treeDisclosureColumn(row); arrow >= 0 {
+				arrowColumn := 2 + arrow
+				if relative >= arrowColumn && relative < arrowColumn+1 {
+					m.toggleTreeGroupRow(row)
+					return nil
+				}
+			}
+			m.openGroupPicker(row)
+			return nil
+		}
+		if m.registerClick("tree", point, rowIndex) == 2 {
 			return m.openSelected()
 		}
 	case point.In(frame.editor):
@@ -298,15 +330,17 @@ func (m *Model) scrollPointer(event tea.Mouse, point image.Point) tea.Cmd {
 	return nil
 }
 
-func (m *Model) overlayMouse(msg tea.MouseMsg, row int) tea.Cmd {
+func (m *Model) overlayMouse(msg tea.MouseMsg, point image.Point) tea.Cmd {
+	row := point.Y - m.pointerFrame.overlay.Min.Y
+	localX := point.X - m.pointerFrame.overlay.Min.X
 	switch event := msg.(type) {
 	case tea.MouseWheelMsg:
 		if event.Button != tea.MouseWheelUp && event.Button != tea.MouseWheelDown {
 			return nil
 		}
-		step, key := -3, "up"
+		step := -3
 		if event.Button == tea.MouseWheelDown {
-			step, key = 3, "down"
+			step = 3
 		}
 		switch m.Overlay {
 		case "help":
@@ -314,9 +348,7 @@ func (m *Model) overlayMouse(msg tea.MouseMsg, row int) tea.Cmd {
 		case "warnings":
 			m.ScanOffset = max(0, m.ScanOffset+step)
 		case "command":
-			for range 3 {
-				m.commandPaletteKey(pressForKeyName(key))
-			}
+			m.movePickerSelection(step, false)
 		}
 	case tea.MouseClickMsg:
 		if event.Button != tea.MouseLeft {
@@ -324,9 +356,16 @@ func (m *Model) overlayMouse(msg tea.MouseMsg, row int) tea.Cmd {
 		}
 		switch m.Overlay {
 		case "command":
+			if hit := m.picker.scopeHit; hit.valid && row == hit.row && localX >= hit.start && localX < hit.end {
+				return m.removePickerScope()
+			}
 			if index, ok := m.paletteMouseRows[row]; ok {
-				m.CommandSelection = index
-				if m.registerClick("palette", image.Pt(event.X, event.Y), index) == 2 {
+				items := m.pickerItems()
+				if index < 0 || index >= len(items) {
+					return nil
+				}
+				m.setPickerSelection(index)
+				if m.registerClick("palette", point, index) == 2 {
 					return m.commandPaletteKey(pressForKeyName("enter"))
 				}
 			}

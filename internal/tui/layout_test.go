@@ -31,7 +31,7 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 					m.Config.Theme, m.Config.Color = scheme, "always"
 					m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 					m.Message = strings.Repeat("status word ", size[0])
-					for _, focus := range []string{"search", "tree", "editor"} {
+					for _, focus := range []string{"tree", "editor"} {
 						m.focus(focus)
 						v := m.View().Content
 						plain := ansi.Strip(v)
@@ -42,14 +42,10 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 							t.Fatal("box borders returned")
 						}
 						lines := strings.Split(plain, "\n")
-						searchColumn := strings.Index(lines[2], "Search all notes")
-						if searchColumn != 5 {
-							t.Fatalf("search title moved from row 2, column 5: %q", lines[2])
+						if strings.Contains(plain, "Search all notes") {
+							t.Fatalf("retired permanent search bar is still visible: %q", lines[1])
 						}
-						if marked := strings.Contains(lines[2], "{Search all notes}"); marked != (focus == "search") {
-							t.Fatalf("search marker incorrect with %s focused", focus)
-						}
-						bodyTop := m.searchBarHeight() + 2
+						bodyTop := 2
 						editorHeading, sidebarHeading := lines[bodyTop], lines[bodyTop+1]
 						if column := strings.Index(editorHeading, "question.md"); column != 3 {
 							t.Fatalf("editor heading should start at column 3, got %d: %q", column, editorHeading)
@@ -72,8 +68,13 @@ func TestBorderlessLayoutAndFooter(t *testing.T) {
 						shortcuts, status := lines[size[1]-2], lines[size[1]-3]
 						statusText := strings.TrimRightFunc(status, unicode.IsSpace)
 						hints := m.footerHints()
+						wantStatusPrefix := "  " + ansi.Strip(m.modePill()) + " · "
+						if focus == "tree" {
+							wantStatusPrefix += "sort: " + treeSortLabel(m.Config.TUI.TreeSort) + " · "
+						}
+						wantStatusPrefix += "question.md"
 						if len(hints) == 0 || !strings.HasPrefix(shortcuts, "  "+keyLabel(hints[0].key)+" "+hints[0].label) ||
-							!strings.HasPrefix(statusText, "  "+ansi.Strip(m.modePill())+" · question.md") || !strings.HasSuffix(statusText, "…") ||
+							!strings.HasPrefix(statusText, wantStatusPrefix) || !strings.HasSuffix(statusText, "…") ||
 							lipgloss.Width(statusText) != size[0]-2 {
 							t.Fatalf("footer does not use the full width inside the outer margins: %q / %q", status, shortcuts)
 						}

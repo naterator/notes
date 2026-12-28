@@ -41,8 +41,8 @@ func TestLogoNegotiation(t *testing.T) {
 	}
 	reply.Options.ID = logoID
 	m.Update(reply)
-	if lines := strings.Split(m.nativeLogo(), "\n"); len(lines) != nativeLogoHeight || m.searchBarHeight() != nativeLogoHeight {
-		t.Fatalf("native logo has %d rows in a %d-row card", len(lines), m.searchBarHeight())
+	if lines := strings.Split(m.nativeLogo(), "\n"); len(lines) != nativeLogoHeight {
+		t.Fatalf("native logo has %d rows, want %d", len(lines), nativeLogoHeight)
 	}
 	for row, line := range strings.Split(m.nativeLogo(), "\n") {
 		for col := range cols {
@@ -59,7 +59,7 @@ func TestLogoNegotiation(t *testing.T) {
 	if _, cmd = m.Update(uv.CellSizeEvent{Width: 14, Height: 34}); cmd != nil {
 		t.Fatal("unchanged cell size redrew the logo")
 	}
-	if _, cmd = m.Update(tea.WindowSizeMsg{Width: 120, Height: 40}); cmd == nil || cmd().(tea.RawMsg).Msg != requestCellSize {
+	if _, rawCmd := m.update(tea.WindowSizeMsg{Width: 120, Height: 40}); rawCmd == nil || rawCmd().(tea.RawMsg).Msg != requestCellSize {
 		t.Fatal("resize did not ask for the cell size")
 	}
 	m.logoPhase = logoUploading

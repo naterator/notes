@@ -15,20 +15,15 @@ func TestPaneBrightnessFollowsFocus(t *testing.T) {
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}
-	var logoColumn int
-	for i, tc := range []struct {
-		focus, search, sidebar string
+	for _, tc := range []struct {
+		focus, sidebar string
 	}{
-		{"search", "48;2;52;60;76", "48;2;29;33;41"},
-		{"tree", "48;2;26;30;38", "48;2;59;66;82"},
-		{"editor", "48;2;26;30;38", "48;2;29;33;41"},
+		{"tree", "48;2;59;66;82"},
+		{"editor", "48;2;29;33;41"},
 	} {
 		m.focus(tc.focus)
 		lines := strings.Split(m.View().Content, "\n")
-		if !strings.Contains(lines[1], tc.search) {
-			t.Fatalf("%s focus: unexpected search background in %q", tc.focus, lines[1])
-		}
-		body := lines[m.searchBarHeight()+2]
+		body := lines[2]
 		if !strings.Contains(body, tc.sidebar) || !strings.Contains(body, "48;2;46;52;64") {
 			t.Fatalf("%s focus: sidebar or editor background is wrong in %q", tc.focus, body)
 		}
@@ -36,11 +31,6 @@ func TestPaneBrightnessFollowsFocus(t *testing.T) {
 		if !strings.Contains(gap, "48;2;46;52;64") || strings.Contains(gap, tc.sidebar) {
 			t.Fatalf("%s focus: footer spacer should use only the canvas background: %q", tc.focus, gap)
 		}
-		col := strings.Index(ansi.Strip(lines[3]), "NOTES")
-		if col < 0 || i > 0 && col != logoColumn {
-			t.Fatalf("%s focus moved or hid the logo", tc.focus)
-		}
-		logoColumn = col
 	}
 }
 
@@ -59,6 +49,9 @@ func TestUnfocusedLightPanesFadeTowardCanvas(t *testing.T) {
 func TestPaneBrightnessRespectsTerminalAndNoColor(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.Config.Theme, m.Config.Color = "terminal-native", "always"
+	if err := m.open("question.md"); err != nil {
+		t.Fatal(err)
+	}
 	m.focus("editor")
 	if view := m.View().Content; !strings.Contains(view, ansi.Style{}.Faint().String()) {
 		t.Fatal("unfocused panels did not use terminal-native dimming")

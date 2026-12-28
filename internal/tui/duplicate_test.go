@@ -69,7 +69,7 @@ func TestDuplicateRegistryLeaderHelpPaletteAndExDiscoverability(t *testing.T) {
 	if action.Available(nil) {
 		t.Fatal("duplicate available without an active note")
 	}
-	for _, context := range []ActionContext{ContextNormal, ContextInsert, ContextVisual, ContextEntry, ContextCommand, ContextTree, ContextSearchInput, ContextSearchNavigation, ContextDialog} {
+	for _, context := range []ActionContext{ContextNormal, ContextInsert, ContextVisual, ContextEntry, ContextCommand, ContextTree, ContextDialog} {
 		got, ok := ActionForSequence("ctrl+g u", context, FlavorVim)
 		if !ok || got.ID != ActionDuplicateID {
 			t.Fatalf("Ctrl+G u in context %d = %#v, %t", context, got, ok)

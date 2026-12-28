@@ -99,6 +99,12 @@ type visualMark struct {
 	set                                  bool
 }
 
+// singleLineSearch flattens line breaks so single-line editor buffers can
+// never gain a hidden newline from a paste or replace operation.
+func singleLineSearch(s string) string {
+	return strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
+}
+
 func NewEditor(flavor, content string) Editor {
 	a := textarea.New()
 	a.ShowLineNumbers = false

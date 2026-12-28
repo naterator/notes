@@ -213,11 +213,6 @@ func TestSaveFirstActionsWaitForLock(t *testing.T) {
 		{"tags form", func(m *Model) tea.Cmd { return m.action("tags") }, func(m *Model) bool { return m.Overlay == "tags" }},
 		{"refresh", func(m *Model) tea.Cmd { return m.action("refresh") }, func(m *Model) bool { return len(m.Notes) == 2 }},
 		{"sync", func(m *Model) tea.Cmd { return m.action("sync") }, func(m *Model) bool { return m.SyncRunning && m.SyncGeneration == 1 }},
-		{"search shortcut", func(m *Model) tea.Cmd { return m.action("search") }, func(m *Model) bool { return m.Focus == "search" && m.SearchMode == "INPUT" }},
-		{"next pane", func(m *Model) tea.Cmd {
-			_, cmd := m.update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-			return cmd
-		}, func(m *Model) bool { return m.Focus == "search" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := dirtySaveModel(t, "unsaved work")

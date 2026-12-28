@@ -22,7 +22,8 @@ import (
 
 func settingsFixture(t *testing.T, mode string) *Model {
 	t.Helper()
-	m := modelFixture(t, mode)
+	m := plainModelFixture(t, mode)
+	dismissStartupPicker(m)
 	m.Config.Color = "never"
 	b, err := toml.Marshal(m.Config)
 	if err != nil {
@@ -71,9 +72,7 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 			press(m, 'x', "x", 0)
 			e := m.Editor
 			content, pos, undo, dirty, entry := e.Value(), e.Pos, append([]editorSnapshot(nil), e.Undo...), m.Dirty, e.Mode
-			m.Query.SetValue("remember")
-			m.SearchMode = "INPUT"
-			selected, tag := m.Selected, m.SelectedTag
+			selected, tag, tagKey := m.Selected, m.SelectedTag, m.SelectedTagKey
 			press(m, 'g', "", tea.ModCtrl)
 			_, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
 			settingsCmd(t, m, cmd)
@@ -84,7 +83,7 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 				t.Fatal("settings filter lacks its focus marker")
 			}
 			m.Update(tea.PasteMsg{Content: "?/ : カフェ"})
-			if m.Settings.Filter.Value() != "?/ : カフェ" || m.Overlay != "settings" || m.Query.Value() != "remember" {
+			if m.Settings.Filter.Value() != "?/ : カフェ" || m.Overlay != "settings" || m.Editor.Value() != content || m.Selected != selected || m.SelectedTagKey != tagKey {
 				t.Fatal("settings text affected background")
 			}
 			press(m, tea.KeyTab, "", 0)
@@ -103,8 +102,8 @@ func TestSettingsPreservesBufferAndScopedText(t *testing.T) {
 				t.Fatal("help lost filter")
 			}
 			press(m, tea.KeyEsc, "", 0)
-			if m.Overlay != "" || m.Editor != e || e.Value() != content || e.Pos != pos || !reflect.DeepEqual(e.Undo, undo) || m.Dirty != dirty || e.Mode != entry || m.Focus != "editor" || m.Query.Value() != "remember" || m.SearchMode != "INPUT" || m.Selected != selected || m.SelectedTag != tag {
-				t.Fatal("settings did not restore editor/search state")
+			if m.Overlay != "" || m.Editor != e || e.Value() != content || e.Pos != pos || !reflect.DeepEqual(e.Undo, undo) || m.Dirty != dirty || e.Mode != entry || m.Focus != "editor" || m.Selected != selected || m.SelectedTag != tag || m.SelectedTagKey != tagKey {
+				t.Fatal("settings did not restore editor/tree state")
 			}
 			press(m, tea.KeyTab, "", 0)
 			if m.Focus != "editor" || !strings.Contains(e.Value(), "\t") {
@@ -175,7 +174,7 @@ func TestSettingsPreservesConfigSymlink(t *testing.T) {
 	}
 }
 func TestSettingsRoundTripEveryKeyAndReset(t *testing.T) {
-	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.search_case": "match", "tui.autosave_delay": "500ms", "tui.default": "true", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
+	values := map[string]string{"theme": "solarized-light", "color": "always", "tui.editor_mode": "traditional", "tui.search_case": "match", "tui.autosave_delay": "500ms", "tui.default": "true", "tui.tree_sort": "modified", "editor": `["vim","-n"]`, "default_category": "work/research", "journal.timezone": "America/Chicago", "git.auto_sync": "true", "git.max_interval": "8m", "git.timeout": "5s", "repo": "./next-repo"}
 	for key, value := range values {
 		t.Run(key, func(t *testing.T) {
 			m := settingsFixture(t, "vim")

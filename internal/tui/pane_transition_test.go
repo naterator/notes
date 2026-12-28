@@ -17,12 +17,7 @@ func TestPaneLayoutFocusGeometry(t *testing.T) {
 		Rows:     []treeRow{{Label: "short"}, {Label: "a deliberately long visible note title"}},
 		Selected: 1,
 	}
-	base := layoutFor(m.Width, m.Height, m.searchBarHeight())
-
-	m.Focus = "search"
-	if got := m.layout(); got.sidebarWidth != base.sidebarWidth || got.editorWidth != base.editorWidth {
-		t.Fatalf("search focus changed base geometry: got %+v, base %+v", got, base)
-	}
+	base := layoutFor(m.Width, m.Height)
 
 	m.Focus = "editor"
 	if got := m.layout(); got.sidebarWidth != compactSidebarWidth {
@@ -57,8 +52,8 @@ func TestTreeViewportKeepsSelectedRowVisible(t *testing.T) {
 }
 
 func TestPaneTransitionInterpolatesAndRetargetsFromVisibleFrame(t *testing.T) {
-	from := paneAppearance{sidebarWidth: 24, searchBrightness: 1, sidebarBrightness: .5}
-	to := paneAppearance{sidebarWidth: 18, searchBrightness: .5, sidebarBrightness: .5}
+	from := paneAppearance{sidebarWidth: 24, sidebarBrightness: 1}
+	to := paneAppearance{sidebarWidth: 18, sidebarBrightness: .5}
 	var p paneTransition
 	p.setImmediate(from)
 	start := time.Unix(100, 0)
@@ -69,12 +64,12 @@ func TestPaneTransitionInterpolatesAndRetargetsFromVisibleFrame(t *testing.T) {
 	if mid.sidebarWidth <= to.sidebarWidth || mid.sidebarWidth >= from.sidebarWidth {
 		t.Fatalf("mid-transition width = %d, want between %d and %d", mid.sidebarWidth, to.sidebarWidth, from.sidebarWidth)
 	}
-	if mid.searchBrightness <= to.searchBrightness || mid.searchBrightness >= from.searchBrightness {
-		t.Fatalf("mid-transition search brightness = %v, want between %v and %v", mid.searchBrightness, to.searchBrightness, from.searchBrightness)
+	if mid.sidebarBrightness <= to.sidebarBrightness || mid.sidebarBrightness >= from.sidebarBrightness {
+		t.Fatalf("mid-transition sidebar brightness = %v, want between %v and %v", mid.sidebarBrightness, to.sidebarBrightness, from.sidebarBrightness)
 	}
 
 	retargetAt := start.Add(paneTransitionDuration / 2)
-	back := paneAppearance{sidebarWidth: 34, searchBrightness: 1, sidebarBrightness: 1}
+	back := paneAppearance{sidebarWidth: 34, sidebarBrightness: 1}
 	visible := p.current(retargetAt)
 	p.frame = visible
 	if !p.retarget(back, retargetAt) {

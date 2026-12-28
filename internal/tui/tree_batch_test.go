@@ -41,7 +41,7 @@ func treeFixtureNote(t *testing.T, m *Model, id string, tags ...string) notebook
 }
 
 func TestTreeSelectionDeduplicatesAcrossGroupsAfterRefresh(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	note := treeFixtureNote(t, m, "another.md", "work/project")
 	if err := m.refresh(); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestTreeSelectionDeduplicatesAcrossGroupsAfterRefresh(t *testing.T) {
 }
 
 func TestTreeDeleteRevisionRetryAndRestoreToFreePath(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestTreeDeleteRevisionRetryAndRestoreToFreePath(t *testing.T) {
 }
 
 func TestTreeBatchMovesAndBulkTagsUpdateOnlyCompletedNotes(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	first := treeFixtureNote(t, m, "first.md", "old")
 	second := treeFixtureNote(t, m, "second.md", "old")
 	treeFixtureNote(t, m, "moved/second.md")
@@ -184,7 +184,7 @@ func TestTreeBatchMovesAndBulkTagsUpdateOnlyCompletedNotes(t *testing.T) {
 }
 
 func TestTreeBatchBulkTagPreviewMatchesExactAppliedChanges(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	clientA := treeFixtureNote(t, m, "client-a.md", "work/client")
 	clientB := treeFixtureNote(t, m, "client-b.md", "work/client")
 	beforeA, err := os.ReadFile(clientA.Path)
@@ -217,7 +217,7 @@ func TestTreeBatchBulkTagPreviewMatchesExactAppliedChanges(t *testing.T) {
 
 	// Fresh fixtures where only the child tag exists: -work must preview and
 	// apply as skipped instead of claiming a removal.
-	fresh := modelFixture(t, "vim")
+	fresh := plainModelFixture(t, "vim")
 	childA := treeFixtureNote(t, fresh, "child-a.md", "work/client")
 	childB := treeFixtureNote(t, fresh, "child-b.md", "work/client")
 	beforeChildA, err := os.ReadFile(childA.Path)
@@ -250,7 +250,7 @@ func TestTreeBatchBulkTagPreviewMatchesExactAppliedChanges(t *testing.T) {
 	}
 
 	// One batch with both an exact removal and an exact-token skip.
-	mixed := modelFixture(t, "vim")
+	mixed := plainModelFixture(t, "vim")
 	exact := treeFixtureNote(t, mixed, "exact.md", "work", "work/client")
 	child := treeFixtureNote(t, mixed, "child.md", "work/client")
 	beforeChild, err := os.ReadFile(child.Path)
@@ -284,7 +284,7 @@ func TestTreeBatchBulkTagPreviewMatchesExactAppliedChanges(t *testing.T) {
 }
 
 func TestTreeBatchBulkTagsRejectChangedRevision(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	first := treeFixtureNote(t, m, "first.md", "old")
 	second := treeFixtureNote(t, m, "second.md", "old")
 	finishTreeCommands(m, m.openTreeBatch("Tags", []string{first.ID, second.ID}))
@@ -331,7 +331,7 @@ func TestTreeBatchBulkTagsRejectChangedRevision(t *testing.T) {
 	m.treeBatchKey(pressForKeyName("esc"))
 
 	// Skipped rows also verify their preview revision before reporting success.
-	skipModel := modelFixture(t, "vim")
+	skipModel := plainModelFixture(t, "vim")
 	skipA := treeFixtureNote(t, skipModel, "skip-a.md", "work/client")
 	skipB := treeFixtureNote(t, skipModel, "skip-b.md", "work/client")
 	finishTreeCommands(skipModel, skipModel.openTreeBatch("Tags", []string{skipA.ID, skipB.ID}))
@@ -367,7 +367,7 @@ func TestTreeBatchBulkTagsRejectChangedRevision(t *testing.T) {
 }
 
 func TestTreeBatchBulkTagsCannotApplyWithoutPreview(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	note := treeFixtureNote(t, m, "nopreview.md", "old")
 	before, err := os.ReadFile(note.Path)
 	if err != nil {
@@ -393,7 +393,7 @@ func TestTreeBatchBulkTagsCannotApplyWithoutPreview(t *testing.T) {
 }
 
 func TestTreeBatchBulkTagsApplyConfirmedProposal(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	note := treeFixtureNote(t, m, "proposal.md", "old")
 	finishTreeCommands(m, m.openTreeBatch("Tags", []string{note.ID}))
 	m.Prompt.SetValue("+new -old")
@@ -419,7 +419,7 @@ func TestTreeBatchBulkTagsApplyConfirmedProposal(t *testing.T) {
 }
 
 func TestTreeBatchMutationDoesNotRepeatAfterRefreshFailure(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	if err := m.open("question.md"); err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
@@ -46,22 +45,9 @@ type syncMsg struct {
 // saved locally but the final autosync failed.
 type SyncExitError = syncgit.SavedSyncError
 
-type searchMsg struct {
-	Generation uint64
-	Rows       []treeRow
-}
-
-// searchDueMsg is deliberately smaller than searchMsg.  The debounce timer
-// only wakes the model; rows are built for the newest query in Update, so a
-// superseded timer never scans the notebook snapshot.
-type searchDueMsg struct{ Generation uint64 }
 type treeRow struct {
 	Label, ID, Tag, Key string
-	// Snippet is the first useful matching line for a filtered note. It is
-	// rendered only for the selected result so the tree remains compact while
-	// still explaining why that result matched.
-	Snippet string
-	Root    bool
+	Root                bool
 }
 
 func leaderHints(width int) (string, string) {
@@ -88,193 +74,111 @@ func leaderHints(width int) (string, string) {
 }
 
 type Model struct {
-	Context                    context.Context
-	Config                     config.Config
-	Store                      *notebook.Store
-	Sync                       syncgit.Client
-	Width, Height              int
-	Focus, SearchMode, Overlay string
-	OverlayStack               []overlayFrame
-	Settings                   *settingsState
-	Flavor                     string
-	markdownViewOverride       string
-	Query, Prompt              textinput.Model
-	QueryVim                   *Editor
-	Fields                     []textinput.Model
-	Field                      int
-	Notes                      []notebook.Note
-	ScanIssues                 []notebook.ScanIssue
-	ScanOffset                 int
-	SelectedTagKey             string
-	Rows                       []treeRow
-	treeSelection              treeSelection
-	treeBatch                  *treeBatchState
-	Selected                   int
-	SelectedTag                string
-	Expanded                   map[string]bool
-	SearchGeneration           uint64
-	SearchApplied              uint64
-	Active                     *notebook.Note
-	ActiveReloadError          string
-	ActiveReloadStamp          string
-	Editor                     *Editor
-	Saved                      [32]byte
-	tagTarget                  notebook.Note
-	Dirty                      bool
-	notebookWrite              *notebookWrite
-	LastEdit                   time.Time
-	LastSyncAttempt            time.Time
-	lastSyncSuccess            time.Time
-	SyncRunning                bool
-	SyncCancel                 context.CancelFunc
-	SyncFailed                 bool
-	SyncBlocked                bool
-	SyncPending                bool
-	searchHeight               int
-	animatePanes               bool
-	paneTransition             paneTransition
-	cellPixels, logoPixels     [2]int // terminal cell size, and the size the logo was drawn for
-	logoCols                   int
-	logoPhase                  logoPhase
-	WriteGeneration            uint64
-	SyncGeneration             uint64
-	IgnoredChecks              []ignoredCheck
-	PendingWrites              map[string]uint64
-	NextDue                    time.Time
-	launchSyncDue              bool // the once-per-launch sync has not started
-	launchSyncRunning          bool
-	ExitAfterSync              bool
-	Leader, Quoted             bool
-	leaderKey                  string
-	leaderPopup                bool
-	leaderGeneration           uint64
-	windowPending              bool
-	previousFocus              string
-	lastBodyFocus              string
-	quotedVim                  bool
-	NavPrefix                  string
-	NavCount                   int
-	Message                    string
-	DialogMessage              string
-	ExitMessage                string
-	ExitFailure                error
-	NoteSearch                 string
-	NoteSearchWord             bool // set by * and #: match whole words only
-	noteSearchLiteral          bool // set by g* and g#: match a literal substring
-	noteSearchOffset           searchOffset
-	noteSearchLanding          searchLanding
-	noteSearchDirection        searchDirection
-	noteSearchInput            *noteSearchInput
-	noteSearchHistory          []string
-	noteSearchCache            noteSearchCache
-	noteSearchHighlighted      bool
-	afterWriteDiscard          func() tea.Cmd
-	lastSubstitution           *exSubstitution
-	substitution               *substitutionConfirm
-	markdownRoleCache          markdownStyleCache
-	deferMarkdown              bool
-	realCursor                 bool
-	editorFrame                editorProjection
-	pointerFrame               pointerFrame
-	pointerClick               mouseClick
-	pointerDrag                mouseDrag
-	paletteMouseRows           map[int]int
-	paletteHistory             *paletteRecentsStore
-	settingsMouseRows          map[int]int
-	dialogCursor               *tea.Cursor
-	terminalTheme              terminalThemeState
-	markdownCompiling          bool
-	markdownSyntaxCache        *markdownSyntaxCache
-	TagPreview                 string
-	help                       shortcutHelpState
-	macros                     MacroState
-	macroSteps                 int
-	sessionTheme               string
-	CommandPrompt              textinput.Model
-	CommandSelection           int
-	commandNotesOnly           bool
-}
-
-// singleLineSearch keeps the global query compatible with the one-line
-// textinput widget.  The query editor still supplies motions and undo, but a
-// search command must never smuggle a line break into its backing Editor.
-func singleLineSearch(s string) string {
-	return strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(s)
-}
-
-func (m *Model) ensureQueryEditor() *Editor {
-	if m.QueryVim == nil {
-		e := NewEditor(m.Flavor, singleLineSearch(m.Query.Value()))
-		e.SingleLine = true
-		m.QueryVim = ptrEditor(e)
-	} else if m.QueryVim.Flavor != m.Flavor {
-		m.QueryVim.SetFlavor(m.Flavor)
-		// Search does not need Traditional's command-mode transition. Keeping
-		// it in ENTRY prevents h/l/u/o after Esc from becoming Vim commands.
-		if m.Flavor == "traditional" {
-			m.QueryVim.Mode = "ENTRY"
-		}
-	}
-	m.QueryVim.SingleLine = true
-	return m.QueryVim
-}
-
-// syncQueryEditor records direct textinput edits as one undoable search edit.
-// Vim/Traditional insert mode is handled by Editor.Escape so it can preserve
-// its normal insert transaction and dot-repeat metadata.
-func (m *Model) syncQueryEditor() {
-	e := m.ensureQueryEditor()
-	value := singleLineSearch(m.Query.Value())
-	if value != m.Query.Value() {
-		pos := min(m.Query.Position(), len([]rune(value)))
-		m.Query.SetValue(value)
-		m.Query.SetCursor(pos)
-	}
-	if e.Value() == value {
-		e.Pos = e.clampPos(m.Query.Position())
-		return
-	}
-	before := e.snapshot()
-	pos := min(m.Query.Position(), len([]rune(value)))
-	e.replaceText(value, pos)
-	if e.Mode != "INSERT" && e.Mode != "ENTRY" {
-		e.pushUndo(before)
-	}
-}
-
-func (m *Model) normalizeQueryInput() {
-	value := singleLineSearch(m.Query.Value())
-	if value == m.Query.Value() {
-		return
-	}
-	pos := min(m.Query.Position(), len([]rune(value)))
-	m.Query.SetValue(value)
-	m.Query.SetCursor(pos)
-}
-
-func (m *Model) leaveSearchInput() {
-	e := m.ensureQueryEditor()
-	m.syncQueryEditor()
-	if e.Flavor == "traditional" {
-		// Traditional search remains a single-line entry field after Esc;
-		// unlike note editing, it has no command-mode Vim escape hatch.
-		e.Mode = "ENTRY"
-		e.Selecting = false
-	} else if e.Mode == "INSERT" || e.Mode == "ENTRY" {
-		e.Escape()
-	}
-	m.SearchMode = "NORMAL"
-	e.Pos = e.clampPos(m.Query.Position())
-}
-
-func (m *Model) syncQueryInput() {
-	e := m.ensureQueryEditor()
-	value := singleLineSearch(e.Value())
-	pos := min(e.Pos, len([]rune(value)))
-	if m.Query.Value() != value {
-		m.Query.SetValue(value)
-	}
-	m.Query.SetCursor(pos)
+	Context                context.Context
+	Config                 config.Config
+	Store                  *notebook.Store
+	Sync                   syncgit.Client
+	Width, Height          int
+	Focus, Overlay         string
+	OverlayStack           []overlayFrame
+	Settings               *settingsState
+	Flavor                 string
+	markdownViewOverride   string
+	Prompt                 textinput.Model
+	Fields                 []textinput.Model
+	Field                  int
+	Notes                  []notebook.Note
+	snapshotRevision       uint64
+	ScanIssues             []notebook.ScanIssue
+	ScanOffset             int
+	SelectedTagKey         string
+	Rows                   []treeRow
+	treeSelection          treeSelection
+	treeBatch              *treeBatchState
+	Selected               int
+	SelectedTag            string
+	Expanded               map[string]bool
+	Active                 *notebook.Note
+	ActiveReloadError      string
+	ActiveReloadStamp      string
+	Editor                 *Editor
+	Saved                  [32]byte
+	tagTarget              notebook.Note
+	Dirty                  bool
+	notebookWrite          *notebookWrite
+	LastEdit               time.Time
+	LastSyncAttempt        time.Time
+	lastSyncSuccess        time.Time
+	SyncRunning            bool
+	SyncCancel             context.CancelFunc
+	SyncFailed             bool
+	SyncBlocked            bool
+	SyncPending            bool
+	reconcilePending       bool
+	animatePanes           bool
+	paneTransition         paneTransition
+	cellPixels, logoPixels [2]int // terminal cell size, and the size the logo was drawn for
+	logoCols               int
+	logoPhase              logoPhase
+	logoOnScreen           bool
+	logoCleared            bool
+	WriteGeneration        uint64
+	SyncGeneration         uint64
+	IgnoredChecks          []ignoredCheck
+	PendingWrites          map[string]uint64
+	NextDue                time.Time
+	launchSyncDue          bool // the once-per-launch sync has not started
+	launchSyncRunning      bool
+	ExitAfterSync          bool
+	Leader, Quoted         bool
+	leaderKey              string
+	leaderPopup            bool
+	leaderGeneration       uint64
+	windowPending          bool
+	previousFocus          string
+	lastBodyFocus          string
+	quotedVim              bool
+	NavPrefix              string
+	NavCount               int
+	Message                string
+	DialogMessage          string
+	ExitMessage            string
+	ExitFailure            error
+	NoteSearch             string
+	NoteSearchWord         bool // set by * and #: match whole words only
+	noteSearchLiteral      bool // set by g* and g#: match a literal substring
+	noteSearchOffset       searchOffset
+	noteSearchLanding      searchLanding
+	noteSearchDirection    searchDirection
+	noteSearchInput        *noteSearchInput
+	noteSearchHistory      []string
+	noteSearchCache        noteSearchCache
+	noteSearchHighlighted  bool
+	afterWriteDiscard      func() tea.Cmd
+	lastSubstitution       *exSubstitution
+	substitution           *substitutionConfirm
+	markdownRoleCache      markdownStyleCache
+	deferMarkdown          bool
+	realCursor             bool
+	editorFrame            editorProjection
+	pointerFrame           pointerFrame
+	pointerClick           mouseClick
+	pointerDrag            mouseDrag
+	paletteMouseRows       map[int]int
+	paletteHistory         *paletteRecentsStore
+	settingsMouseRows      map[int]int
+	dialogCursor           *tea.Cursor
+	terminalTheme          terminalThemeState
+	markdownCompiling      bool
+	markdownSyntaxCache    *markdownSyntaxCache
+	TagPreview             string
+	help                   shortcutHelpState
+	macros                 MacroState
+	macroSteps             int
+	sessionTheme           string
+	CommandPrompt          textinput.Model
+	CommandSelection       int
+	picker                 pickerState
 }
 
 func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start string) (*Model, error) {
@@ -283,17 +187,13 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 	if e != nil && !errors.As(e, &scanErr) {
 		return nil, e
 	}
-	q := textinput.New()
-	q.Placeholder = "Type to search"
-	q.SetWidth(60)
-	q.Focus()
 	p := textinput.New()
 	p.SetWidth(60)
 	selectedKey := treeStateKey(c.TUI.TreeSelected)
 	if selectedKey == "" {
 		selectedKey = allGroupKey
 	}
-	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "search", SearchMode: "INPUT", Flavor: c.TUI.EditorMode, Query: q, Prompt: p, Notes: notes, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded), realCursor: true}
+	m := &Model{Context: ctx, Config: c, Store: s, Sync: syncgit.Client{Store: s, Timeout: c.Git.CommandTimeout()}, Width: 100, Height: 30, Focus: "tree", Flavor: c.TUI.EditorMode, Prompt: p, Notes: notes, snapshotRevision: 1, SelectedTag: treeStateTag(selectedKey), SelectedTagKey: selectedKey, Expanded: expandedTreeState(c.TUI.TreeExpanded), realCursor: true}
 	// The sync receipt only records this machine's last sync. Check the remote
 	// once per launch so changes pushed from elsewhere arrive before editing.
 	m.launchSyncDue = c.Git.AutoSync
@@ -302,9 +202,6 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 		m.Overlay = "choose"
 		m.Flavor = "vim"
 	}
-	queryEditor := NewEditor(m.Flavor, "")
-	queryEditor.SingleLine = true
-	m.QueryVim = ptrEditor(queryEditor)
 	m.rebuildRows()
 	// Keep the historic fresh-launch cursor on the first note under the
 	// built-in all-notes state. Explicit nondefault selections are restored as
@@ -317,6 +214,10 @@ func NewModel(ctx context.Context, c config.Config, s *notebook.Store, start str
 			return nil, e
 		}
 		m.focus("editor")
+	} else if c.TUI.EditorMode != "ask" {
+		// With no active note, startup opens the all-notes picker over a usable
+		// tree. Esc leaves the picker focused on the tree.
+		m.openNotebookPicker(allGroupKey)
 	}
 	// Widgets are styled before the first frame is requested. View remains a
 	// read-only projection and no longer needs to mutate widget styles while it
@@ -442,73 +343,6 @@ func noteInTagKey(n notebook.Note, key string) bool {
 	}
 }
 
-type searchCandidate struct {
-	note    notebook.Note
-	score   int
-	snippet string
-}
-
-// searchTerms accepts whitespace-separated terms and quoted phrases. Quoted
-// phrases stay together, while an unmatched quote simply consumes the rest
-// of the query. This keeps the global search forgiving and script-friendly.
-func searchTerms(query string) []string {
-	var terms []string
-	var b strings.Builder
-	quoted := false
-	flush := func() {
-		if b.Len() != 0 {
-			terms = append(terms, strings.ToLower(b.String()))
-			b.Reset()
-		}
-	}
-	for _, r := range query {
-		switch {
-		case r == '"':
-			quoted = !quoted
-		case !quoted && unicode.IsSpace(r):
-			flush()
-		default:
-			b.WriteRune(r)
-		}
-	}
-	flush()
-	return terms
-}
-
-func searchCandidateForNote(n notebook.Note, terms []string) (searchCandidate, bool) {
-	if len(terms) == 0 {
-		return searchCandidate{note: n}, true
-	}
-	title := strings.ToLower(n.Title)
-	var content, body string
-	bodyReady := false
-	var snippetSource, snippetLower string
-	snippetAt := -1
-	score := 0
-	for _, term := range terms {
-		if titleAt := strings.Index(title, term); titleAt >= 0 {
-			score++
-			if snippetAt < 0 {
-				snippetSource, snippetLower, snippetAt = n.Title, title, titleAt
-			}
-			continue
-		}
-		if !bodyReady {
-			content = string(n.Content)
-			body = strings.ToLower(content)
-			bodyReady = true
-		}
-		bodyAt := strings.Index(body, term)
-		if bodyAt < 0 {
-			return searchCandidate{}, false
-		}
-		if snippetAt < 0 {
-			snippetSource, snippetLower, snippetAt = content, body, bodyAt
-		}
-	}
-	return searchCandidate{note: n, score: score, snippet: matchSnippet(snippetSource, snippetLower, snippetAt)}, true
-}
-
 // matchSnippet maps the match's line and character column back to the original
 // text. Unicode lowercasing can change byte widths. Limit the excerpt near the
 // match so a long source line doesn't crowd it out of the footer.
@@ -544,122 +378,16 @@ func matchSnippet(source, lower string, match int) string {
 	return snippet
 }
 
-// buildRowsForSelection builds the sidebar from the current notes and query.
-// Every expanded section lists its own matching notes; the selected tag is
-// navigation state and must not filter other sections or their counts.
-func buildRowsForSelection(notes []notebook.Note, query string, expanded map[string]bool) []treeRow {
-	counts, untagged := notebook.TagTree(notes)
-	keys := make([]string, 0, len(counts))
-	for tag := range counts {
-		keys = append(keys, tag)
-	}
-	sort.Strings(keys)
-	terms := searchTerms(query)
-	searchResults := make([]searchCandidate, 0, len(notes))
-	for _, n := range notes {
-		candidate, ok := searchCandidateForNote(n, terms)
-		if !ok {
-			continue
-		}
-		searchResults = append(searchResults, candidate)
-	}
-	if len(terms) > 0 {
-		sort.SliceStable(searchResults, func(i, j int) bool {
-			if searchResults[i].score != searchResults[j].score {
-				return searchResults[i].score > searchResults[j].score
-			}
-			return searchResults[i].note.ID < searchResults[j].note.ID
-		})
-	}
-	matchingNotes := make([]notebook.Note, 0, len(searchResults))
-	for _, candidate := range searchResults {
-		matchingNotes = append(matchingNotes, candidate.note)
-	}
-	matchingTags, matchingUntagged := notebook.TagTree(matchingNotes)
-	matchCount := func(key string) int {
-		switch key {
-		case allGroupKey:
-			return len(matchingNotes)
-		case untaggedGroupKey:
-			return matchingUntagged
-		default:
-			return matchingTags[strings.TrimPrefix(key, "tag:")]
-		}
-	}
-	countLabel := func(name string, total, matches int) string {
-		if len(terms) == 0 {
-			return fmt.Sprintf("%s (%d)", name, total)
-		}
-		return fmt.Sprintf("%s (%d/%d)", name, matches, total)
-	}
-	rows := make([]treeRow, 0, len(notes)+len(keys)+2)
-	addRoot := func(tag, key, label string) {
-		if expanded[key] {
-			label = "▾ " + label
-		} else {
-			label = "▸ " + label
-		}
-		rows = append(rows, treeRow{Label: label, Tag: tag, Key: key, Root: true})
-		if expanded[key] {
-			for _, candidate := range searchResults {
-				if noteInTagKey(candidate.note, key) {
-					rows = append(rows, treeRow{Label: "  " + candidate.note.Title, ID: candidate.note.ID, Tag: tag, Key: key, Snippet: candidate.snippet})
-				}
-			}
-		}
-	}
-	addRoot("all", allGroupKey, countLabel("All notes", len(notes), len(matchingNotes)))
-	addRoot("untagged", untaggedGroupKey, countLabel("Untagged", untagged, matchCount(untaggedGroupKey)))
-	for _, tag := range keys {
-		label := countLabel("#"+tag, counts[tag], matchCount(actualTagKey(tag)))
-		if strings.Contains(tag, "/") {
-			label = strings.Repeat("  ", strings.Count(tag, "/")+1) + label
-		}
-		addRoot(tag, actualTagKey(tag), label)
-	}
-	return rows
-}
-func (m *Model) applyRows(rows []treeRow) {
-	var prior treeRow
-	if m.Selected >= 0 && m.Selected < len(m.Rows) {
-		prior = m.Rows[m.Selected]
-	}
-	m.Rows = rows
-	if len(rows) == 0 {
-		m.Selected = 0
-		return
-	}
-	if m.Focus == "search" && m.Query.Value() != "" && prior.Root {
-		for i, row := range rows {
-			if !row.Root {
-				m.Selected = i
-				return
-			}
-		}
-	}
-	for i, row := range rows {
-		if row.ID == prior.ID && row.Key == prior.Key && row.Root == prior.Root {
-			m.Selected = i
-			return
-		}
-	}
-	if m.Focus == "search" {
-		for i, row := range rows {
-			if !row.Root {
-				m.Selected = i
-				return
-			}
-		}
-	}
-	m.Selected = min(m.Selected, len(rows)-1)
-}
+// rebuildRows rebuilds the sidebar from the canonical notebook snapshot and
+// the saved tree order. The snapshot slice is never reordered; ordering is
+// computed once by buildSortedTreeRows, and applyTreeRows restores logical
+// selection after folds, sorts and refreshes.
 func (m *Model) rebuildRows() {
-	m.SearchGeneration++
-	query, selected := m.Query.Value(), m.selectedTagKey()
-	rows := buildRowsForSelection(m.Notes, query, m.Expanded)
+	selected := m.selectedTagKey()
+	rows := buildSortedTreeRows(m.Notes, m.Expanded, m.Config.TUI.TreeSort)
 	// Only roots derived from the current notebook can retain selections or
 	// expansions. Saved paths cannot keep a removed tag active.
-	roots := make(map[string]bool)
+	roots := make(map[string]bool, len(rows))
 	for _, row := range rows {
 		if row.Root {
 			roots[row.Key] = true
@@ -674,11 +402,10 @@ func (m *Model) rebuildRows() {
 	if lostSelection {
 		m.SelectedTag, m.SelectedTagKey = "all", allGroupKey
 	}
-	m.applyRows(rows)
+	m.applyTreeRows(rows)
 	if lostSelection {
 		m.highlightTreeRoot(allGroupKey)
 	}
-	m.SearchApplied = m.SearchGeneration
 }
 
 func (m *Model) selectedTagKey() string {
@@ -696,30 +423,32 @@ func (m *Model) selectedTagKey() string {
 	}
 	return actualTagKey(m.SelectedTag)
 }
-func (m *Model) scheduleSearch() tea.Cmd {
-	m.SearchGeneration++
-	generation := m.SearchGeneration
-	return tea.Tick(150*time.Millisecond, func(time.Time) tea.Msg {
-		return searchDueMsg{Generation: generation}
-	})
-}
 
 // upsertNoteSnapshot keeps the in-memory sidebar current after a write. A
 // save or retag operation already has the complete parsed note, so walking
 // the entire notebook again only adds latency and races with that write.
 // Explicit refresh remains the path that discovers unrelated external edits.
 func (m *Model) upsertNoteSnapshot(n notebook.Note) {
+	m.capturePickerRefreshSelection()
 	for i := range m.Notes {
 		if m.Notes[i].ID != n.ID {
 			continue
 		}
 		m.Notes[i] = n
-		m.rebuildRows()
+		m.noteSnapshotChanged()
 		return
 	}
 	m.Notes = append(m.Notes, n)
 	sort.Slice(m.Notes, func(i, j int) bool { return m.Notes[i].ID < m.Notes[j].ID })
+	m.noteSnapshotChanged()
+}
+
+// noteSnapshotChanged advances the immutable snapshot revision and wakes the
+// picker so visible results match the tree.
+func (m *Model) noteSnapshotChanged() {
+	m.snapshotRevision++
 	m.rebuildRows()
+	m.pickerSnapshotChanged()
 }
 
 // replaceActive installs a fresh disk version while restoring the editor's
@@ -818,13 +547,24 @@ func (m *Model) refresh() error {
 	if e != nil && !errors.As(e, &scanErr) {
 		return e
 	}
+	m.capturePickerRefreshSelection()
 	m.Notes = notes
-	m.rebuildRows()
+	m.noteSnapshotChanged()
 	m.setScanIssues(scanErr)
-	// A sync may finish while a confirmation/settings dialog owns the active
-	// buffer. Refresh the sidebar snapshot, but leave that dialog's editor and
-	// tag preview untouched until it closes.
+	// A sync may finish while a confirmation/settings dialog or the picker
+	// owns the active buffer. The picker keeps the live editor mounted and
+	// behind it, so a clean active buffer can follow the synced snapshot;
+	// other dialogs still defer reconciliation until they close.
 	if m.Overlay != "" {
+		if m.Overlay == "command" {
+			if err := m.reconcileActive(true); err != nil {
+				m.Message = termtext.Line(err.Error())
+				return err
+			}
+			m.reconcilePending = false
+			return nil
+		}
+		m.reconcilePending = true
 		return nil
 	}
 	if err := m.reconcileActive(true); err != nil {
@@ -1074,6 +814,11 @@ func (m *Model) saveCopyAndQuit() error {
 	return nil
 }
 func (m *Model) focus(area string) {
+	if area == "editor" && (m.Active == nil || m.Editor == nil) {
+		// Never strand focus in a nil editor: the tree stays usable and the
+		// empty editor shows the new-note hint.
+		area = "tree"
+	}
 	if area != m.Focus {
 		m.commitVisualBlockInput()
 	}
@@ -1091,11 +836,6 @@ func (m *Model) focus(area string) {
 	m.windowPending = false
 	m.NavPrefix = ""
 	m.NavCount = 0
-	if area == "search" {
-		m.Query.Focus()
-	} else {
-		m.Query.Blur()
-	}
 	if m.Editor != nil {
 		if area == "editor" {
 			m.Editor.Area.Focus()
@@ -1105,36 +845,25 @@ func (m *Model) focus(area string) {
 	}
 }
 func (m *Model) cycle(back bool) tea.Cmd {
-	// Follow the visual reading order across the main panes. Search is the
-	// top pane, the editor is the center pane, and the tree is the right pane.
-	// Keeping this order shared by Tab and Ctrl+W w makes both navigation paths
-	// land on the same component.
-	order := []string{"search", "editor", "tree"}
-	n := 0
-	for i, v := range order {
-		if v == m.Focus {
-			n = i
-		}
+	// The layout has two focusable panes: the note editor and the Tags / notes
+	// tree. Tab, Shift+Tab and Ctrl+W w/W all move between the same pair.
+	if m.Focus == "editor" {
+		m.focus("tree")
+		return nil
 	}
-	if back {
-		n = (n + 2) % 3
-	} else {
-		n = (n + 1) % 3
+	if m.Editor == nil || m.Active == nil {
+		m.Message = "Open or create a note first"
+		return nil
 	}
-	target := order[n]
-	if target == "search" {
-		return m.action("search")
-	}
-	m.focus(target)
+	m.focus("editor")
 	return nil
 }
 
 type overlayFrame struct {
-	Overlay, Focus, SearchMode, EditorMode, Flavor string
-	DialogMessage                                  string
-	CommandPrompt                                  textinput.Model
-	CommandSelection                               int
-	CommandNotesOnly                               bool
+	Overlay, Focus, EditorMode, Flavor string
+	DialogMessage                      string
+	CommandPrompt                      textinput.Model
+	CommandSelection                   int
 }
 
 func (m *Model) hasOverlay(name string) bool {
@@ -1152,10 +881,9 @@ func (m *Model) setOverlay(name string) {
 	if m.Overlay == name {
 		return
 	}
-	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, SearchMode: m.SearchMode, Flavor: m.Flavor, DialogMessage: m.DialogMessage}
+	frame := overlayFrame{Overlay: m.Overlay, Focus: m.Focus, Flavor: m.Flavor, DialogMessage: m.DialogMessage}
 	if m.Overlay == "command" {
 		frame.CommandPrompt, frame.CommandSelection = m.CommandPrompt, m.CommandSelection
-		frame.CommandNotesOnly = m.commandNotesOnly
 	}
 	if m.Editor != nil {
 		frame.EditorMode = m.Editor.Mode
@@ -1168,7 +896,6 @@ func (m *Model) setOverlay(name string) {
 	m.OverlayStack = append(m.OverlayStack, frame)
 	m.Overlay = name
 	m.DialogMessage = ""
-	m.Query.Blur()
 	if m.Editor != nil {
 		m.Editor.Area.Blur()
 	}
@@ -1183,13 +910,27 @@ func (m *Model) closeOverlay() {
 	if m.Overlay == "find" {
 		m.cancelNoteSearch()
 	}
+	wasCommand := m.Overlay == "command"
+	if wasCommand {
+		m.closePickerState()
+	}
 	if len(m.OverlayStack) == 0 {
 		m.Overlay = ""
 		m.DialogMessage = ""
 		m.focus(m.Focus)
+		if m.reconcilePending {
+			m.reconcilePending = false
+			// Dirty drafts were never reconciled; clean notes pick up changes
+			// or report a vanished active note now that the overlay is gone.
+			if err := m.reconcileActive(true); err != nil {
+				m.Message = termtext.Line(err.Error())
+			}
+		}
+		if m.Focus == "editor" && (m.Active == nil || m.Editor == nil) {
+			m.focus("tree")
+		}
 		return
 	}
-	wasCommand := m.Overlay == "command"
 	navPrefix, navCount := m.NavPrefix, m.NavCount
 	f := m.OverlayStack[len(m.OverlayStack)-1]
 	m.OverlayStack = m.OverlayStack[:len(m.OverlayStack)-1]
@@ -1197,18 +938,15 @@ func (m *Model) closeOverlay() {
 	m.DialogMessage = f.DialogMessage
 	if f.Overlay == "command" {
 		m.CommandPrompt, m.CommandSelection = f.CommandPrompt, f.CommandSelection
-		m.commandNotesOnly = f.CommandNotesOnly
 	}
 	m.focus(f.Focus)
 	if wasCommand {
 		m.NavPrefix, m.NavCount = navPrefix, navCount
 	}
-	m.SearchMode = f.SearchMode
 	if m.Editor != nil && f.Flavor == m.Flavor && f.EditorMode != "" {
 		m.Editor.Mode = f.EditorMode
 	}
 	if m.Overlay != "" {
-		m.Query.Blur()
 		if m.Editor != nil {
 			m.Editor.Area.Blur()
 		}
@@ -1216,17 +954,28 @@ func (m *Model) closeOverlay() {
 	if m.Overlay == "settings" && m.Settings != nil && m.Settings.CloseOnReturn {
 		m.Settings = nil
 		m.closeOverlay()
+		return
+	}
+	m.finishOverlayClose()
+}
+
+// finishOverlayClose runs once an overlay has returned to the main layout.
+func (m *Model) finishOverlayClose() {
+	if m.Overlay != "" {
+		return
+	}
+	if m.reconcilePending {
+		m.reconcilePending = false
+		if err := m.reconcileActive(true); err != nil {
+			m.Message = termtext.Line(err.Error())
+		}
+	}
+	if m.Focus == "editor" && (m.Active == nil || m.Editor == nil) {
+		m.focus("tree")
 	}
 }
 func (m *Model) choose(flavor string) {
 	m.Flavor = flavor
-	if m.QueryVim != nil {
-		m.QueryVim.SetFlavor(flavor)
-		m.QueryVim.SingleLine = true
-		if flavor == "traditional" {
-			m.QueryVim.Mode = "ENTRY"
-		}
-	}
 	m.Overlay = ""
 	m.OverlayStack = nil
 	if e := config.SetContext(m.Context, m.Config.Path, "tui.editor_mode", flavor); e != nil {
@@ -1243,7 +992,12 @@ func (m *Model) choose(flavor string) {
 	if m.Active != nil {
 		m.focus("editor")
 	} else {
-		m.focus("search")
+		m.focus("tree")
+		notice := m.DialogMessage
+		m.openNotebookPicker(allGroupKey)
+		if notice != "" {
+			m.DialogMessage = notice
+		}
 	}
 }
 func (m *Model) promptFor(name, initial string) {
@@ -1370,12 +1124,14 @@ func (m *Model) action(a string) tea.Cmd {
 		return m.openTreeBatch("Restore", nil)
 	case "find":
 		m.find(searchForward)
-	case "search":
-		return m.afterSave("focus search", func() tea.Cmd {
-			m.focus("search")
-			m.SearchMode = "INPUT"
-			return nil
-		})
+	case "search", "open-note":
+		m.commitVisualBlockInput()
+		m.openNotebookPicker(allGroupKey)
+	case "ex":
+		m.commitVisualBlockInput()
+		m.openCommandPalette(":")
+	case "sort-tree":
+		return m.toggleTreeSort()
 	case "tree":
 		m.focus("tree")
 	case "editor":
@@ -1409,9 +1165,8 @@ func (m *Model) action(a string) tea.Cmd {
 	case "quit", "save-quit":
 		return m.quitAfterSave()
 	case "command":
+		m.commitVisualBlockInput()
 		m.openCommandPalette("")
-	case "open-note":
-		m.openNotePalette()
 	}
 	return nil
 }

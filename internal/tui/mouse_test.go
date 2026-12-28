@@ -194,14 +194,14 @@ func TestMouseTreeAndOverlayRowsUseDisplayedGeometry(t *testing.T) {
 	if m.Active == nil || m.Active.ID != other.ID || m.Focus != "editor" {
 		t.Fatal("second click did not open the selected note")
 	}
-	m.openNotePalette()
+	m.openNotebookPicker(allGroupKey)
 	m.View()
 	m.Update(tea.MouseWheelMsg{X: m.pointerFrame.overlay.Min.X + 3, Y: m.pointerFrame.overlay.Min.Y + 5, Button: tea.MouseWheelDown})
 	if m.CommandSelection == 0 {
 		t.Fatal("palette wheel did not move selection")
 	}
 	m.View()
-	items := m.matchingCommands(m.paletteCommands(), m.CommandPrompt.Value())
+	items := m.pickerItems()
 	for row, index := range m.paletteMouseRows {
 		if items[index].noteID != "question.md" {
 			continue

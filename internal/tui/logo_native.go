@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/blang/semver/v4"
@@ -170,3 +171,69 @@ func (m *Model) nativeLogo() string {
 	}
 	return ""
 }
+
+// logoClearRawCmd deletes the native logo image and its virtual placement.
+// It is sent when the picker closes, changes mode or resizes so no logo pixels
+// can remain over editor text.
+func (m *Model) logoClearRawCmd() tea.Cmd {
+	if m.logoPhase != logoVisible || !m.colored() {
+		return nil
+	}
+	return tea.Raw(ansi.KittyGraphics(nil, "a=d", "d=i", fmt.Sprintf("i=%d", logoID), "q=2"))
+}
+
+// pickerLogoWillShow reports whether the active layout will draw the palette
+// header logo (native placeholders or the text badge).
+func (m *Model) pickerLogoWillShow() bool {
+	if m.Overlay != "command" || !m.picker.active || m.picker.dialog || m.picker.mode != 0 {
+		return false
+	}
+	if m.picker.kind != pickerNotebook && m.picker.kind != pickerGeneral {
+		return false
+	}
+	if m.Width < 100 || m.Height < 20 {
+		return false
+	}
+	inner := m.palettePanelWidth() - 4
+	_, _, ok := m.paletteLogoLayout(inner, m.commandPaletteHeight())
+	return ok
+}
+
+// logoMaintenanceCmd tracks the frame-to-frame lifetime of the native logo.
+// Closing the picker, switching modes or resizing clears the old placement;
+// reopening re-transmits the image before it is shown again.
+func (m *Model) logoMaintenanceCmd(msg tea.Msg) tea.Cmd {
+	native := m.logoPhase == logoVisible && m.colored()
+	want := native && m.pickerLogoWillShow()
+	var cmds []tea.Cmd
+	if m.logoOnScreen && !want {
+		if cmd := m.logoClearRawCmd(); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+		m.logoOnScreen = false
+		m.logoCleared = native
+	}
+	if _, resize := msg.(tea.WindowSizeMsg); resize && m.logoOnScreen && want {
+		if clear := m.logoClearRawCmd(); clear != nil {
+			cmds = append(cmds, tea.Sequence(clear, m.transmitLogo()))
+		}
+		m.logoCleared = false
+	}
+	if m.logoCleared && want && !m.logoOnScreen {
+		// Re-transmit before the next frame can show placeholders, then repaint
+		// once the raw graphics sequence has been written so the reopened
+		// picker actually displays the native logo.
+		cmds = append(cmds, tea.Batch(m.transmitLogo(), tea.Tick(time.Millisecond, func(time.Time) tea.Msg {
+			return logoRepaintMsg{}
+		})))
+		m.logoCleared = false
+	}
+	if len(cmds) == 0 {
+		return nil
+	}
+	return tea.Batch(cmds...)
+}
+
+// logoRepaintMsg requests one extra frame after the native logo is
+// re-transmitted, so reopened pickers show the image immediately.
+type logoRepaintMsg struct{}

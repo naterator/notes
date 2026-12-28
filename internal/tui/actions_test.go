@@ -37,9 +37,10 @@ func TestActionRegistryIsConsistent(t *testing.T) {
 	}
 	for _, id := range []string{
 		ActionHelpID, ActionSettingsID, ActionPaletteID, ActionQuitID, ActionSaveQuitID,
-		ActionNewID, ActionJournalID, ActionTagsID, ActionSaveID, ActionFindID, ActionOpenNoteID,
+		ActionNewID, ActionJournalID, ActionTagsID, ActionSaveID, ActionFindID,
 		ActionSearchID, ActionTreeID, ActionEditorID, ActionNextFocusID, ActionPrevFocusID,
 		ActionSyncID, ActionRefreshID, ActionWarningsID, ActionMarkdownID, ActionThemesID,
+		ActionSortTreeID, ActionExID,
 	} {
 		if !seen[id] {
 			t.Errorf("registry is missing %s", id)
@@ -59,7 +60,7 @@ func TestRegistryPreservesVimKeysByMode(t *testing.T) {
 				continue
 			}
 			first, _, _ := strings.Cut(binding.Keys, " ")
-			if first == "ctrl+g" || first == "ctrl+s" || action.ID == ActionPaletteID && first == ":" {
+			if first == "ctrl+g" || first == "ctrl+s" || action.ID == ActionExID && first == ":" || action.ID == ActionFindID && first == "/" {
 				// The documented leader/save exceptions and the Ex entry point.
 				continue
 			}
@@ -169,7 +170,7 @@ func TestKeyLabel(t *testing.T) {
 	if !ok {
 		t.Fatal("search action missing")
 	}
-	if got := KeyLabels(search.Keys); got != "Ctrl+G a / Ctrl+G / / Ctrl+G 1" {
+	if got := KeyLabels(search.Keys); got != "Ctrl+G a / Ctrl+G / / Ctrl+G 1 / Ctrl+G o / /" {
 		t.Fatalf("search key labels = %q", got)
 	}
 }

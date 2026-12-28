@@ -21,7 +21,7 @@ func TestAutomaticDefaultThemeWaitsAndUpdates(t *testing.T) {
 		t.Fatalf("startup exposed a fallback frame before the query: %+v", v)
 	}
 	m.Update(tea.BackgroundColorMsg{Color: color.White})
-	if m.currentScheme().ID != theme.DefaultLightID || !strings.Contains(ansi.Strip(m.View().Content), "Search all notes") {
+	if m.currentScheme().ID != theme.DefaultLightID || !strings.Contains(ansi.Strip(m.View().Content), "Tags / notes") {
 		t.Fatal("light reply did not release the first frame with the light palette")
 	}
 	m.Update(terminalThemeDeadline{})

@@ -29,9 +29,9 @@ var commandGroups = [...]string{
 
 func commandGroup(action string) int {
 	switch action {
-	case "search", "tree", "editor":
+	case "search", "tree", "editor", "ex":
 		return paletteNavigate
-	case "new", "duplicate", "journal", "tags", "find", "save", "markdown", "goto-line", "line-number":
+	case "new", "duplicate", "journal", "tags", "find", "save", "markdown", "goto-line", "line-number", "sort-tree":
 		return paletteNotes
 	case "sync", "refresh", "warnings":
 		return paletteNotebook
@@ -52,10 +52,8 @@ func (m *Model) paletteCommands() []commandItem {
 		return m.dialogPaletteCommands(origin)
 	}
 	insert := m.Focus == "editor" && m.Editor != nil && (m.Editor.Mode == "INSERT" || m.Editor.Mode == "ENTRY")
-	searchInput := m.Focus == "search" && m.SearchMode == "INPUT"
-	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar() ||
-		m.Focus == "search" && !searchInput && m.QueryVim != nil && m.QueryVim.AwaitingChar()
-	items := m.appPaletteCommands(insert || searchInput || replacing)
+	replacing := m.Focus == "editor" && m.Editor != nil && m.Editor.AwaitingChar()
+	items := m.appPaletteCommands(insert || replacing)
 	if insert {
 		items = append(items,
 			commandItem{label: "Insert a tab", keys: "tab", keyHint: "Tab", group: paletteEntry},
@@ -64,13 +62,11 @@ func (m *Model) paletteCommands() []commandItem {
 		items = append(items, commandItem{label: "Focus next pane", keys: "tab", keyHint: "Tab", group: paletteNavigate})
 		items = append(items, commandItem{label: "Focus previous pane", keys: "shift+tab", keyHint: "Shift+Tab", group: paletteNavigate})
 	}
-	if insert || searchInput {
+	if insert {
 		items = append(items, commandItem{label: "Quote the next key", keys: "ctrl+v", keyHint: "Ctrl+V", group: paletteEntry})
 	}
 
 	switch m.Focus {
-	case "search":
-		items = append(items, m.searchPaletteCommands(searchInput)...)
 	case "tree":
 		items = append(items, m.treePaletteCommands()...)
 	case "editor":
@@ -99,7 +95,8 @@ func (m *Model) paletteCommands() []commandItem {
 func (m *Model) appPaletteCommands(literal bool) []commandItem {
 	var items []commandItem
 	for _, action := range actionRegistry {
-		if len(action.Commands) == 0 && action.ID != ActionOpenNoteID || !action.Available(m) {
+		include := len(action.Commands) > 0 || action.ID == ActionSortTreeID || action.ID == ActionExID
+		if !include || !action.Available(m) {
 			continue
 		}
 		item := commandItem{action: action.LegacyID, label: action.Label, aliases: action.Commands, group: commandGroup(action.LegacyID), detail: action.Description, kind: paletteCommandItem}
@@ -117,12 +114,16 @@ func (m *Model) appPaletteCommands(literal bool) []commandItem {
 				if literal {
 					continue
 				}
-			case "traditional entry":
-				if m.Focus != "editor" || m.Editor == nil || m.Flavor != "traditional" {
+			case "tree":
+				if m.Focus != "tree" || literal {
 					continue
 				}
-			case "search/command":
-				if m.Focus != "search" && (m.Focus != "editor" || m.Editor == nil || m.Editor.inVisual() || literal) {
+			case "editor":
+				if m.Focus != "editor" || m.Editor == nil || m.Editor.inVisual() || literal {
+					continue
+				}
+			case "traditional entry":
+				if m.Focus != "editor" || m.Editor == nil || m.Flavor != "traditional" {
 					continue
 				}
 			}
@@ -161,28 +162,20 @@ func listPaletteCommands(group int, listMode bool) []commandItem {
 	return items
 }
 
-func (m *Model) searchPaletteCommands(input bool) []commandItem {
-	items := listPaletteCommands(paletteResults, !input)
-	items = append(items, commandItem{label: "Open selected result", keys: "enter", keyHint: "Enter", group: paletteResults})
-	if input {
-		items = append(items, commandItem{label: "Enter search navigation", keys: "esc", keyHint: "Esc / Ctrl+C", group: paletteSearch})
-		return append(items, inputPaletteCommands()...)
-	}
-	items = append(items, commandItem{label: "Cancel pending command", keys: "esc", keyHint: "Esc / Ctrl+C", group: paletteSearch})
-	return append(items, m.queryPaletteCommands()...)
-}
-
 func (m *Model) treePaletteCommands() []commandItem {
 	items := listPaletteCommands(paletteTree, true)
 	if m.Selected >= 0 && m.Selected < len(m.Rows) {
 		row := m.Rows[m.Selected]
-		open, collapse := "Open selected note", "Select parent tag"
 		if row.Root {
-			open, collapse = "Expand selected tag", "Collapse selected tag"
+			items = append(items,
+				commandItem{label: "Open notes list for this group", keys: "enter", keyHint: "Enter / o", group: paletteTree},
+				commandItem{label: "Expand group inline", keys: "right", keyHint: "→ / l", group: paletteTree},
+				commandItem{label: "Collapse group inline", keys: "left", keyHint: "← / h", group: paletteTree})
+		} else {
+			items = append(items,
+				commandItem{label: "Open selected note", keys: "enter", keyHint: "Enter / o / → / l", group: paletteTree},
+				commandItem{label: "Select parent tag", keys: "left", keyHint: "← / h", group: paletteTree})
 		}
-		items = append(items,
-			commandItem{label: open, keys: "enter", keyHint: "Enter / → / l", group: paletteTree},
-			commandItem{label: collapse, keys: "left", keyHint: "← / h", group: paletteTree})
 	}
 	return append(items, commandItem{label: "Show all notes", keys: "esc", keyHint: "Esc", group: paletteTree})
 }

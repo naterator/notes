@@ -151,7 +151,7 @@ func TestPaletteTabDoesNotEraseAliaslessPrefixedQuery(t *testing.T) {
 	m := &Model{}
 	m.openCommandPalette(">something")
 	items := []commandItem{{kind: paletteCommandItem, label: "Something useful"}}
-	got := m.paletteCompletion(ExParseResult{Kind: ExParsePlain}, m.matchingCommands(items, m.CommandPrompt.Value()))
+	got := m.pickerCompletion(ExParseResult{Kind: ExParsePlain}, m.matchingCommands(items, m.CommandPrompt.Value()))
 	if got != "" {
 		t.Fatalf("aliasless completion = %q, want empty", got)
 	}
@@ -165,28 +165,22 @@ func TestPaletteTabDoesNotEraseAliaslessPrefixedQuery(t *testing.T) {
 func TestPaletteNoMatchUsesVimE492Diagnostic(t *testing.T) {
 	m := modelFixture(t, "vim")
 	m.openCommandPalette("no-such-command")
+	settlePicker(t, m)
 	m.commandPaletteKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !strings.Contains(m.DialogMessage, "E492: Not an editor command") {
 		t.Fatalf("no-match diagnostic = %q", m.DialogMessage)
 	}
 }
 
-func TestPaletteRememberedPickBeatsFuzzyScoreWithinTier(t *testing.T) {
-	m := &Model{paletteHistory: &paletteRecentsStore{
-		state: paletteRecentsState{
-			Version:   1,
-			Picks:     map[string]string{"sync": "command:remembered"},
-			PickOrder: []string{"sync"},
-		},
-		loaded: true,
-	}}
+func TestPaletteMatchingOrdersByMatchQualityWithoutQueryHistory(t *testing.T) {
+	m := &Model{}
 	items := []commandItem{
-		{kind: paletteCommandItem, action: "remembered", label: "long prefix sync"},
-		{kind: paletteCommandItem, action: "other", label: "xsync now"},
+		{kind: paletteCommandItem, action: "weak", label: "long prefix sync"},
+		{kind: paletteCommandItem, action: "strong", label: "sync now"},
 	}
 	got := m.matchingCommands(items, "sync")
-	if len(got) != 2 || got[0].action != "remembered" {
-		t.Fatalf("remembered ordering = %#v", got)
+	if len(got) != 2 || got[0].action != "strong" {
+		t.Fatalf("match ordering = %#v", got)
 	}
 }
 

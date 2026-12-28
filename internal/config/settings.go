@@ -33,6 +33,7 @@ func Settings() []Setting {
 		{"tui.default", "TUI by default", "Startup", "Open the TUI when running notes by itself in a terminal", "bool", "Next terminal launch", []string{"true", "false"}},
 		{"tui.markdown_view", "Markdown view", "Appearance", "Rendered Markdown, highlighted source with all markers, or plain source", "enum", "Applies immediately", []string{"rendered", "highlighted", "source"}},
 		{"tui.markdown_formatting", "Markdown formatting (deprecated)", "Appearance", "Deprecated; use tui.markdown_view. This fallback applies when tui.markdown_view is unset", "bool", "Applies immediately", []string{"true", "false"}},
+		{"tui.tree_sort", "Sort notes in tree", "Appearance", "Order notes inside each expanded group by title A–Z or newest modified first", "enum", "Applies immediately", []string{"title", "modified"}},
 		{"editor", "External editor", "Editing", `JSON argv, e.g. ["vim", "-n"]; [] uses VISUAL, EDITOR, then the note TUI`, "array", "Next external-editor invocation", nil},
 		{"default_category", "Default category", "Notes and journal", "Relative category, e.g. misc or projects/work; no hidden or parent components", "string", "Next New note dialog", nil},
 		{"journal.timezone", "Journal timezone", "Notes and journal", "local or an IANA zone such as America/Chicago", "string", "Next journal action", nil},

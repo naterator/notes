@@ -263,11 +263,59 @@ func batchFailed(id string, err error, notes []notebook.Note) notebook.BatchResu
 	return notebook.BatchResult{Items: items}
 }
 
+// validateTreeBatchTargets rechecks the captured targets immediately before a
+// batch worker is allowed to write. Targets are note IDs and revisions from
+// the reviewed preview; row positions are never consulted, so a reorder or
+// refresh cannot redirect a move, tag edit, or deletion to another note.
+func validateTreeBatchTargets(operation string, ids []string, notes []notebook.Note, moves []notebook.MoveRequest, tagEdits []treeTagEdit) error {
+	if len(ids) == 0 {
+		return errors.New("no notes remain for this action")
+	}
+	if len(notes) != len(ids) {
+		return errors.New("reload the note list before applying changes")
+	}
+	seen := make(map[string]bool, len(ids))
+	for i, id := range ids {
+		if id == "" || seen[id] {
+			return fmt.Errorf("invalid note target %q", id)
+		}
+		seen[id] = true
+		if notes[i].ID != id {
+			return fmt.Errorf("note target %q no longer matches %q; reload and review again", notes[i].ID, id)
+		}
+	}
+	switch operation {
+	case "Move":
+		if len(moves) != len(notes) {
+			return errors.New("review the move destinations before applying")
+		}
+		for i, request := range moves {
+			if request.Source != notes[i].ID || request.Expected != notes[i].Revision() {
+				return fmt.Errorf("move target for %s changed; review the move again", notes[i].ID)
+			}
+		}
+	case "Tags":
+		if len(tagEdits) != len(notes) {
+			return errors.New("review the tag changes before applying")
+		}
+	case "Delete":
+	default:
+		return fmt.Errorf("unknown note action %q", operation)
+	}
+	return nil
+}
+
 func (m *Model) runTreeBatch(state *treeBatchState) tea.Cmd {
 	input, store, operation, notes := strings.TrimSpace(m.Prompt.Value()), state.store, state.operation, state.notes
 	moves, alternateID, recoverFrom := state.requests, state.restoreID, state.recoverFrom
 	tagEdits := state.tagEdits
+	ids := append([]string(nil), state.ids...)
 	return m.treeBatchCommand(state, func(ctx context.Context) treeBatchDone {
+		if operation != "Restore" {
+			if err := validateTreeBatchTargets(operation, ids, notes, moves, tagEdits); err != nil {
+				return treeBatchDone{err: err}
+			}
+		}
 		switch operation {
 		case "Restore":
 			manifest := input

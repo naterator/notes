@@ -21,29 +21,20 @@ func TestViewDoesNotMutateWidgetGeometry(t *testing.T) {
 	m.focus("editor")
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 
-	m.Query.SetValue(strings.Repeat("query ", 20))
-	m.Query.CursorEnd()
-	m.Query.SetWidth(60)
-	queryWidth, queryPos := m.Query.Width(), m.Query.Position()
-	m.CommandPrompt.SetValue(strings.Repeat("command ", 20))
-	m.CommandPrompt.CursorEnd()
-	m.CommandPrompt.SetWidth(60)
-	commandWidth, commandPos := m.CommandPrompt.Width(), m.CommandPrompt.Position()
 	editorWidth, editorHeight := m.Editor.Area.Width(), m.Editor.Area.Height()
 
 	m.Overlay = ""
 	_ = m.View()
-	if got := m.Query.Width(); got != queryWidth {
-		t.Fatalf("View changed query width: got %d, want %d", got, queryWidth)
-	}
-	if got := m.Query.Position(); got != queryPos {
-		t.Fatalf("View changed query position: got %d, want %d", got, queryPos)
-	}
 	if got := m.Editor.Area.Width(); got != editorWidth || m.Editor.Area.Height() != editorHeight {
 		t.Fatalf("View changed editor size: got %dx%d, want %dx%d", got, m.Editor.Area.Height(), editorWidth, editorHeight)
 	}
 
-	m.setOverlay("command")
+	m.openCommandPalette("")
+	m.CommandPrompt.SetValue(strings.Repeat("command ", 20))
+	m.CommandPrompt.CursorEnd()
+	m.CommandPrompt.SetWidth(60)
+	commandWidth, commandPos := m.CommandPrompt.Width(), m.CommandPrompt.Position()
+	before := append([]notebookMatch(nil), m.picker.matches...)
 	_ = m.View()
 	if got := m.CommandPrompt.Width(); got != commandWidth {
 		t.Fatalf("View changed command width: got %d, want %d", got, commandWidth)
@@ -51,7 +42,29 @@ func TestViewDoesNotMutateWidgetGeometry(t *testing.T) {
 	if got := m.CommandPrompt.Position(); got != commandPos {
 		t.Fatalf("View changed command position: got %d, want %d", got, commandPos)
 	}
+	if len(before) != len(m.picker.matches) {
+		t.Fatalf("View rescanned or replaced picker matches: before=%d after=%d", len(before), len(m.picker.matches))
+	}
 	m.closeOverlay()
+
+	m.openNotebookPicker(allGroupKey)
+	m.CommandPrompt.SetValue(strings.Repeat("note ", 30))
+	m.CommandPrompt.CursorEnd()
+	m.CommandPrompt.SetWidth(60)
+	commandWidth, commandPos = m.CommandPrompt.Width(), m.CommandPrompt.Position()
+	matchesBefore := len(m.picker.matches)
+	_ = m.View()
+	if got := m.CommandPrompt.Width(); got != commandWidth {
+		t.Fatalf("View changed notes picker width: got %d, want %d", got, commandWidth)
+	}
+	if got := m.CommandPrompt.Position(); got != commandPos {
+		t.Fatalf("View changed notes picker position: got %d, want %d", got, commandPos)
+	}
+	if got := len(m.picker.matches); got != matchesBefore {
+		t.Fatalf("View changed stored matches: got %d, want %d", got, matchesBefore)
+	}
+	m.closeOverlay()
+
 	m.openNew()
 	for i := range m.Fields {
 		m.Fields[i].SetValue(strings.Repeat("field ", 15))

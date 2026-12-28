@@ -11,7 +11,7 @@ import (
 )
 
 func TestTreeFollowsOpenNoteAndActionsFollowFocus(t *testing.T) {
-	m := modelFixture(t, "vim")
+	m := plainModelFixture(t, "vim")
 	note, err := m.Store.Create(m.Context, notebook.NewOptions{Title: "Release [checklist]", Path: "work/release checklist (a).md", Tags: []string{"work/plan"}})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +63,7 @@ func TestTreeFollowsOpenNoteAndActionsFollowFocus(t *testing.T) {
 
 func TestTreeFoldsAndNewNoteStartsInBody(t *testing.T) {
 	for _, mode := range []string{"vim", "traditional"} {
-		m := modelFixture(t, mode)
+		m := plainModelFixture(t, mode)
 		m.focus("tree")
 		for _, entry := range []struct {
 			key  rune
